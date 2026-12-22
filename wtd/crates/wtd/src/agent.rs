@@ -102,7 +102,7 @@ pub fn main(args: &[String]) -> Result<i32> {
         Some("rm") => rm(&dev, &args[1..]),
         Some(_) => launch(&dev, args),
         None => {
-            println!("usage: agent <slug> <name> [--from <ref>] [--account <a>] [--issue-file <md>] [--no-claude] [--detach] [--prompt <text>] [--parent <delegate-id|none>] [--platform windows|wsl:<distro>] [ref…]");
+            println!("usage: agent <slug> <name> [--from <ref>] [--account <a> [--any-account]] [--issue-file <md>] [--no-claude] [--detach] [--prompt <text>] [--parent <delegate-id|none>] [--platform windows|wsl:<distro>] [ref…]");
             println!("       agent delegate <slug>   (the repo's delegator: a docs/research folder whose agent starts worktrees)");
             println!("       agent ls | agent stop [<slug> <name>] | agent rm <slug> <name> [--branch] [--force] [-y]");
             println!("       agent done | agent pr | agent ir | agent wip   (inside a worktree)");
@@ -414,6 +414,7 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
     let mut launch_agent = std::env::var_os("AGENT_NO_CLAUDE").is_none();
     let mut pmode = std::env::var("AGENT_PERMISSION_MODE").unwrap_or_else(|_| "auto".into());
     let (mut detach, mut prompt, mut parent) = (false, None::<String>, None::<String>);
+    let mut any_account = false;
     let mut platform = None::<Platform>;
     let mut item = None::<String>;
     let mut pos: Vec<String> = vec![];
@@ -431,6 +432,7 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
             "--no-auto" => { pmode = "default".into(); i += 1; }
             "--no-claude" => { launch_agent = false; i += 1; }
             "--detach" => { detach = true; i += 1; }
+            "--any-account" => { any_account = true; i += 1; }
             "--prompt" => { prompt = Some(val(i)?); i += 2; }
             "--parent" => { parent = Some(val(i)?); i += 2; }
             "--platform" => { platform = Some(parse_platform(&val(i)?)?); i += 2; }
@@ -455,6 +457,9 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
         }
         if paths::repo_less(&slug) {
             bail!("planning agents and delegators run on this machine (drop --platform {platform})");
+        }
+        if crate::identity::configured(dev) {
+            eprintln!("note: git identities aren't enforced for worktrees inside a distro");
         }
         let o = wsl_backend::launch::Opts {
             slug, name, from, account, issue, ticket, launch_agent, pmode, detach, prompt, parent, ref_tokens, started_from,
@@ -494,7 +499,15 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
         apply_status(dev, &r, Event::Wip, "wip")?;
         apply_status(dev, &r, Event::SessionEnd, "sessionend")?;
     }
+    // whose repo this is (`wtd identity`): its git email, gh login and Claude account, and no one else's
+    let own = repo.as_ref().or(delegated.as_ref());
+    let me = crate::identity::session::owner_of(dev, own)?;
+    let account = account.or_else(|| crate::identity::session::default_account(dev, me.as_ref(), &key));
     let acct = resolve_account(dev, account.as_deref(), &session)?;
+    if launch_agent {
+        crate::identity::session::confirm_account(dev, me.as_ref(), &id, &key, &acct.label, any_account)?;
+    }
+    crate::identity::session::enter(dev, own, me.as_ref())?;
 
     let created = !wtp.exists();
     if !wtp.exists() {
@@ -641,7 +654,7 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
     if let Some(h) = &acct.codex_home {
         std::env::set_var("CODEX_HOME", h);
     }
-    if let Some(d) = repo.as_ref().and_then(|r| crate::settings::url_owner(&r.url)).and_then(|o| crate::settings::gh_config_dir(dev, o)) {
+    if let Some(d) = repo.as_ref().and_then(|r| crate::settings::url_owner(&r.url)).and_then(|o| crate::settings::explicit_gh_dir(dev, o)) {
         std::env::set_var("GH_CONFIG_DIR", d);
     }
     std::env::set_var("WTD_SESSION", &session);
@@ -788,6 +801,7 @@ pub fn assistant_main(args: &[String]) -> Result<i32> {
         None => home.join(".claude"),
     };
     std::env::set_current_dir(&dev)?;
+    crate::identity::session::enter(&dev, None, None)?; // it works across repos: each keeps its own git email
     std::env::set_var("WTD_SESSION", "assistant");
     std::env::set_var("WTD_WORKTREE", wtd_core::model::DEV_ID);
     let mut hargs = vec!["--kind".to_string(), "assistant".into(), "--account".into(), account.clone().unwrap_or_else(|| "default".into()), "--".into(),

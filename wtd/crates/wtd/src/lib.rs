@@ -19,6 +19,7 @@ pub mod gitx;
 pub mod guard;
 pub mod handoff;
 pub mod hook;
+pub mod identity;
 pub mod ipc;
 pub mod isolated;
 pub mod issues;
@@ -74,6 +75,8 @@ Worktrees & sessions (also on PATH as plain `agent`, `archive`, … via ~/.local
   wtd preview <file.html> [label]    stage an HTML mockup as a Changes-panel tab
   wtd docs new|ls|open|url|serve …   documents, proposals and trackers on a local site (<dev>/docs)
   wtd preflight [<slug>/<name>]      run the repo's PR guardrails here (agent pr requires a pass)
+  wtd identity ls|set|rm|check|detect|strict …
+                                     git identities (personal, work) that must not mix
   wtd ticket link|unlink|sync|show … the linked GitHub issue/PR, written to .claude-ticket.md
   wtd custom ls|effective|new|disable|apply|proposals …
                                      presets: skills/agents/commands/rules/tools/CLAUDE.md/AGENTS.md/hooks
@@ -171,6 +174,7 @@ fn dispatch(cmd: &str, rest: &[String]) -> Result<i32> {
         "ref" => gitx::ref_main(rest),
         "preflight" => guard::preflight_main(rest),
         "guard" => guard::guard_main(rest),
+        "identity" => identity::main(rest),
         "ticket" => ticket::main(rest),
         "custom" => custom::main(rest),
         "review" => review::main(rest),
