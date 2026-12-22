@@ -28,6 +28,7 @@ pub mod mcp;
 pub mod new;
 pub mod nudge;
 pub mod paths;
+pub mod peer;
 pub mod platforms;
 pub mod program;
 pub mod proposal;
@@ -120,7 +121,12 @@ Fleet & daemon
   wtd host [--kind k] [--account a] -- <program> [args…]
                                      open-or-attach the worktree's daemon-hosted session
                                      (survives VSCode reloads; falls back to `run` without the daemon)
-  wtd attach [<worktree>]            attach this terminal to a running hosted session";
+  wtd attach [<worktree>]            attach this terminal to a running hosted session
+
+The other side of WSL (docs/design/peers.md)
+  wtd peer ls|detect|add|rm|test|retry …
+                                     show and drive another WorkTreeDev's worktrees here, as <slug>@<peer>/<name>
+  wtd bridge [--start]               this side's daemon on stdin/stdout: what a peer runs to reach it";
 
 pub fn cli_main() -> ! {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -143,11 +149,16 @@ pub fn cli_main() -> ! {
 }
 
 fn dispatch(cmd: &str, rest: &[String]) -> Result<i32> {
+    if let Some(r) = peer::remote::intercept(cmd, rest) {
+        return r;
+    }
     match cmd {
         "daemon" => daemon::main(rest),
         "run" => run::main(rest),
         "host" => attach::host_main(rest),
         "attach" => attach::attach_main(rest),
+        "bridge" => peer::bridge::main(rest),
+        "peer" => peer::cli::main(rest),
         "mcp" => mcp::main(),
         "tray" => tray::main(rest),
         "open" => frontend::open_main(rest),
@@ -229,7 +240,7 @@ pub(crate) fn ls_cmd(as_json: bool) -> Result<i32> {
         let git = if !w.git.known { "?".to_string() } else {
             format!("{}{}", if w.git.ahead > 0 { format!("↑{}", w.git.ahead) } else { String::new() }, if w.git.dirty { "●" } else { "" })
         };
-        println!("{:<34} {:<10} {:<5} {:<6} {}", w.id, w.status.as_str(), if w.live { "yes" } else { "" }, git, w.plan_title.unwrap_or_default());
+        println!("{:<34} {:<10} {:<5} {:<6} {}", w.id, if w.unreachable { "offline" } else { w.status.as_str() }, if w.live { "yes" } else { "" }, git, w.plan_title.unwrap_or_default());
     }
     Ok(0)
 }

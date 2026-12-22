@@ -51,10 +51,47 @@ pub fn send(d: &Arc<Daemon>, p: &Value) -> Result<Value> {
         bail!("{pending} of your messages are already waiting for the user's approval — wait for a decision");
     }
     let id = inner.store.next();
-    inner.store.messages.push(Message { id, from: from.clone(), to: to.clone(), body, state: MessageState::Pending, created: now(), delivered_at: 0 });
+    inner.store.messages.push(Message { id, from: from.clone(), to: to.clone(), body, state: MessageState::Pending, created: now(), delivered_at: 0, origin: None });
     d.messages_changed(&mut inner);
     eprintln!("[{}] message #{id} {from} → {to} pending approval", now());
     Ok(json!({ "id": id, "state": "pending", "from": from, "to": to }))
+}
+
+/// `message.relay`: a message from a peer, approved by the user over there.
+pub fn relay(d: &Arc<Daemon>, p: &Value) -> Result<Value> {
+    let s = |k: &str| p.get(k).and_then(Value::as_str).with_context(|| format!("missing {k}"));
+    let (from, to, body, instance) = (s("from")?, s("to")?.to_string(), s("body")?, s("instance")?);
+    if body.trim().is_empty() || body.len() > MAX_BODY {
+        bail!("bad message size");
+    }
+    let from = wtd_core::model::peer_id(from, &d.peers.name_of(instance));
+    let origin = Some(format!("{instance}:{}", s("key")?));
+    {
+        let mut inner = d.lock();
+        if inner.worktrees.get(&to).is_none_or(|w| w.peer.is_some()) {
+            bail!("no worktree '{to}'");
+        }
+        if inner.store.messages.iter().any(|m| m.origin == origin) {
+            return Ok(json!({})); // the sender never heard that it arrived
+        }
+        let id = inner.store.next();
+        inner.store.messages.push(Message { id, from: from.clone(), to: to.clone(), body: body.into(), state: MessageState::Queued, created: now(), delivered_at: 0, origin });
+        d.messages_changed(&mut inner);
+        eprintln!("[{}] message #{id} {from} → {to} from a peer", now());
+    }
+    deliver_next(d, &to);
+    Ok(json!({}))
+}
+
+/// Record how handing messages to a peer went; `None` leaves one queued for the next try.
+pub fn relayed(d: &Daemon, id: u64, state: Option<MessageState>) {
+    let Some(state) = state else { return };
+    let mut inner = d.lock();
+    if let Some(m) = inner.store.messages.iter_mut().find(|m| m.id == id && m.state == MessageState::Queued) {
+        m.state = state;
+        m.delivered_at = now();
+        d.messages_changed(&mut inner);
+    }
 }
 
 pub fn decide(d: &Arc<Daemon>, p: &Value) -> Result<Value> {
@@ -114,7 +151,13 @@ fn decide_many(d: &Arc<Daemon>, ids: &[u64], approve: bool) -> Result<Value> {
 /// Expire undelivered messages whose target worktree is gone from disk (archived/deleted): they could
 /// never be delivered, and would otherwise sit pending forever.
 pub(super) fn expire_orphans(d: &Daemon, inner: &mut Inner) {
-    let gone = |to: &str| !inner.worktrees.contains_key(to) && !crate::paths::worktree_root(&d.dev, to).is_dir();
+    let gone = |to: &str| {
+        !inner.worktrees.contains_key(to)
+            && match wtd_core::model::split_peer(to) {
+                Some((p, _)) => d.peers.is_current(p), // while it's offline, we can't tell
+                None => !crate::paths::worktree_root(&d.dev, to).is_dir(),
+            }
+    };
     let orphans: Vec<u64> = inner.store.messages.iter().filter(|m| matches!(m.state, MessageState::Pending | MessageState::Queued) && gone(&m.to)).map(|m| m.id).collect();
     if orphans.is_empty() {
         return;
@@ -141,6 +184,9 @@ pub fn list(d: &Arc<Daemon>, p: &Value) -> Result<Value> {
 /// Deliver the oldest queued message for `to` if its hosted session is idle (its turn has ended).
 /// Called on approval, on the target's turn ending, and shortly after its session starts.
 pub fn deliver_next(d: &Arc<Daemon>, to: &str) {
+    if let Some((p, _)) = wtd_core::model::split_peer(to) {
+        return super::peer::relay_messages(d, p);
+    }
     let (msg, pty) = {
         let mut inner = d.lock();
         let busy = inner.worktrees.get(to).is_some_and(|w| matches!(w.status, Status::Working | Status::Reviewing));
@@ -195,7 +241,7 @@ mod tests {
             inner.worktrees.insert(id.to_string(), Worktree { id: id.to_string(), path: p.to_string_lossy().into(), ..Default::default() });
         }
         let (tx, _) = tokio::sync::broadcast::channel(64);
-        Arc::new(Daemon { dev, inner: Mutex::new(inner), tx, next_conn: AtomicU64::new(1), watchers: Mutex::new(HashMap::new()), updates: Default::default(), platforms: Default::default(), metrics_wake: Default::default(), disk_wake: Default::default(), docs_port: None })
+        Arc::new(Daemon { dev, inner: Mutex::new(inner), tx, next_conn: AtomicU64::new(1), watchers: Mutex::new(HashMap::new()), updates: Default::default(), platforms: Default::default(), metrics_wake: Default::default(), disk_wake: Default::default(), docs_port: None, peers: Default::default() })
     }
 
     fn send_from(d: &Arc<Daemon>, from: &str, to: &str) -> u64 {

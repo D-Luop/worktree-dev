@@ -254,6 +254,10 @@ impl App {
             self.focus = Focus::Main;
             return;
         }
+        if w.unreachable {
+            self.status = format!("{} isn't connected (`wtd peer ls` says why)", w.peer.as_deref().unwrap_or("its side"));
+            return;
+        }
         if w.live && !w.hosted {
             self.status = format!("{} runs in another terminal (not hosted by the daemon) — open it there", w.id);
             return;
@@ -281,6 +285,10 @@ impl App {
     }
 
     fn show_changes(&mut self, w: &Worktree) {
+        if w.path.is_empty() {
+            self.status = format!("{}'s files can't be reached from here", w.id);
+            return;
+        }
         let wt = PathBuf::from(&w.path);
         self.changes = Some(ChangesView { id: w.id.clone(), summary: changes::summary(&wt), wt, sel: 0, files: vec![], shown: None, scroll: (0, 0), focus_diff: false, loaded: Instant::now() });
         self.view = View::Changes;

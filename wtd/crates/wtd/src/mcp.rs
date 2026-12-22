@@ -149,7 +149,7 @@ fn call(dev: &Path, me: Option<&str>, name: &str, args: &Value) -> Result<String
                         "id": w.id, "self": me == Some(w.id.as_str()),
                         "kind": w.kind, "status": w.status.as_str(), "live": w.live,
                         "branch": w.git.branch, "dirty": w.git.dirty, "ahead": w.git.ahead, "behind": w.git.behind,
-                        "plan": w.plan_title, "path": w.path, "platform": w.platform, "wsl_path": w.wsl_path,
+                        "plan": w.plan_title, "path": w.path, "platform": w.platform, "wsl_path": w.wsl_path, "peer": w.peer, "unreachable": w.unreachable,
                     })
                 })
                 .collect();
@@ -158,6 +158,11 @@ fn call(dev: &Path, me: Option<&str>, name: &str, args: &Value) -> Result<String
         "fleet_get" => {
             let id = args.get("id").and_then(Value::as_str).context("id is required")?;
             let wt = list(dev)?.into_iter().find(|w| w.id == id).with_context(|| format!("no worktree '{id}' (see fleet_list)"))?;
+            if wt.peer.is_some() {
+                let text = ask_daemon(method::FLEET_DESCRIBE, json!({ "id": id }))?;
+                let theirs = wtd_core::model::split_peer(id).map(|p| p.1).unwrap_or_default();
+                return Ok(text.replacen(&format!("## {theirs}"), &format!("## {id}"), 1));
+            }
             get(&wt, me)
         }
         "fleet_send" => {
@@ -217,10 +222,19 @@ fn call(dev: &Path, me: Option<&str>, name: &str, args: &Value) -> Result<String
         "fleet_read_file" => {
             let id = args.get("id").and_then(Value::as_str).context("id is required")?;
             let rel = args.get("path").and_then(Value::as_str).context("path is required")?;
+            if wtd_core::model::split_peer(id).is_some() {
+                return ask_daemon(method::FLEET_READ_FILE, json!({ "id": id, "path": rel }));
+            }
             read_confined(&paths::worktree_root(dev, id), rel)
         }
         _ => bail!("unknown tool '{name}'"),
     }
+}
+
+/// A peer's worktree is read on its own side.
+fn ask_daemon(method: &str, params: Value) -> Result<String> {
+    let v = Client::connect()?.context("the WorkTreeDev daemon isn't running")?.request(method, params)?;
+    Ok(v.as_str().unwrap_or("").to_string())
 }
 
 /// From the daemon when it's up (includes git state); straight from disk otherwise.
@@ -254,7 +268,7 @@ fn git(dir: &str, args: &[&str]) -> String {
         .unwrap_or_default()
 }
 
-fn get(w: &Worktree, me: Option<&str>) -> Result<String> {
+pub(crate) fn get(w: &Worktree, me: Option<&str>) -> Result<String> {
     let mut s = String::new();
     let mut push = |h: &str, body: &str| {
         if !body.trim().is_empty() {
@@ -291,7 +305,7 @@ fn get(w: &Worktree, me: Option<&str>) -> Result<String> {
 }
 
 /// Read `rel` under `root`, refusing anything that resolves outside it (`..`, absolute paths, links).
-fn read_confined(root: &Path, rel: &str) -> Result<String> {
+pub(crate) fn read_confined(root: &Path, rel: &str) -> Result<String> {
     let root = root.canonicalize().with_context(|| format!("no worktree at {}", root.display()))?;
     let target: PathBuf = root.join(rel.trim_start_matches(['/', '\\']));
     let target = target.canonicalize().with_context(|| format!("no file '{rel}'"))?;

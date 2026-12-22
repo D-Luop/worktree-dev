@@ -7,6 +7,7 @@ pub mod git;
 pub mod scan;
 mod host;
 mod messages;
+mod peer;
 #[cfg_attr(windows, path = "pty_windows.rs")]
 #[cfg_attr(unix, path = "pty_unix.rs")]
 mod pty;
@@ -28,7 +29,7 @@ use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{broadcast, mpsc, Notify, Semaphore};
-use wtd_core::model::{Account, DiskUsage, GitState, Group, Metrics, Snapshot, Worktree, DEV_ID};
+use wtd_core::model::{split_peer, Account, DiskUsage, GitState, Group, Metrics, Snapshot, Worktree, DEV_ID};
 use wtd_core::protocol::{method, HookParams, Push, Request, Response, ServerLine, SessionParams, PROTOCOL_VERSION};
 
 use crate::{client::Client, ipc, paths, sys};
@@ -62,10 +63,35 @@ pub fn main(args: &[String]) -> Result<i32> {
 }
 
 fn start() -> Result<i32> {
+    let _ = std::fs::remove_file(held_off(&paths::dev_root()?));
     if Client::connect()?.is_some() {
         println!("daemon already running");
         return Ok(0);
     }
+    launch()?;
+    println!("daemon started");
+    Ok(0)
+}
+
+fn held_off(dev: &std::path::Path) -> PathBuf {
+    paths::state_dir(dev).join("daemon-stopped")
+}
+
+/// The user stopped the daemon (or an update is replacing it): a peer that asks for it must not bring it
+/// back. `wtd daemon start` clears this.
+pub fn hold_off_peers() {
+    if let Ok(dev) = paths::dev_root() {
+        let _ = std::fs::create_dir_all(paths::state_dir(&dev));
+        let _ = std::fs::write(held_off(&dev), "");
+    }
+}
+
+pub fn stopped_by_user(dev: &std::path::Path) -> bool {
+    held_off(dev).exists()
+}
+
+/// Start the daemon and wait until it answers. Prints nothing.
+pub fn launch() -> Result<()> {
     let dev = paths::dev_root()?;
     let state = paths::state_dir(&dev);
     std::fs::create_dir_all(&state)?;
@@ -76,8 +102,7 @@ fn start() -> Result<i32> {
     sys::spawn_detached(&mut cmd).context("starting the daemon")?;
     for _ in 0..100 {
         if Client::connect()?.is_some() {
-            println!("daemon started");
-            return Ok(0);
+            return Ok(());
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -90,6 +115,7 @@ fn stop(force: bool) -> Result<i32> {
         return Ok(0);
     };
     c.request(method::SHUTDOWN, json!({ "force": force }))?;
+    hold_off_peers();
     for _ in 0..100 {
         if Client::connect()?.is_none() {
             println!("daemon stopped");
@@ -176,6 +202,7 @@ struct Daemon {
     disk_wake: Notify,
     /// Where the docs site is served, if it is.
     docs_port: Option<u16>,
+    peers: peer::Peers,
 }
 
 impl Daemon {
@@ -218,6 +245,7 @@ impl Daemon {
             metrics: inner.metrics.clone(),
             groups: inner.store.groups.clone(),
             messages: inner.store.open_messages(),
+            peers: self.peers.infos(),
         }
     }
 
@@ -253,6 +281,9 @@ impl Daemon {
     }
 
     fn schedule_git(inner: &mut Inner, id: &str, debounced: bool) {
+        if split_peer(id).is_some() {
+            return; // its own daemon does
+        }
         let now = Instant::now();
         let e = inner.git_due.entry(id.to_string()).or_insert(GitDue { due: now, first: now });
         if debounced {
@@ -277,7 +308,7 @@ async fn serve(dev: PathBuf) -> Result<()> {
 
     let (tx, _) = broadcast::channel(1024);
     let inner = Inner { store: store::Store::load(&dev), ..Default::default() };
-    let d = Arc::new(Daemon { dev: dev.clone(), inner: Mutex::new(inner), tx, next_conn: AtomicU64::new(1), watchers: Mutex::new(HashMap::new()), updates: Default::default(), platforms: Default::default(), metrics_wake: Notify::new(), disk_wake: Notify::new(), docs_port: crate::docs::start(&dev).await });
+    let d = Arc::new(Daemon { dev: dev.clone(), inner: Mutex::new(inner), tx, next_conn: AtomicU64::new(1), watchers: Mutex::new(HashMap::new()), updates: Default::default(), platforms: Default::default(), metrics_wake: Notify::new(), disk_wake: Notify::new(), docs_port: crate::docs::start(&dev).await, peers: Default::default() });
     eprintln!("[{}] wtd daemon {} up: pid {}, dev {}", now(), env!("CARGO_PKG_VERSION"), std::process::id(), dev.display());
 
     rescan(&d).await;
@@ -289,6 +320,7 @@ async fn serve(dev: PathBuf) -> Result<()> {
     tokio::spawn(jobs_loop(d.clone()));
     tokio::spawn(tickets_loop(d.clone()));
     tokio::spawn(update::update_loop(d.clone()));
+    tokio::spawn(peer::peers_loop(d.clone()));
     // a test daemon (own pipe) must not start the real tray
     if std::env::var_os("WTD_PIPE").is_none() {
         tokio::spawn(tray_loop());
@@ -326,6 +358,7 @@ async fn handle(d: Arc<Daemon>, conn: ipc::ServerStream) -> Result<()> {
     let mut forwarder: Option<tokio::task::JoinHandle<()>> = None;
     let metrics_on = Arc::new(AtomicBool::new(false));
     let mut counted = false;
+    let mut from_peer = false; // another daemon
     let mut attach_to: Option<(Arc<host::Hosted>, bool, u16, u16)> = None;
     let mut lines = BufReader::new(r).lines();
     while let Some(l) = lines.next_line().await? {
@@ -341,6 +374,7 @@ async fn handle(d: Arc<Daemon>, conn: ipc::ServerStream) -> Result<()> {
         };
         let rid = req.id;
         let mut start_sub = false;
+        from_peer |= req.method == method::HELLO && req.params.get("client").and_then(Value::as_str) == Some("peer");
         let result = match req.method.as_str() {
             method::SUBSCRIBE => {
                 watch_metrics(&d, &metrics_on, &mut counted, req.params.get("metrics").and_then(Value::as_bool).unwrap_or(false));
@@ -366,7 +400,10 @@ async fn handle(d: Arc<Daemon>, conn: ipc::ServerStream) -> Result<()> {
                     Err(e) => Err(e),
                 }
             }
-            _ => dispatch(&d, id, &req, &out).await,
+            _ => match peer::forward(&d, &req, from_peer).await {
+                Some(r) => r,
+                None => dispatch(&d, id, &req, &out).await,
+            },
         };
         if let Some(rid) = rid {
             let resp = match result {
@@ -377,7 +414,7 @@ async fn handle(d: Arc<Daemon>, conn: ipc::ServerStream) -> Result<()> {
         }
         // after the response, so a client that waits for it never skips past the snapshot
         if start_sub {
-            forwarder = Some(subscribe(&d, out.clone(), metrics_on.clone()));
+            forwarder = Some(subscribe(&d, out.clone(), metrics_on.clone(), from_peer));
         }
         if attach_to.is_some() {
             break; // the rest of this connection is the binary attach stream
@@ -429,25 +466,29 @@ fn watch_metrics(d: &Daemon, flag: &AtomicBool, counted: &mut bool, on: bool) {
 
 /// Send a snapshot, then forward every later push. Snapshot + subscribe happen under one lock so no
 /// change can slip between them.
-fn subscribe(d: &Arc<Daemon>, out: mpsc::UnboundedSender<Vec<u8>>, metrics: Arc<AtomicBool>) -> tokio::task::JoinHandle<()> {
+fn subscribe(d: &Arc<Daemon>, out: mpsc::UnboundedSender<Vec<u8>>, metrics: Arc<AtomicBool>, to_peer: bool) -> tokio::task::JoinHandle<()> {
     let (mut rx, snap) = {
         let inner = d.lock();
         (d.tx.subscribe(), d.snapshot(&inner))
     };
-    let _ = out.send(line(&ServerLine::Push(Push::Snapshot { rev: snap.rev, snapshot: snap })));
+    let send = move |p: Push| match if to_peer { peer::for_peer(p) } else { Some(p) } {
+        Some(p) => out.send(line(&ServerLine::Push(p))).is_ok(),
+        None => true,
+    };
+    send(Push::Snapshot { rev: snap.rev, snapshot: snap });
     let d = d.clone();
     tokio::spawn(async move {
         loop {
             match rx.recv().await {
                 Ok(Push::Metrics { .. }) if !metrics.load(Ordering::Relaxed) => continue,
                 Ok(p) => {
-                    if out.send(line(&ServerLine::Push(p))).is_err() {
+                    if !send(p) {
                         break;
                     }
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => {
                     let snap = d.snapshot(&d.lock());
-                    let _ = out.send(line(&ServerLine::Push(Push::Snapshot { rev: snap.rev, snapshot: snap })));
+                    send(Push::Snapshot { rev: snap.rev, snapshot: snap });
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
             }
@@ -458,13 +499,39 @@ fn subscribe(d: &Arc<Daemon>, out: mpsc::UnboundedSender<Vec<u8>>, metrics: Arc<
 async fn dispatch(d: &Arc<Daemon>, conn: u64, req: &Request, out: &mpsc::UnboundedSender<Vec<u8>>) -> Result<Value> {
     let p = &req.params;
     match req.method.as_str() {
-        method::HELLO => Ok(json!({
-            "protocol": PROTOCOL_VERSION,
-            "version": env!("CARGO_PKG_VERSION"),
-            "dev_root": d.dev.to_string_lossy(),
-            "pid": std::process::id(),
-            "docs": d.docs_port.map(|p| json!({ "url": crate::docs::base_url(p) })),
-        })),
+        method::HELLO => {
+            let mut v = json!({
+                "protocol": PROTOCOL_VERSION,
+                "version": env!("CARGO_PKG_VERSION"),
+                "dev_root": d.dev.to_string_lossy(),
+                "pid": std::process::id(),
+                "docs": d.docs_port.map(|p| json!({ "url": crate::docs::base_url(p) })),
+            });
+            if let (Some(v), Value::Object(id)) = (v.as_object_mut(), crate::peer::identity(&d.dev)) {
+                v.extend(id);
+            }
+            Ok(v)
+        }
+        method::PEER_LIST => Ok(serde_json::to_value(d.peers.infos())?),
+        method::PEER_RETRY => {
+            d.peers.retry(p.get("name").and_then(Value::as_str));
+            Ok(json!({}))
+        }
+        method::CLI_RUN => {
+            let (dev, p) = (d.dev.clone(), p.clone());
+            tokio::task::spawn_blocking(move || crate::peer::remote::serve_run(&dev, &p)).await?
+        }
+        method::MESSAGE_RELAY => messages::relay(d, p),
+        method::FLEET_DESCRIBE | method::FLEET_READ_FILE => {
+            let id = p.get("id").and_then(Value::as_str).context("missing id")?;
+            let wt = d.lock().worktrees.get(id).cloned().with_context(|| format!("no worktree '{id}'"))?;
+            let file = if req.method == method::FLEET_READ_FILE { Some(p.get("path").and_then(Value::as_str).context("missing path")?.to_string()) } else { None };
+            Ok(json!(tokio::task::spawn_blocking(move || match file {
+                Some(f) => crate::mcp::read_confined(std::path::Path::new(&wt.path), &f),
+                None => crate::mcp::get(&wt, None),
+            })
+            .await??))
+        }
         method::HOOK => {
             let h: HookParams = serde_json::from_value(p.clone())?;
             let Some(id) = d.worktree_id_for(&h.dir) else { return Ok(Value::Null) };
@@ -571,6 +638,7 @@ async fn dispatch(d: &Arc<Daemon>, conn: u64, req: &Request, out: &mpsc::Unbound
             let _ = d.tx.send(Push::Shutdown);
             tokio::spawn(async {
                 tokio::time::sleep(Duration::from_millis(200)).await;
+                crate::peer::end_all();
                 std::process::exit(0);
             });
             Ok(json!({}))
@@ -640,7 +708,7 @@ async fn dispatch(d: &Arc<Daemon>, conn: u64, req: &Request, out: &mpsc::Unbound
         method::WORKTREE_PARENT => {
             let wt = p.get("worktree").and_then(Value::as_str).context("missing worktree")?.to_string();
             let parent = p.get("parent").and_then(Value::as_str).map(String::from);
-            check_parent(&d.dev, &wt, parent.as_deref())?;
+            check_parent(&d.dev, &wt, parent.as_deref())?; // (a peer's worktree: that it can be nested here)
             let mut inner = d.lock();
             match parent {
                 Some(par) => { inner.store.parents.insert(wt.clone(), par); }
@@ -658,11 +726,11 @@ async fn dispatch(d: &Arc<Daemon>, conn: u64, req: &Request, out: &mpsc::Unbound
         method::PLATFORMS_LIST => {
             let refresh = p.get("refresh").and_then(Value::as_bool).unwrap_or(false);
             if let Some(v) = d.platforms.lock().unwrap_or_else(|p| p.into_inner()).fresh().filter(|_| !refresh) {
-                return Ok(v);
+                return Ok(d.peers.with_platforms(v));
             }
             let v = serde_json::to_value(tokio::task::spawn_blocking(crate::platforms::detect).await?)?;
             d.platforms.lock().unwrap_or_else(|p| p.into_inner()).store(v.clone());
-            Ok(v)
+            Ok(d.peers.with_platforms(v))
         }
         method::UPDATE_STATUS => Ok(update::broadcast(d)),
         method::UPDATE_CHECK => {
@@ -745,13 +813,13 @@ async fn rescan(d: &Arc<Daemon>) {
             d.refresh_liveness(&mut inner, &id);
         }
     }
-    let gone: Vec<String> = inner.worktrees.keys().filter(|k| !seen.contains(*k)).cloned().collect();
+    let gone: Vec<String> = inner.worktrees.keys().filter(|k| !seen.contains(*k) && split_peer(k).is_none()).cloned().collect();
     for id in &gone {
         d.remove(&mut inner, id);
     }
     messages::expire_orphans(d, &mut inner);
     // WSL worktrees aren't watched (no change notifications over UNC): hooks and git sweeps cover them
-    let want: Vec<(String, PathBuf)> = inner.worktrees.values().filter(|w| w.id != DEV_ID && !w.platform.is_wsl()).map(|w| (w.id.clone(), PathBuf::from(&w.path))).collect();
+    let want: Vec<(String, PathBuf)> = inner.worktrees.values().filter(|w| w.id != DEV_ID && w.peer.is_none() && !w.platform.is_wsl()).map(|w| (w.id.clone(), PathBuf::from(&w.path))).collect();
     drop(inner);
     for id in &gone {
         d.unwatch(id);
@@ -954,7 +1022,7 @@ async fn disk_loop(d: Arc<Daemon>) {
             inner
                 .worktrees
                 .values()
-                .filter(|w| w.id != DEV_ID)
+                .filter(|w| w.id != DEV_ID && w.peer.is_none())
                 .map(|w| (w.id.clone(), PathBuf::from(&w.path), !w.platform.is_wsl()))
                 .collect::<Vec<_>>()
         };
@@ -984,7 +1052,9 @@ fn group_name(p: &Value) -> Result<String> {
 /// Checked against disk, not the fleet map: `agent` records the parent of a worktree it has just
 /// created, before the next rescan picks it up.
 fn check_parent(dev: &std::path::Path, child: &str, parent: Option<&str>) -> Result<()> {
-    if child == DEV_ID || paths::is_delegate_id(child) || !paths::worktree_path(dev, child).is_dir() {
+    let there = split_peer(child).map(|(_, id)| id);
+    let known = there.is_some() || paths::worktree_path(dev, child).is_dir();
+    if child == DEV_ID || paths::is_delegate_id(there.as_deref().unwrap_or(child)) || !known {
         bail!("no worktree '{child}' that can be nested");
     }
     if let Some(p) = parent {
@@ -1023,7 +1093,7 @@ async fn tickets_loop(d: Arc<Daemon>) {
     t.tick().await;
     loop {
         t.tick().await;
-        let live: Vec<String> = d.lock().worktrees.values().filter(|w| w.live && w.id != DEV_ID && !paths::repo_less(&w.slug)).map(|w| w.id.clone()).collect();
+        let live: Vec<String> = d.lock().worktrees.values().filter(|w| w.live && w.id != DEV_ID && w.peer.is_none() && !paths::repo_less(&w.slug)).map(|w| w.id.clone()).collect();
         if live.is_empty() || crate::settings::which("gh").is_none() {
             continue;
         }

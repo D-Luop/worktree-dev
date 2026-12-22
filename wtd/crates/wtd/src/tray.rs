@@ -209,8 +209,8 @@ fn watch_daemon(hwnd: isize) {
                 let summarize = |wts: &std::collections::BTreeMap<String, Worktree>, approvals: u32| View {
                     running: true,
                     sessions: wts.values().filter(|w| w.live).count() as u32,
-                    need_you: wts.values().filter(|w| w.status == Status::Input).count() as u32 + approvals,
-                    hosted: wts.values().filter(|w| w.hosted).count() as u32,
+                    need_you: wts.values().filter(|w| w.status == Status::Input && !w.unreachable).count() as u32 + approvals,
+                    hosted: wts.values().filter(|w| w.hosted && w.peer.is_none()).count() as u32,
                 };
                 loop {
                     match c.read() {

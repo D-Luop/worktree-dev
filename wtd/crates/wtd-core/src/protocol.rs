@@ -9,7 +9,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::model::{Account, Group, Message, Metrics, Snapshot, Worktree};
+use crate::model::{Account, Group, Message, Metrics, PeerInfo, Snapshot, Worktree};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
@@ -55,6 +55,8 @@ pub enum Push {
     /// The updater's state changed (see `wtd update status`): available / downloading / staged /
     /// applied, plus the update settings.
     Update { update: Value },
+    /// The other daemons this one shows worktrees of (only sent when some are configured).
+    Peers { rev: u64, peers: Vec<PeerInfo> },
     /// The daemon is shutting down (clients should show "stopped").
     Shutdown,
     /// Sent to a `wtd run` connection: end your session (terminate its job).
@@ -71,6 +73,8 @@ pub enum ServerLine {
 
 pub mod method {
     /// `{client, protocol}` → `{protocol, version, dev_root, pid, docs: {url} | null}`.
+    /// Also `{platform, distro, machine, instance}`. A client that says `client: "peer"` is another
+    /// daemon: it isn't sent worktrees that come from this daemon's own peers.
     pub const HELLO: &str = "hello";
     /// `{metrics?: bool}` → `{}` then pushes on this connection.
     pub const SUBSCRIBE: &str = "subscribe";
@@ -147,6 +151,24 @@ pub mod method {
     /// `{force?: bool}` → `{}`: apply the staged update now (restarts the daemon). Without `force`,
     /// refused while hosted sessions are live.
     pub const UPDATE_APPLY: &str = "update.apply";
+
+    // --- peers (another daemon's worktrees shown here, see docs/design/peers.md) ---
+    // A worktree id of a peer (`app@windows/feat/x`) works in `session.stop`, `worktree.remove`,
+    // `worktree.archive`, `worktree.parent`, `refresh`, `fleet.describe` and `fleet.read_file`: the
+    // request is passed on. Attaching isn't: a client opens its own bridge for that.
+    /// `{}` → `[PeerInfo]`.
+    pub const PEER_LIST: &str = "peer.list";
+    /// `{name?}` → `{}`: re-read the configured peers and reconnect the ones that are down, now.
+    pub const PEER_RETRY: &str = "peer.retry";
+    /// `{args: [..], issue?: md}` → `{code, stdout, stderr}`: run one of this side's own fleet commands
+    /// (`wtd agent …`, `wtd archive …`), for a peer that has no other way to run them.
+    pub const CLI_RUN: &str = "cli.run";
+    /// `{from, to, body, instance, key}` → `{}`: a message the user already approved on the sending side.
+    pub const MESSAGE_RELAY: &str = "message.relay";
+    /// `{id}` → text: what `fleet_get` shows.
+    pub const FLEET_DESCRIBE: &str = "fleet.describe";
+    /// `{id, path}` → text: a file inside the worktree.
+    pub const FLEET_READ_FILE: &str = "fleet.read_file";
 
     // --- platforms ---
     /// `{refresh?: bool}` → `[PlatformInfo]` (`wtd platforms`): windows plus each WSL distro and its

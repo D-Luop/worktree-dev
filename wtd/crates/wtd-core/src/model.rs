@@ -155,6 +155,69 @@ pub struct Worktree {
     /// `path` is then the `\\wsl.localhost\…` view of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wsl_path: Option<String>,
+    /// Set when another daemon owns this worktree (see `docs/design/peers.md`): the peer's name here.
+    /// `id` and `slug` then carry it too (`app@windows/feat/x`), and `path` is the folder as this
+    /// machine reaches it (empty when it can't).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer: Option<String>,
+    /// The folder as the peer names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_path: Option<String>,
+    /// The peer isn't connected: everything here is as last seen.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unreachable: bool,
+}
+
+/// This daemon's id for a peer's worktree: `app/feat/x` on `windows` → `app@windows/feat/x`. It keeps the
+/// `<slug>/<name>` shape every id parser relies on, and can't be a local id: a slug never holds an `@`.
+pub fn peer_id(id: &str, peer: &str) -> String {
+    match id.split_once('/') {
+        Some((slug, name)) => format!("{slug}@{peer}/{name}"),
+        None => format!("{id}@{peer}"),
+    }
+}
+
+/// `app@windows/feat/x` → (`windows`, `app/feat/x`); `None` for a worktree of this daemon. Also takes a
+/// bare slug (`app@windows`).
+pub fn split_peer(id: &str) -> Option<(&str, String)> {
+    let (slug, name) = id.split_once('/').map_or((id, None), |(s, n)| (s, Some(n)));
+    let (slug, peer) = slug.split_once('@')?;
+    Some((peer, name.map_or(slug.to_string(), |n| format!("{slug}/{n}"))))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum PeerState {
+    #[default]
+    Connecting,
+    Connected,
+    /// Not answering; tried again on its own.
+    Offline,
+    /// It answers, but can't be used as it is (`detail` says why).
+    Unusable,
+}
+
+/// Another daemon whose worktrees this one shows.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PeerInfo {
+    pub name: String,
+    pub state: PeerState,
+    /// Why it isn't connected, or something worth knowing about it.
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub version: String,
+    /// `windows` | `linux` | `wsl:<distro>`, as seen from here.
+    #[serde(default)]
+    pub platform: String,
+    #[serde(default)]
+    pub dev_root: String,
+    /// The install's own id, the same whatever name it is given.
+    #[serde(default)]
+    pub instance: String,
+    #[serde(default)]
+    pub worktrees: u32,
+    pub command: Vec<String>,
 }
 
 /// A user-defined roster group (replaces grouping by repo). Order = position in the list.
@@ -194,6 +257,9 @@ pub struct Message {
     pub created: i64,
     #[serde(default)]
     pub delivered_at: i64,
+    /// Relayed from a peer: `<its instance>:<its message id>`, so a retry can't deliver it twice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -325,6 +391,8 @@ pub struct Snapshot {
     /// Messages not yet delivered or denied (pending approval or queued).
     #[serde(default)]
     pub messages: Vec<Message>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub peers: Vec<PeerInfo>,
 }
 
 /// Reorder an already-sorted list so each delegator's workers follow it, keeping list order among
@@ -373,6 +441,21 @@ mod tests {
             assert_eq!(key_to_id(&id_to_key(id)), id);
         }
         assert_eq!(id_to_key("luop/feat/x"), "luop__feat__x");
+    }
+
+    #[test]
+    fn peer_ids_keep_the_slug_name_shape() {
+        for (id, want) in [("app/feat/x", "app@win/feat/x"), ("delegate/app", "delegate@win/app"), ("app/a@b", "app@win/a@b")] {
+            let p = peer_id(id, "win");
+            assert_eq!(p, want);
+            assert_eq!(split_peer(&p), Some(("win", id.to_string())));
+            assert_eq!(key_to_id(&id_to_key(&p)), p);
+        }
+        assert_eq!(split_peer("app@win"), Some(("win", "app".into())));
+        // an `@` in a branch name isn't a peer
+        for local in ["app/feat@2/x", "app/a@b", DEV_ID] {
+            assert_eq!(split_peer(local), None, "{local}");
+        }
     }
 
     #[test]

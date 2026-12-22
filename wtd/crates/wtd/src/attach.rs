@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use wtd_core::protocol::method;
 
 use crate::client::Client;
@@ -55,14 +55,8 @@ pub fn host_detached(args: &[String]) -> Result<Value> {
 /// Start (or find) a session from ready-made `session.spawn` params without attaching.
 pub fn spawn_detached(params: Value) -> Result<Value> {
     tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(async {
-        let (mut rd, _w) = request(method::SESSION_SPAWN, params).await?;
-        let mut line = String::new();
-        rd.read_line(&mut line).await?;
-        let resp: Value = serde_json::from_str(line.trim()).context("bad response from daemon")?;
-        match resp.get("error").and_then(Value::as_str) {
-            Some(e) => bail!("{e}"),
-            None => Ok(resp["result"].clone()),
-        }
+        let (mut rd, _w, why) = request(Dest::Local, method::SESSION_SPAWN, params).await?;
+        answer(&mut rd).await?.with_context(why)
     })
 }
 
@@ -106,17 +100,28 @@ fn spawn_params(args: &[String]) -> Result<Value> {
     }))
 }
 
+/// Whose session it is: this daemon's, or a peer's, reached through a bridge of our own.
+pub enum Dest {
+    Local,
+    Peer(crate::peer::Peer),
+}
+
 pub fn attach_main(args: &[String]) -> Result<i32> {
     let (cols, rows) = console::size().unwrap_or((120, 30));
+    let mut dest = Dest::Local;
     let target = match args.first() {
-        Some(id) if !id.contains(['\\', ':']) && !id.starts_with('/') => json!({ "worktree": id }),
+        Some(id) if !id.contains(['\\', ':']) && !id.starts_with('/') => {
+            let id;
+            (dest, id) = crate::peer::remote::dest(&paths::dev_root()?, &args[0])?;
+            json!({ "worktree": id })
+        }
         Some(dir) => json!({ "dir": paths::normalize(dir).to_string_lossy() }),
         None => json!({ "dir": std::env::current_dir()?.to_string_lossy() }),
     };
     let mut params = target;
     params["cols"] = json!(cols);
     params["rows"] = json!(rows);
-    relay(method::SESSION_ATTACH, params)
+    relay_to(dest, method::SESSION_ATTACH, params)
 }
 
 const IMAGE_EXTS: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
@@ -187,30 +192,67 @@ fn split_dropped_paths(text: &str) -> Option<Vec<String>> {
 }
 
 fn relay(method: &str, params: Value) -> Result<i32> {
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    rt.block_on(relay_async(method, params))
+    relay_to(Dest::Local, method, params)
 }
 
-type PipeRead = BufReader<tokio::io::ReadHalf<ipc::ClientStream>>;
-type PipeWrite = tokio::io::WriteHalf<ipc::ClientStream>;
+pub(crate) fn relay_to(dest: Dest, method: &str, params: Value) -> Result<i32> {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    let code = rt.block_on(relay_async(dest, method, params));
+    rt.shutdown_background(); // the console and bridge readers may still be blocked
+    code
+}
 
-async fn request(method: &str, params: Value) -> Result<(PipeRead, PipeWrite)> {
-    let pipe = ipc::connect().await.context("connecting to the wtd daemon")?;
-    let (r, mut w) = tokio::io::split(pipe);
+type PipeRead = BufReader<Box<dyn AsyncRead + Send + Unpin>>;
+type PipeWrite = Box<dyn AsyncWrite + Send + Unpin>;
+/// Why the connection ended.
+type Why = Box<dyn FnOnce() -> String + Send>;
+
+pub(crate) async fn request(dest: Dest, method: &str, params: Value) -> Result<(PipeRead, PipeWrite, Why)> {
+    let (r, mut w, why): (Box<dyn AsyncRead + Send + Unpin>, PipeWrite, Why) = match dest {
+        Dest::Local => {
+            let (r, w) = tokio::io::split(ipc::connect().await.context("connecting to the wtd daemon")?);
+            (Box::new(r), Box::new(w), Box::new(|| "the daemon stopped - this session has ended".to_string()))
+        }
+        Dest::Peer(p) => {
+            let (s, why) = crate::peer::remote::open(&p)?;
+            let (r, w) = tokio::io::split(s);
+            (Box::new(r), Box::new(w), Box::new(why))
+        }
+    };
     let mut req = serde_json::to_vec(&json!({ "id": 1, "method": method, "params": params }))?;
     req.push(b'\n');
     w.write_all(&req).await?;
-    Ok((BufReader::new(r), w))
+    Ok((BufReader::new(r), w, why))
 }
 
-async fn relay_async(method: &str, params: Value) -> Result<i32> {
-    let sent_size = params["cols"].as_u64().zip(params["rows"].as_u64()).map(|(c, r)| (c as u16, r as u16));
-    let (mut rd, mut w) = request(method, params).await?;
+/// The daemon's one-line answer, before the frames start.
+pub(crate) async fn answer(rd: &mut PipeRead) -> Result<Option<Value>> {
     let mut line = String::new();
-    rd.read_line(&mut line).await?;
-    let resp: Value = serde_json::from_str(line.trim()).context("bad response from daemon")?;
-    if let Some(e) = resp.get("error").and_then(Value::as_str) {
-        bail!("{e}");
+    // a peer's command could print anything: never wait for more than a line's worth
+    rd.take(256 * 1024).read_line(&mut line).await?;
+    if line.trim().is_empty() {
+        return Ok(None);
+    }
+    let resp: Value = serde_json::from_str(line.trim()).with_context(|| format!("that isn't WorkTreeDev answering: {}", line.trim().chars().take(120).collect::<String>()))?;
+    match resp.get("error").and_then(Value::as_str) {
+        Some(e) => bail!("{e}"),
+        None => Ok(Some(resp["result"].clone())),
+    }
+}
+
+async fn relay_async(dest: Dest, method: &str, params: Value) -> Result<i32> {
+    let sent_size = params["cols"].as_u64().zip(params["rows"].as_u64()).map(|(c, r)| (c as u16, r as u16));
+    let peer = match &dest {
+        Dest::Peer(p) => Some(p.clone()),
+        Dest::Local => None,
+    };
+    let (mut rd, mut w, why) = request(dest, method, params).await?;
+    let first = match &peer {
+        Some(p) => tokio::time::timeout(crate::peer::HELLO_TIMEOUT, answer(&mut rd)).await.map_err(|_| anyhow::anyhow!("{} doesn't answer", p.name))??,
+        None => answer(&mut rd).await?,
+    };
+    if first.is_none() {
+        bail!("{}", why());
     }
 
     sys::ignore_ctrl_c_in_this_process();
@@ -230,6 +272,10 @@ async fn relay_async(method: &str, params: Value) -> Result<i32> {
             }
             let input = &buf[..n];
             let staged = image_dir.as_deref().and_then(|d| stage_dropped_images(input, d));
+            let staged = staged.map(|s| match &peer {
+                Some(p) => crate::peer::remote::paths_for(p, &s),
+                None => s,
+            });
             if tx_in.send(frame(F_DATA, staged.as_deref().unwrap_or(input))).is_err() {
                 break;
             }
@@ -269,7 +315,7 @@ async fn relay_async(method: &str, params: Value) -> Result<i32> {
     let code = loop {
         if rd.read_exact(&mut hdr).await.is_err() {
             drop(raw);
-            console::write(b"\r\n\x1b[2m[wtd] the daemon stopped - this session has ended\x1b[0m\r\n");
+            console::write(format!("\r\n\x1b[2m[wtd] {}\x1b[0m\r\n", why()).as_bytes());
             break 1;
         }
         let len = u32::from_le_bytes([hdr[1], hdr[2], hdr[3], hdr[4]]) as usize;
