@@ -46,7 +46,8 @@ Write `.claude/plans/active-plan.md` using `references/plan-template.md`. Rules:
   gotchas the research turned up). It's what a replacement agent reads first, and `wtd` inlines it at
   the top of the account-switch handoff brief.
 - After each step the executing agent must: **commit + push** (user reviews in GitHub), **log
-  progress in the plan's Progress Log**, then **ask the user before continuing**. State this per step.
+  progress in the plan's Progress Log**, then **ask the user before continuing** (unless they ran `/approve`).
+  The template says this once, above the steps; don't repeat it in each.
 - The plan must instruct the agent to **actively log completed work in the Progress Log of this same
   file, and overwrite the Handoff section at every step boundary and before any long-running
   command** — context may be wiped, or the work handed to another agent, at any moment; a fresh agent
@@ -68,11 +69,15 @@ Write `.claude/plans/active-plan.md` using `references/plan-template.md`. Rules:
 - **Write it to be scanned.** The user reads this file rendered, in the Plan tab of the Changes panel:
   - plain markdown, no HTML and no second copy of the plan anywhere;
   - every step is a top-level `- [ ]` item with a **bold, imperative title that makes sense on its own**
-    (the tab's Start button sends just the item's text to this session), details as short sub-bullets;
+    (the tab's Start button sends just the item's text to this session), then at most
+    about five short sub-bullets (a table for mappings), never a paragraph;
+  - lead each bullet with the outcome, then the file; backtick only what matters;
+  - one line per paragraph or bullet, no hard wrapping; one line per Progress Log entry; trim stale detail;
   - code as `path/to/file.ext:12`, which becomes a link.
 
 After writing the file, tell the user the plan is ready in the Plan tab (`.claude/plans/active-plan.md`)
-and ask them to review before execution begins.
+and ask them to review it. They can start it step by step, or run `/approve` to have all of it implemented without
+pauses or commits.
 
 ## Keeping it current
 Whenever you finish a step, before handing back: tick its box, add the Progress Log line, overwrite

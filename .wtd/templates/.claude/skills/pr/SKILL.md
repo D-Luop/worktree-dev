@@ -3,10 +3,11 @@ name: pr
 description: >
   Mark a worktree PR-ready and write its PR message. Use when the user is ready to open a pull
   request for this worktree's work, says "/pr", "pr notes", "ready for PR", or "write the PR".
-  Runs the repo's PR guardrails (`wtd preflight`), pushes already-committed local work to origin,
-  marks the worktree `pr` (light-blue 🔹 — sorts just below working, above done) by running
-  `agent pr`, then writes a concise PR message to pr-notes.md in the worktree root. Does NOT mark the worktree done (that's /done) and does NOT run a
-  review (only the user runs `wt-review`).
+  Checks the branch against the one it merges into, runs the repo's PR guardrails (`wtd preflight`),
+  pushes already-committed local work to origin, marks the worktree `pr` (light-blue 🔹 — sorts just below
+  working, above done) by running `agent pr`, then writes a concise PR message to pr-notes.md in the
+  worktree root. Does NOT open the pull request, mark the worktree done (that's /done) or run a review
+  (only the user runs `wt-review`).
 allowed-tools: Read, Grep, Glob, Bash, Write
 ---
 
@@ -17,7 +18,19 @@ allowed-tools: Read, Grep, Glob, Bash, Write
 without claiming the work is fully finished. Run the steps **in order**, for real — actually call the
 tools; never just say you did.
 
-## 1. Run the PR guardrails
+**You never open the pull request.** That is the user's step. Only if they ask for a draft PR in their
+current message: after step 5, run `wtd draft-pr` (`--dry-run` shows it first). It opens the draft from
+`pr-notes.md`, or updates the open one.
+
+## 1. Compare with the base branch
+```
+git fetch origin && git rev-list --count HEAD..origin/<base>
+```
+`<base>` is the branch this one merges into (`agent show <repo> <name>` prints it). Behind it: tell the
+user, and offer to merge it in. If they agree, merge (don't rebase pushed commits), resolve conflicts
+from both sides' intent, and re-run the tests. Ask about any conflict you aren't sure of.
+
+## 2. Run the PR guardrails
 ```
 wtd preflight
 ```
@@ -26,7 +39,7 @@ and stamps the commit when they pass. "no guardrails enabled" means there's noth
 on. If it **fails**, stop here: report what failed and fix it (or ask the user), commit, and run it
 again. Never work around it — `agent pr` re-checks and refuses an unverified commit anyway.
 
-## 2. Push committed work to origin
+## 3. Push committed work to origin
 Push the branch's already-committed commits (a PR needs them on the remote):
 ```
 git push -u origin HEAD
@@ -36,7 +49,7 @@ uncommitted changes, leave them (mention it in the report); don't commit on the 
 asked. "Everything up-to-date" is fine. If the push fails (no remote, rejected/non-fast-forward, or a
 guardrail blocking that branch), report the error and continue — never force-push.
 
-## 3. Mark the worktree PR-ready
+## 4. Mark the worktree PR-ready
 ```
 agent pr
 ```
@@ -45,31 +58,25 @@ It prints `marked <name> as 'pr'` and flips the Explorer folder + roster glyph t
 refuses with a `guardrails:` message (unverified commit, uncommitted changes, unpushed commits), do
 what it says — don't mark the worktree any other way.
 
-## 4. Write the PR message to `pr-notes.md`
-Write (overwrite) `pr-notes.md` in the **worktree root** (`git rev-parse --show-toplevel`). Base it on
-the ACTUAL changes — inspect the unpushed diff if needed:
-`git diff "$(git merge-base HEAD origin/HEAD 2>/dev/null || echo origin/main)"...` and `git log`.
+## 5. Write the PR message to `pr-notes.md`
+Write (overwrite) `pr-notes.md` in the **worktree root** (`git rev-parse --show-toplevel`), from the ACTUAL
+changes: `git log origin/<base>..HEAD` and `git diff origin/<base>...HEAD`.
 
-Format — clean, terse markdown. **Heading levels: `##` for the title, `###` for every section**
-(never `#`):
-- `## <type>: <description>` — a **Conventional Commits** title (this becomes the squash-merge commit
-  subject, and its `type` renders as the colored pill in the GitHub commit list). Derive `<type>` from
-  the branch prefix (`docs/…` → `docs:`, `fix/…` → `fix:`, `feat/…` → `feat:`, etc.; use
-  `type(scope):` when a package/area sharpens it) and write a terse `<description>`. e.g. branch
-  `docs/readme-tighten` → `## docs: tighten README — single-line rows, correct apps/services paths`.
-- One lead sentence: what changed + why (bold the key qualifier if apt, e.g. **Test-only change**).
-- `### Why` — a few sentences of context/motivation.
-- One `###` section per change area (e.g. `### Test fixes`, `### Tooling`, `### Build`), each a list
-  of bullets led by a **bold scope** (module/package) + a terse description. Use `inline code` for
-  identifiers, files, flags, consts, SQL.
-- `### Out of scope` — deliberately-not-done / known-failing, if any.
-- `### Notes` — follow-ups / caveats, if any.
+Write it for someone who hasn't read the code, and keep it to a handful of lines:
+- `## <type>: <description>`: a **Conventional Commits** title. It becomes the squash-merge subject and the
+  draft PR's title. Take `<type>` from the branch prefix (`docs/…` → `docs:`, `fix/…` → `fix:`), and add a
+  `(scope)` when it helps.
+- One or two plain sentences: what changes and why. Say so if it's tests only, or changes no behaviour.
+- A short bullet list, one plain sentence per change. Name an identifier only when it is the point.
+- `### Out of scope` and `### Notes` only if there's something to say. More `###` headings only when there's a
+  lot to group; never `#`.
+- **No bare `<…>`**: GitHub reads it as an HTML tag and the text disappears. Put it in backticks or use the
+  real value.
 
-Factual and signal-dense: no filler, no restating the diff, no praise, no AI attribution.
-`pr-notes.md` is git-ignored — a scratch artifact for the PR body. (Double-click the `view_pr_notes`
-button in the commit pane to render it; ctrl-click to open the source.)
+No filler, praise, restating the diff, AI attribution or session links.
+`pr-notes.md` is git-ignored: a scratch file for the PR body, with its own tab in the Changes panel.
 
-## 5. Report
+## 6. Report
 Tell the user: whether the push succeeded (and the branch pushed to, e.g. `origin/<branch>`, or
 "nothing to push" / any error + leftover uncommitted changes), the **absolute** path to `pr-notes.md`
 (absolute so it's clickable), and a one-line summary. The worktree now shows light-blue `pr`. Done.

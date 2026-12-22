@@ -28,15 +28,17 @@ wt-review            # add --main to review the WHOLE branch vs the default bran
 - Run it with `run_in_background: true`. You'll be notified when it completes; don't poll it with
   short-timeout foreground waits.
 
-The reviewer writes its reports INTO this worktree at `.claude/reviews/<YYYY-MM-DD__h.mmAMPM>/`
+The reviewer writes its reports INTO this worktree at `.claude/reviews/<date>__<time>/`
 (git-ignored). When the background command finishes, proceed to step 2.
 
 ## 2. Read the report
 Open the newest report for this worktree and read ALL of it, including the `## Adversarial pass`:
 ```
-ls -dt "$root"/.claude/reviews/*/ | head -1
+ls -dt "$(git rev-parse --show-toplevel)"/.claude/reviews/*/ | head -1
 ```
 Read `review.md` in that dir (and `highlights.md` if useful).
+
+If it stopped at a usage limit, it has rescheduled itself: say when, and stop.
 
 ## 3. Triage every finding — Fix vs Ignore
 You wrote this code and know the intent, so judge each finding honestly using the actual code:
@@ -48,11 +50,13 @@ Ignore with why.
 
 ## 4. Write the triage to the TOP of the review file
 The review's `review.md` opens with an `## Agent triage — <name>` placeholder (a "_Pending…_" line).
-**Replace that placeholder** with your triage — two lists, terse, each finding one line as
+**Replace that placeholder** with your triage — a one-line verdict, then two lists, terse, each finding one line as
 `**[SEVERITY]** file:line — rationale`. Edit that same `review.md` (the newest review dir from step 2);
 leave everything below the `---` (the reviewer's report) intact:
 ```
 ## Agent triage — <name>
+
+**Verdict:** <one line: ready to push, or what has to change first>
 
 ### Fix
 - **[MAJOR]** pkg/.../x.go:42 — <why it's real> → <the fix>
@@ -62,8 +66,8 @@ leave everything below the `---` (the reviewer's report) intact:
 
 ---
 ```
-This is the canonical home for the triage — **not chat** — so it's there whenever anyone re-renders
-the report via the `view_review_N` button in the commit pane.
+This is the canonical home for the triage — **not chat** — so it's there whenever anyone opens
+the report again.
 
 ## 5. Report briefly, then ask
 In chat, give just a one-line summary (e.g. "2 Fix, 5 Ignore — triage written to the top of the

@@ -109,6 +109,10 @@ If you close the sidebar, it comes back the next time you focus a session. To tu
 
 **Each session also gets a shell.** A plain terminal opened in the worktree sits in VS Code's bottom
 panel, under the chat. Switching sessions brings that session's shell along with it. To turn it off, set `claudeStatus.sessionShell` to `false`.
+What you run there is recorded in the worktree's `.claude/term.log`, so you can tell the agent "look at that error"
+instead of pasting it (`wtd term`). The log holds commands and output as shown, stays on this machine and out
+of git, and keeps only the recent part. To turn it off, set `claudeStatus.shellLog` to `false`. A WSL worktree's
+shell opened from Windows isn't recorded.
 
 **Archiving or deleting a worktree releases it first.** Its session and shell terminals close, along
 with any editors or diffs open on its files, so nothing holds the folder (on Windows, an open handle
@@ -227,7 +231,12 @@ On Windows: `wtd help`. Each command below also works as a bare name through its
 | Command | Does |
 |---|---|
 | `agent <slug> <name> [--from <ref>] [--account <a>] [--issue-file <md>] [--no-claude] [ref…]` | Create or open a worktree and its session. A new name creates a new branch, off `--from` or the default branch. An archived name offers to restore it. `ref` tokens (`api@develop`) add read-only context. |
-| `agent ls` · `agent stop <slug> <name>` · `agent rm <slug> <name> [--branch] [--force] [-y]` | List · end a session but keep the worktree · remove the worktree (and the branch with `--branch`). |
+| `agent list [--repo <r>] [--status <s>] [--json]` · `agent show <slug> <name>` | Every worktree and what it's doing · one in detail: changes, ticket, plan and next step. |
+| `agent tail <slug> <name> [n]` | The last `n` messages of that session's conversation, whichever account it ran on. |
+| `agent send <slug> <name> <text…>\|--file <p>` | Type instructions into that session once its turn ends. Run by an agent, it needs your approval (see Agent messaging). |
+| `agent <slug> <name> --detach --prompt <text>\|--prompt-file <p>` | Start one in the background with instructions. When an agent does it, VS Code tells you and offers to open it. |
+| `agent fresh [<slug> <name>] [--account <a>]` | A new conversation in the same worktree, starting from its plan. |
+| `agent stop <slug> <name>` · `agent rm <slug> <name> [--branch] [--force] [-y]` | End a session but keep the worktree · remove the worktree (and the branch with `--branch`). |
 | `agent done` · `agent pr` · `agent ir` · `agent wip` | Run inside a worktree: mark it done, PR-ready, in review, or back to working. |
 | `agent hold [<slug> <name>]` | Park a worktree: ends its session and lists it under Held. Opening it resumes. |
 | `wtd archive --list` | Archived worktrees. `agent <slug> <name>` on one offers to reopen it. |
@@ -238,6 +247,10 @@ On Windows: `wtd help`. Each command below also works as a bare name through its
 | `archive <slug> <name>` | Park a worktree under `worktrees/<slug>/archive/`. The branch and changes are kept. |
 | `assistant` · `close` | Open the fleet assistant · end the session this terminal belongs to. |
 | `review <slug> <name> [--main] [--base <ref>] [--model <m>] [--deep] [--account <a>]` · `wt-review` | A separate read-only reviewer (a review pass plus a skeptic pass) writes reports to `<wt>/.claude/reviews/<ts>/`. **You** start reviews; agents never do. If it hits a usage limit, it is rescheduled automatically. |
+| `review --repo [<slug>[@<branch>] \| <slug> <name>] [--no-verify] [--model <m>] [--account <a>]` | Audit a whole repo instead of a diff: duplication, security, bugs. Without a name, the worktree you're in. A repo's reports go to `.wtd/state/repo-reviews/<slug>/`. |
+| `term [<lines>\|all]` | What you last ran in this worktree's shell, for its agent to read. |
+| `wtd reset-worktree [--yes]` | Empty a scratch worktree (`worktrees/scratch/<name>`). Lists what would go; `--yes` deletes it. Refuses anywhere else. |
+| `wtd draft-pr [--dry-run]` | Open this branch's draft PR on GitHub from `pr-notes.md`, or update the open draft. |
 | `ask <slug>[@<branch>] [question]` | Ask an expert about a repo. It is read-only, cites `file:line`, and won't guess. With no question it is interactive. |
 | `ref add\|sync\|rm\|ls …` | Read-only reference checkouts under `refs/`. |
 | `account ls\|add\|login\|rm\|use\|usage\|switch …` | Claude and Codex logins, role defaults, live usage, moving a session to another account. |
@@ -245,7 +258,7 @@ On Windows: `wtd help`. Each command below also works as a bare name through its
 | `preview <file.html> [label]` | Stage an HTML mockup as a tab in the Changes panel. Markdown needs no command (see the Changes panel above). |
 | `wtd docs new <slug> ["Title"] ["Description"]` · `ls` · `open [<slug>]` · `url [<slug>]` · `serve [port]` | Local documents: create · list · open in the browser (`--no-open` only prints the address) · print the address · serve them without the daemon. |
 | `wtd preflight [<slug>/<name>]` | Run the repo's PR guardrails in a worktree. A pass is stamped on the commit, which `agent pr` requires. |
-| `wtd ticket link\|unlink\|sync\|show …` | Link a worktree to an issue or PR (URL, `owner/repo#N` or `#N`), and refresh `.claude-ticket.md`. |
+| `wtd ticket link\|unlink\|sync\|show …` | Link a worktree to an issue or PR (URL, `owner/repo#N` or `#N`), and refresh `.claude-ticket.md`. `wtd ticket link-branch`, before the first push, creates the branch on GitHub linked to its issue. |
 | `wtd custom ls\|effective <slug>\|new <kind> <name>\|disable\|enable <kind>/<name>\|apply …` · `wtd custom proposals\|accept\|reject <id>` | Presets: list layers, see what a repo gets, create a skill/agent/command/rule, disable an item, re-apply to open worktrees (layer flags `--repo <slug>`, `--platform <os>`) · review agents' proposals. |
 | `wtd repo set-dir <folder>\|--clear` · `wtd repo set-guardrails <slug>\|* <json>` | The repos folder, and guardrails for one repo or the defaults (`*`). |
 | `tokens` | Token usage and estimated cost per worktree. |
@@ -258,6 +271,12 @@ On Windows: `wtd help`. Each command below also works as a bare name through its
 
 **In-session skills:**
 
+- `/begin`: read the ticket and the repo's docs, raise conflicts, write the plan
+- `/approve`: implement the whole plan without pausing or committing
+- `/spawn`: start another worktree with its own agent, or check on the others
+- `/term`: read what you ran in the session's shell
+- `/repo-review`: audit the whole repo and triage the findings
+- `/reset-worktree`: empty a scratch worktree
 - `/pr`: mark PR-ready, push, and write `pr-notes.md`
 - `/done`: mark done and push
 - `/wt-review`: review the worktree and triage the findings
