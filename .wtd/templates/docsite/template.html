@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{TITLE}}</title>
+<meta name="description" content="{{DESCRIPTION}}">
+<meta name="docsite-ask-name" content="no">
+<link rel="stylesheet" href="_assets/docsite.css">
+<script src="_assets/docsite.js" defer></script>
+</head>
+<body>
+<main>
+
+<header>
+  <h1>{{TITLE}}</h1>
+  <p class="subtitle">{{DESCRIPTION}}</p>
+  <dl class="meta">
+    <div><dt>Author</dt><dd>{{AUTHOR}}</dd></div>
+    <div><dt>Date</dt><dd>{{DATE}}</dd></div>
+    <div><dt>Status</dt><dd>Draft</dd></div>
+  </dl>
+</header>
+
+<section id="summary">
+  <details class="sec" open><summary><h2>1. Summary</h2></summary>
+  <p class="callout">One or two sentences: what changes and why.</p>
+
+  <h3>Changes</h3>
+  <div class="table-wrap"><button class="expand-all" type="button">Expand all</button><table>
+    <thead><tr><th></th><th>What</th><th>Notes</th><th class="x-col"></th></tr></thead>
+    <tbody>
+      <tr class="expandable" tabindex="0" aria-expanded="false"><td><span class="op-add">Add</span></td><td><code>example</code></td><td>Short note that fits on one line.</td><td class="x-col"><span class="chev">▸</span></td></tr>
+      <tr class="detail" hidden><td colspan="4"><dl class="detail-grid"><div><dt>Detail</dt><dd>Longer explanation shown when the row is expanded.</dd></div></dl></td></tr>
+    </tbody>
+  </table></div>
+  </details>
+</section>
+
+<section id="tracking">
+  <details class="sec" open><summary><h2>2. Tracking</h2></summary>
+  <p class="note">Fixed rows, editable status (saved in <code>data/items.json</code>). Click a status to change it.</p>
+  <div class="table-wrap"><table data-collection="items">
+    <thead><tr><th>Item</th><th>Status</th><th>Notes</th></tr></thead>
+    <tbody>
+      <tr data-id="first-item"><td>First item</td><td data-field="status" data-edit="select" data-options="To do|In progress:change|Done:add|Blocked:remove">To do</td><td class="wrap" data-field="notes" data-edit="textarea"></td></tr>
+    </tbody>
+  </table></div>
+
+  <p class="note">Rows added from the page:</p>
+  <div class="table-wrap"><div class="docsite-bar"><button type="button" data-add="tasks">Add row</button></div><table data-collection="tasks" data-dynamic>
+    <thead><tr><th>ID</th><th>Owner</th><th>Due</th><th>Status</th><th></th></tr></thead>
+    <template><tr><td data-field="_id"></td><td data-field="owner" data-edit="text"></td><td data-field="due" data-edit="date"></td><td data-field="status" data-edit="select" data-options="Open|Done:add">Open</td><td class="x-col"><button data-delete type="button" title="Delete">✕</button></td></tr></template>
+    <tbody></tbody>
+  </table></div>
+  </details>
+</section>
+
+</main>
+</body>
+</html>

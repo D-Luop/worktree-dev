@@ -25,7 +25,7 @@ pub fn local_stamp(fmt: &str) -> String {
     stamp(crate::daemon::now() + crate::sys::local_offset(), fmt)
 }
 
-fn stamp(secs: i64, fmt: &str) -> String {
+pub(crate) fn stamp(secs: i64, fmt: &str) -> String {
     let (days, rem) = (secs.div_euclid(86400), secs.rem_euclid(86400));
     // days since 1970-01-01 → civil date (Howard Hinnant's algorithm)
     let z = days + 719_468;

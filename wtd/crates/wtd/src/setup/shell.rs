@@ -17,6 +17,7 @@ pub const SHIMS: &[(&str, &str)] = &[
     ("assistant", "assistant"),
     ("preview", "preview"),
     ("tokens", "tokens"),
+    ("docs", "docs"),
 ];
 
 /// Commands bash-completion loads `wtd-completion.bash` for.

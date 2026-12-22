@@ -13,6 +13,7 @@ pub mod console;
 pub mod flyout;
 pub mod flyout_new;
 pub mod daemon;
+pub mod docs;
 pub mod frontend;
 pub mod gitx;
 pub mod guard;
@@ -71,6 +72,7 @@ Worktrees & sessions (also on PATH as plain `agent`, `archive`, … via ~/.local
   wtd ask <slug>[@branch] [question] ask an expert about another repo/branch
   wtd ref add|sync|rm|ls …           read-only reference checkouts for agents
   wtd preview <file.html> [label]    stage an HTML design as a Changes-panel tab
+  wtd docs new|ls|open|url|serve …   documents, proposals and trackers on a local site (<dev>/docs)
   wtd preflight [<slug>/<name>]      run the repo's PR guardrails here (agent pr requires a pass)
   wtd ticket link|unlink|sync|show … the linked GitHub issue/PR, written to .claude-ticket.md
   wtd custom ls|effective|new|disable|apply|proposals …
@@ -175,6 +177,7 @@ fn dispatch(cmd: &str, rest: &[String]) -> Result<i32> {
         "wt-review" => review::wt_review_main(rest),
         "ask" => tools::ask_main(rest),
         "preview" => tools::preview_main(rest),
+        "docs" => docs::main(rest),
         "tokens" => tools::tokens_main(rest),
         "ship" => tools::ship_main(rest),
         "update" => updater::cli::main(rest),

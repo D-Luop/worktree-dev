@@ -181,6 +181,21 @@ tracks are never overwritten, and items removed from a layer are removed from wo
 (`preset_list`) and **propose** changes (`preset_propose`); nothing is written until you accept it
 in VS Code (with a diff) or with `wtd custom accept <id>`.
 
+**Docs:** a local site for documents, proposals, reports and trackers, served by the daemon at
+`http://localhost:8091/` (this machine only).
+
+- Each document is a folder, `docs/<slug>/index.html`, or `docs/<group>/<slug>/` for a set of them. Files
+  next to it are served too, and pages work without `.html`.
+- They share one stylesheet and script: collapsible sections, expandable rows, filters, highlighted code.
+- **Tracked tables** are edited in the page (statuses, owners, dates, notes, added rows). The values are
+  saved in the document's `data/<table>.json`, with every change in `<table>.log.jsonl`.
+- Open or create one with *WorkTreeDev: Docs: Open…* / *Docs: New…*, `wtd docs`, or by asking an agent
+  (the `docs` skill).
+
+`config.json` → `docs: { "enabled": true, "port": 8091, "dir": "docs" }`, all optional. If the port is
+taken the next free one is used; `wtd docs url` prints it. Changing `enabled` or `port` takes a daemon
+restart. Documents under `docs/` are git-ignored in this repo.
+
 **Agent messaging:** agents can see the rest of the fleet through the `wtd` MCP server
 (`fleet_list`, `fleet_get`, `fleet_read_file`). They can also *propose* a message to another
 worktree (`fleet_send`). Every message needs two approvals before delivery:
@@ -219,6 +234,7 @@ On Windows: `wtd help`. Each command below also works as a bare name through its
 | `account ls\|add\|login\|rm\|use\|usage\|switch …` | Claude and Codex logins, role defaults, live usage, moving a session to another account. |
 | `repo ls\|add\|rm\|fetch …` · `add-repo <slug> <url>` | Register and bare-clone repos (`repo add --new <slug>` creates a local-only repo). |
 | `preview <file.html> [label]` | Stage an HTML design mockup as a tab in the Changes panel. |
+| `wtd docs new <slug> ["Title"] ["Description"]` · `ls` · `open [<slug>]` · `url [<slug>]` · `serve [port]` | Local documents: create · list · open in the browser (`--no-open` only prints the address) · print the address · serve them without the daemon. |
 | `wtd preflight [<slug>/<name>]` | Run the repo's PR guardrails in a worktree. A pass is stamped on the commit, which `agent pr` requires. |
 | `wtd ticket link\|unlink\|sync\|show …` | Link a worktree to an issue or PR (URL, `owner/repo#N` or `#N`), and refresh `.claude-ticket.md`. |
 | `wtd custom ls\|effective <slug>\|new <kind> <name>\|disable\|enable <kind>/<name>\|apply …` · `wtd custom proposals\|accept\|reject <id>` | Presets: list layers, see what a repo gets, create a skill/agent/command/rule, disable an item, re-apply to open worktrees (layer flags `--repo <slug>`, `--platform <os>`) · review agents' proposals. |
@@ -236,6 +252,7 @@ On Windows: `wtd help`. Each command below also works as a bare name through its
 - `/pr`: mark PR-ready, push, and write `pr-notes.md`
 - `/done`: mark done and push
 - `/wt-review`: review the worktree and triage the findings
+- `/docs`: write a document, proposal, report or tracker on the local docs site
 - `/close`
 - `/push`
 - `/blueprint`: plan
