@@ -4,6 +4,7 @@
 // module in plain node to parse-check the page script (settingsHtml).
 
 const cp = require('child_process');
+const identities = require('./identities');
 
 // a customization layer from a webview message: { repo?, platform? }
 const layerArgs = (m) => (m.repo ? ['--repo', m.repo] : []).concat(m.platform ? ['--platform', m.platform] : []);
@@ -69,8 +70,11 @@ class SettingsPanel {
       this.wtd(['config', 'platform']).catch(() => ({})),
       this.wtd(['migrate', 'scan']).catch((e) => ({ error: e.message })),
     ]);
+    identities.load(this._ids());
     this.post({ type: 'data', repos, accounts, env, config, custom, update, platforms, platformConfig, installs, os: process.platform, daemon: this._daemonState(), usage: this._usage() });
   }
+
+  _ids() { return { wtd: (a) => this.wtd(a), post: (m) => this.post(m), exe: () => this.d.wtdExe() }; }
 
   terminal(name, env, command, why) {
     const vscode = this.d.vscode;
@@ -162,6 +166,10 @@ class SettingsPanel {
         return run(['repo', 'set-dir', pick[0].fsPath]);
       }
       case 'reposDirClear': return run(['repo', 'set-dir', '--clear']);
+
+      case 'identity':
+        return identities.onMsg(this._ids(), m, async (name) => await vscode.window.showWarningMessage('Remove the identity "' + name + '"?',
+          { modal: true, detail: 'Its repos are no longer guarded. No repo or login is touched.' }, 'Remove') === 'Remove');
 
       // --- guardrails ---
       case 'guardSave': return run(['repo', 'set-guardrails', m.slug, JSON.stringify(m.value)]);
@@ -312,6 +320,7 @@ function settingsHtml() {
     <a data-to="accounts"><i class="codicon codicon-account"></i>Accounts</a>
     <a data-to="migrate"><i class="codicon codicon-history"></i>Migrate</a>
     <a data-to="defaults"><i class="codicon codicon-settings"></i>Defaults</a>
+    <a data-to="identities"><i class="codicon codicon-person"></i>Identities</a>
     <a data-to="guardrails"><i class="codicon codicon-shield"></i>PR guardrails</a>
     <a data-to="custom"><i class="codicon codicon-extensions"></i>Customizations</a>
     <a data-to="platforms"><i class="codicon codicon-vm"></i>Platforms</a>
@@ -707,6 +716,7 @@ function settingsHtml() {
     document.getElementById('main').innerHTML =
         section('repos','repo','Repositories','Each repo is cloned once; worktrees branch off it. Link a repo to GitHub to pick issues when starting a session.',
           (D.repos&&D.repos.error?'<div class="note err">'+esc(D.repos.error)+'</div>':'')+reposDirCard()+(repos.length?repos.map(repoCard).join(''):'<div class="empty">No repositories yet.</div>')+addRepoCard())
+      + section('identities','person','Identities','Keep git identities apart, e.g. personal and work: commits and pushes that would mix them are refused, and each session gets its owner’s email and logins. Off until you add one.', identitiesHtml())
       + section('guardrails','shield','PR guardrails','Checks a worktree must pass before it can be marked PR-ready (<span class="mono">agent pr</span> / <span class="mono">/pr</span>), and branches nothing may push. Enforced by wtd and a git pre-push hook — not just instructions to the agent.', guardrailsSection())
       + section('custom','extensions','Customizations','Presets for Claude and Codex (skills, subagents, commands, rules, tools, CLAUDE.md / AGENTS.md and hooks) for every worktree, one repo’s, or one platform’s. Kept in <span class="mono">.wtd/custom</span> (yours, not in git) and applied each time a session opens.', customSection())
       + section('accounts','account','Accounts','Claude and Codex logins. Usage and billing follow the account a session runs under.', accountsSection())
@@ -816,7 +826,7 @@ function settingsHtml() {
   });
 
   // nav highlight follows scroll
-  function spy(){ const ids=['repos','guardrails','custom','accounts','defaults','migrate','platforms','github','daemon','updates']; let cur=ids[0];
+  function spy(){ const ids=['repos','identities','guardrails','custom','accounts','defaults','migrate','platforms','github','daemon','updates']; let cur=ids[0];
     for(const id of ids){ const s=document.getElementById(id); if(s && s.getBoundingClientRect().top<120) cur=id; }
     document.querySelectorAll('nav a').forEach(a=>a.classList.toggle('on', a.dataset.to===cur)); }
   window.addEventListener('scroll', spy, {passive:true});
@@ -858,8 +868,9 @@ function settingsHtml() {
       render();
     }
   });
+  const identitiesHtml = __IDENTITIES__(esc, ico, send, render, () => (Array.isArray(D&&D.accounts)?D.accounts:[]).filter(a=>a.provider==='claude').map(a=>a.name));
   send({op:'ready'});
-</script></body></html>`;
+</script></body></html>`.replace('__IDENTITIES__', () => identities.pageScript());
 }
 
 module.exports = { SettingsPanel, settingsHtml };
