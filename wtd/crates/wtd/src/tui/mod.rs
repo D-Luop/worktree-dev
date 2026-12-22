@@ -150,9 +150,10 @@ fn rank(s: Status) -> u8 {
         Status::Input | Status::Limited => 0,
         Status::Working => 1,
         Status::Reviewing => 2,
-        Status::Pr => 3,
+        Status::Pr | Status::Ir => 3,
         Status::None | Status::Stopped => 4,
         Status::Done => 5,
+        Status::Hold => 6,
     }
 }
 
@@ -163,7 +164,9 @@ fn glyph(w: &Worktree) -> (&'static str, Color) {
         Status::Limited => ("⚠", Color::Rgb(0xff, 0x8c, 0x00)),
         Status::Reviewing => ("◆", Color::Magenta),
         Status::Pr => ("◇", Color::Cyan),
+        Status::Ir => ("✓", Color::Yellow),
         Status::Done => ("✓", Color::Green),
+        Status::Hold => ("⏹", Color::DarkGray),
         Status::Stopped => ("■", Color::Red),
         Status::None => (if w.live { "○" } else { "·" }, Color::DarkGray),
     }

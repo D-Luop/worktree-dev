@@ -58,7 +58,7 @@ class SettingsPanel {
 
   async reload(refreshPlatforms) {
     if (!this.panel) return;
-    const [repos, accounts, env, config, custom, update, platforms, platformConfig] = await Promise.all([
+    const [repos, accounts, env, config, custom, update, platforms, platformConfig, installs] = await Promise.all([
       this.wtd(['repo', 'ls']).catch((e) => ({ error: e.message })),
       this.wtd(['account', 'ls']).catch((e) => ({ error: e.message })),
       this.wtd(['env']).catch((e) => ({ error: e.message })),
@@ -67,8 +67,9 @@ class SettingsPanel {
       this.wtd(['update', 'status']).catch(() => null),
       this.wtd(['platforms'].concat(refreshPlatforms ? ['--refresh'] : [])).catch(() => []),
       this.wtd(['config', 'platform']).catch(() => ({})),
+      this.wtd(['migrate', 'scan']).catch((e) => ({ error: e.message })),
     ]);
-    this.post({ type: 'data', repos, accounts, env, config, custom, update, platforms, platformConfig, daemon: this._daemonState(), usage: this._usage() });
+    this.post({ type: 'data', repos, accounts, env, config, custom, update, platforms, platformConfig, installs, os: process.platform, daemon: this._daemonState(), usage: this._usage() });
   }
 
   terminal(name, env, command, why) {
@@ -107,6 +108,19 @@ class SettingsPanel {
       }
       case 'platformSet': return run(['config', 'platform'].concat(m.repo ? ['--repo', m.repo] : [], [m.value || '--clear']));
       case 'platformsRefresh': return this.reload(true);
+      case 'boardSet': return run(['board', 'set', m.slug, m.value || '--clear']);
+      case 'baseSet': return run(['repo', 'set-base', m.slug, m.value || '--clear']);
+      case 'reviewFor': return run(['account', 'review-for', m.owner, m.value || '--clear']);
+
+      // --- worktrees of another install ---
+      case 'migratePick': {
+        const pick = await vscode.window.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, canSelectMany: false,
+          openLabel: 'Migrate from here', title: 'The other install’s folder (it has .wtd and worktrees in it)' });
+        if (!pick || !pick[0]) return done(false, { cancelled: true });
+        return run(['migrate', 'link', pick[0].fsPath]);
+      }
+      case 'migrateLink': return run(['migrate', 'link', m.dir]);
+      case 'migrateUnlink': return run(['migrate', 'unlink', m.dir]);
       case 'repoSetGithub': return run(['repo', 'set-github', m.slug, JSON.stringify(m.github)]);
       case 'repoTest': return run(['repo', 'test-issues', m.slug], null, false);
       case 'projectFields': return run(['repo', 'project-fields', m.owner, String(m.number)], null, false);
@@ -292,6 +306,7 @@ function settingsHtml() {
     <div class="ttl">Settings</div>
     <a data-to="repos"><i class="codicon codicon-repo"></i>Repositories</a>
     <a data-to="accounts"><i class="codicon codicon-account"></i>Accounts</a>
+    <a data-to="migrate"><i class="codicon codicon-history"></i>Migrate</a>
     <a data-to="defaults"><i class="codicon codicon-settings"></i>Defaults</a>
     <a data-to="guardrails"><i class="codicon codicon-shield"></i>PR guardrails</a>
     <a data-to="custom"><i class="codicon codicon-extensions"></i>Customizations</a>
@@ -373,6 +388,10 @@ function settingsHtml() {
           + opts.map(o=>'<option'+(src.onStart===o?' selected':'')+'>'+esc(o)+'</option>').join('')+'</select><div class="help">Move the card to this column when a session starts on it (needs the project scope).</div></div></div>';
       } else if(fields){ h += '<div class="note warn">'+ico('warning')+'<div>This project has no single-select fields to use as columns.</div></div>'; }
     }
+    const cfg=D.config||{}, sr=ui.results['set:'+r.slug];
+    h = '<div class="row"><label class="k">Base branch</label><div class="v"><input type="text" data-act="baseSet" data-slug="'+esc(r.slug)+'" value="'+esc((cfg.bases||{})[r.slug]||'')+'" placeholder="'+esc(r.default_branch||'the remote’s default')+'"><div class="help">New worktrees start from it and reviews compare with it.</div></div></div>'
+      + '<div class="row"><label class="k">Sidebar board</label><div class="v"><input type="text" data-act="boardSet" data-slug="'+esc(r.slug)+'" value="'+esc((cfg.boards||{})[r.slug]||'')+'" placeholder="project:owner/12, or todo, doing, done"><div class="help">Groups this repo’s worktrees in the sidebar by a GitHub project’s Status, or by columns of your own. Saved when you leave the field.</div>'
+      + (sr?'<div class="note err">'+ico('error')+'<div>'+sr.html+'</div></div>':'')+'</div></div>' + h;
     const res = ui.results[k];
     if(res) h += '<div class="note '+(res.ok?'ok':'err')+'">'+ico(res.ok?'pass':'error')+'<div>'+res.html+'</div></div>';
     h += '<div style="display:flex;gap:6px;margin-top:6px">'
@@ -557,11 +576,40 @@ function settingsHtml() {
       + '</select><div class="help">'+help+'</div></div></div>';
     return sel('dev','New sessions','The login new agent sessions run under — Claude or Codex (you can still pick another per session).',true)
       + sel('review','Reviews','The reviewer and skeptic bill here.',false)
-      + sel('assistant','Assistant','The fleet assistant session.',false);
+      + sel('assistant','Assistant','The fleet assistant session.',false)
+      + reviewOwners(accts);
+  }
+  function repoOwner(url){ const m=String(url||'').match(/^(?:[a-z+]+:\\/\\/[^\\/]+\\/|[^\\/:]+:)([^\\/]+)\\/./); return m?m[1]:''; }
+  // whose code goes to which login: a repo's reviews follow the owner in its remote URL
+  function reviewOwners(accts){
+    const rules=(D.config||{}).reviewAccounts||{};
+    const byName={}; Object.keys(rules).concat((Array.isArray(D.repos)?D.repos:[]).map(r=>repoOwner(r.url)).filter(Boolean)).forEach(o=>{ byName[o.toLowerCase()]=byName[o.toLowerCase()]||o; });
+    const owners=Object.values(byName).sort();
+    if(!owners.length) return '';
+    return '<h3>'+ico('eye')+' Reviews by repo owner</h3><div class="help">Keeps one owner’s code away from another login. Once any owner is set, a repo without a known owner is reviewed on the default login.</div>'
+      + owners.map(o=>{ const key=Object.keys(rules).find(k=>k.toLowerCase()===o.toLowerCase()), cur=key?rules[key]:'';
+        return '<div class="row"><label class="k mono">'+esc(o)+'</label><div class="v"><select data-act="reviewFor" data-owner="'+esc(key||o)+'"><option value="">The Reviews login above</option>'
+          + accts.filter(a=>a.provider==='claude').map(a=>'<option value="'+esc(a.name)+'"'+(a.name===cur?' selected':'')+(a.logged_in?'':' disabled')+'>'+esc(a.name)+(a.email?' ('+esc(a.email)+')':'')+'</option>').join('')
+          + '</select></div></div>'; }).join('');
+  }
+
+  // ---------- Migrate ----------
+  function migrateSection(){
+    const s=D.installs||{}, res=ui.results.migrate, b=busy('migrate');
+    if(s.error) return '<div class="note err">'+ico('error')+'<div>'+esc(s.error)+'</div></div>';
+    const card=(i,linked)=>'<div class="card"><div class="hd"><div class="ico">'+ico('history')+'</div><div class="main"><div class="name mono">'+esc(i.path)+(linked?'<span class="chip ok">'+ico('pass')+'migrated</span>':'')+'</div>'
+      + '<div class="sub">'+i.active+' active, '+i.archived+' archived · '+Object.entries(i.repos||{}).map(([r,n])=>esc(r)+' '+n).join(' · ')+'</div></div><div class="acts">'
+      + (linked?'<button class="secondary" data-act="migrateUnlink" data-dir="'+esc(i.path)+'"'+(b?' disabled':'')+'>Undo</button>'
+               :'<button class="primary" data-act="migrateLink" data-dir="'+esc(i.path)+'"'+(b?' disabled':'')+'>'+ico(b?'loading':'arrow-right',b?'spin':'')+'Migrate</button>')+'</div></div></div>';
+    return (s.linked||[]).map(i=>card(i,true)).join('')+(s.found||[]).map(i=>card(i,false)).join('')
+      + (res?'<div class="note '+(res.ok?'ok':'err')+'">'+ico(res.ok?'pass':'error')+'<div>'+res.html+'</div></div>':'')
+      + '<button class="secondary" data-act="migratePick"'+(b?' disabled':'')+'>'+ico('folder-opened')+'Choose another folder…</button>'
+      + '<div class="help">Worktrees stay in the folder they are in, because Claude files each conversation under it; they open here with their history, notes and ticket, and archived ones are under “Reopen Archived Worktree…”. Boards, base branches and the repos folder come along if you haven’t set your own. The other install keeps working: close a session there before opening it here.</div>';
   }
 
   // ---------- Platforms ----------
-  function platformLabel(p){ return p.kind==='wsl'?'WSL · '+p.distro:'Windows'; }
+  const HOST=D=>D&&D.os!=='win32'?'Linux':'Windows';
+  function platformLabel(p){ return p.kind==='wsl'?'WSL · '+p.distro:p.kind==='linux'?'Linux':'Windows'; }
   function platformOptions(cur, first){
     const list=Array.isArray(D.platforms)?D.platforms:[];
     const opts=(first?[first]:[]).concat(list.map(p=>[p.id, platformLabel(p)+(p.ok?'':' — not ready')]));
@@ -570,7 +618,7 @@ function settingsHtml() {
   }
   function platformsSection(){
     const list=Array.isArray(D.platforms)?D.platforms:[];
-    const pc=D.platformConfig||{}, global=pc.default_platform||'windows', own=pc.repos||{};
+    const pc=D.platformConfig||{}, global=pc.default_platform||HOST(D).toLowerCase(), own=pc.repos||{};
     const repos=Array.isArray(D.repos)?D.repos:[];
     const status=list.map(p=>'<div class="row"><label class="k">'+ico(p.kind==='wsl'?'terminal-linux':'window')+esc(platformLabel(p))+'</label><div class="v">'
       + (p.ok?'<span class="chip ok">'+ico('pass')+'ready</span>':'<span class="chip warn">'+ico('warning')+'not ready</span>')
@@ -578,21 +626,21 @@ function settingsHtml() {
       + ' <span class="muted">'+['git','claude','codex'].map(t=>(p.tools&&p.tools[t]?'✓ ':'✗ ')+t).join(' · ')+'</span>'
       + ((p.hints||[]).length?'<div class="help">'+p.hints.map(esc).join('<br>')+'</div>':'')+'</div></div>').join('');
     return '<div class="card"><div class="hd"><div class="ico">'+ico('vm')+'</div><div class="main"><div class="name">Detected</div>'
-      + '<div class="sub">From <span class="mono">wtd platforms</span>: Windows plus each WSL distro, with the tools a session needs inside it.</div></div><div class="acts">'
+      + '<div class="sub">From <span class="mono">wtd platforms</span>: '+(HOST(D)==='Linux'?'this machine':'Windows plus each WSL distro')+', with the tools a session needs inside it.</div></div><div class="acts">'
       + '<button class="icon" title="Detect again" data-act="platformsRefresh">'+ico('refresh')+'</button></div></div>'
       + '<div class="body">'+(list.length?status:'<div class="empty">Couldn’t detect platforms.</div>')+'</div></div>'
       + '<div class="card"><div class="hd"><div class="ico">'+ico('settings')+'</div><div class="main"><div class="name">Defaults for new worktrees</div>'
-      + '<div class="sub">New Session preselects: the repo’s default, else the global default, else Windows. An existing worktree keeps its platform.</div></div></div><div class="body">'
+      + '<div class="sub">New Session preselects: the repo’s default, else the global default, else '+HOST(D)+'. An existing worktree keeps its platform.</div></div></div><div class="body">'
       + '<div class="row"><label class="k">Global default</label><div class="v"><select data-act="platformSet">'+platformOptions(global)+'</select></div></div>'
       + repos.map(r=>'<div class="row"><label class="k mono">'+esc(r.slug)+'</label><div class="v"><select data-act="platformSet" data-repo="'+esc(r.slug)+'">'
-          + platformOptions(own[r.slug]||'', ['', 'Global default ('+(global==='windows'?'Windows':global)+')'])+'</select></div></div>').join('')
+          + platformOptions(own[r.slug]||'', ['', 'Global default ('+(/^(windows|linux)$/.test(global)?HOST(D):global)+')'])+'</select></div></div>').join('')
       + '</div></div>';
   }
 
   // ---------- GitHub ----------
   function githubSection(){
     const g=D.env.github||{};
-    if(!g.installed) return '<div class="note warn">'+ico('warning')+'<div>The GitHub CLI isn’t installed: <span class="mono">winget install GitHub.cli</span></div></div>';
+    if(!g.installed) return '<div class="note warn">'+ico('warning')+'<div>The GitHub CLI isn’t installed: <span class="mono">'+(HOST(D)==='Linux'?'see cli.github.com':'winget install GitHub.cli')+'</span></div></div>';
     if(!g.logged_in) return '<div class="note warn">'+ico('github')+'<div>Not logged in to GitHub. Issue pickers need it.</div></div><button class="primary" data-act="ghLogin">'+ico('sign-in')+'Log in to GitHub</button>';
     return '<div class="card"><div class="hd"><div class="ico">'+ico('github')+'</div><div class="main"><div class="name">'+esc(g.login)+'<span class="chip ok">'+ico('pass')+'logged in</span>'
       + (g.has_project_scope?'<span class="chip ok">project access</span>':'<span class="chip warn">no project access</span>')+'</div>'
@@ -659,6 +707,7 @@ function settingsHtml() {
       + section('custom','extensions','Customizations','Presets for Claude and Codex (skills, subagents, commands, rules, tools, CLAUDE.md / AGENTS.md and hooks) for every worktree, one repo’s, or one platform’s. Kept in <span class="mono">.wtd/custom</span> (yours, not in git) and applied each time a session opens.', customSection())
       + section('accounts','account','Accounts','Claude and Codex logins. Usage and billing follow the account a session runs under.', accountsSection())
       + section('defaults','settings','Defaults','Which login each kind of work uses unless you choose otherwise.', defaultsSection())
+      + section('migrate','history','Migrate','Bring over the worktrees and history of another install on this machine.', migrateSection())
       + section('platforms','vm','Platforms','Run a worktree on Windows or inside a WSL distro (its own clone in the distro’s filesystem). Pick per session in New Session; set the defaults here.', platformsSection())
       + section('github','github','GitHub','Used to list issues and project items in New Session.', githubSection())
       + section('daemon','server-process','Daemon & tray','', daemonSection())
@@ -689,6 +738,8 @@ function settingsHtml() {
     const t=e.target;
     if(t.dataset.act==='role') send({op:'roleSet', role:t.dataset.role, target:t.value});
     else if(t.dataset.act==='platformSet') send({op:'platformSet', repo:t.dataset.repo||null, value:t.value});
+    else if(t.dataset.act==='boardSet'||t.dataset.act==='baseSet'){ delete ui.results['set:'+t.dataset.slug]; send({op:t.dataset.act, key:'set:'+t.dataset.slug, slug:t.dataset.slug, value:t.value.trim()}); }
+    else if(t.dataset.act==='reviewFor') send({op:'reviewFor', key:'reviewFor', owner:t.dataset.owner, value:t.value});
     else if(t.dataset.act==='trayLogon') send({op:'trayLogon', on:t.checked});
     else if(t.dataset.act==='updAuto') send({op:'updConfig', flag:'--auto', value:t.checked?'on':'off'});
     else if(t.dataset.act==='updChannel') send({op:'updConfig', flag:'--channel', value:t.value});
@@ -716,7 +767,7 @@ function settingsHtml() {
     const n=e.target.closest('[data-to]'); if(n){ document.getElementById(n.dataset.to).scrollIntoView({behavior:'smooth'}); return; }
     const b=e.target.closest('[data-act]'); if(!b||b.disabled) return;
     const a=b.dataset.act, k=b.dataset.k;
-    if(a==='role'||a==='trayLogon'||a==='updAuto'||a==='updChannel'||a==='updLive'||a==='customAddRepo'||a==='customAddPlatform'||a==='customDisable'||a==='platformSet') return;   // handled on change
+    if(a==='role'||a==='trayLogon'||a==='updAuto'||a==='updChannel'||a==='updLive'||a==='customAddRepo'||a==='customAddPlatform'||a==='customDisable'||a==='platformSet'||a==='boardSet'||a==='baseSet'||a==='reviewFor') return;   // handled on change
     if(a==='toggle'){ ui.open[k]=!ui.open[k]; render(); }
     else if(a==='kind'){ const f=ui.forms[k]; const v=b.dataset.v; const slug=k.slice(5); const r=D.repos.find(x=>x.slug===slug)||{};
       f.issueSource = v==='none'?null:(v==='repo'?{kind:'repo',repo:(f.repo||r.github_detected||''),labels:[],assignee:''}:{kind:'project'});
@@ -748,6 +799,7 @@ function settingsHtml() {
     else if(a==='updApply') send({op:'updApply'});
     else if(a==='reposDirPick') send({op:'reposDirPick'});
     else if(a==='reposDirClear') send({op:'reposDirClear'});
+    else if(a==='migrateLink'||a==='migrateUnlink'||a==='migratePick'){ ui.busy.migrate=true; delete ui.results.migrate; render(); send({op:a, key:'migrate', dir:b.dataset.dir}); }
     else if(a==='platformsRefresh') send({op:'platformsRefresh'});
     else if(a==='grSave'){ delete ui.results[k]; send({op:'guardSave', key:k, slug:b.dataset.slug, value:grValue(ui.forms[k])}); }
     else if(a==='grReset'){ delete ui.forms[k]; delete ui.results[k]; send({op:'guardSave', key:k, slug:b.dataset.slug, value:null}); }
@@ -759,7 +811,7 @@ function settingsHtml() {
   });
 
   // nav highlight follows scroll
-  function spy(){ const ids=['repos','guardrails','custom','accounts','defaults','platforms','github','daemon','updates']; let cur=ids[0];
+  function spy(){ const ids=['repos','guardrails','custom','accounts','defaults','migrate','platforms','github','daemon','updates']; let cur=ids[0];
     for(const id of ids){ const s=document.getElementById(id); if(s && s.getBoundingClientRect().top<120) cur=id; }
     document.querySelectorAll('nav a').forEach(a=>a.classList.toggle('on', a.dataset.to===cur)); }
   window.addEventListener('scroll', spy, {passive:true});
@@ -792,6 +844,10 @@ function settingsHtml() {
         else { ui.fields[k]=(m.result&&m.result.fields)||[]; const s=ui.forms[k].issueSource; if(!s.statusField){ const f=ui.fields[k].find(x=>/status/i.test(x.name))||ui.fields[k][0]; if(f) s.statusField=f.name; } delete ui.results[k]; } }
       else if(m.op==='guardSave'){ ui.results[k]=m.ok?{ok:true,html:'Saved.'}:{ok:false,html:esc(m.error)}; if(m.ok) delete ui.forms[k]; }
       else if(m.op==='customApply'){ ui.busy[k]=false; }
+      else if(k==='migrate'){ ui.busy.migrate=false; const r=m.result||{}, miss=r.missing_repos||[];
+        if(!m.ok) ui.results.migrate=m.cancelled?null:{ok:false,html:esc(m.error)};
+        else ui.results.migrate={ok:true,html:m.op==='migrateUnlink'?'Undone. Its worktrees are untouched.':'Migrated '+r.active+' active and '+r.archived+' archived worktrees.'+(miss.length?' Add these repos before opening theirs: '+miss.map(esc).join(', ')+'.':'')}; }
+      else if((m.op==='boardSet'||m.op==='baseSet')&&!m.ok) ui.results[k]={ok:false,html:esc(m.error)};
       else if(m.op==='reposDirPick'||m.op==='reposDirClear'){ if(!m.ok&&!m.cancelled) ui.results['repo:+']={ok:false,html:esc(m.error)}; }
       else if(m.op==='accountAdd'){ ui.results[k]=m.ok?{ok:true,html:'Created — finish signing in in the terminal that just opened.'}:{ok:false,html:esc(m.error)}; if(m.ok) ui.forms['acct:+']={provider:ui.forms['acct:+'].provider}; }
       render();

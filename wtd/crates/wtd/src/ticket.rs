@@ -27,7 +27,18 @@ fn key(id: &str) -> String {
 
 /// `{repo: "owner/name", number}` for a worktree, if linked.
 pub fn link_of(dev: &Path, id: &str) -> Option<Value> {
-    wt::read_state(dev, "tickets", &key(id)).and_then(|t| serde_json::from_str(&t).ok())
+    if let Some(l) = wt::read_state(dev, "tickets", &key(id)).and_then(|t| serde_json::from_str(&t).ok()) {
+        return Some(l);
+    }
+    // a linked install's worktree: its ticket file says what it was linked to there
+    let f = Some(paths::worktree_path(dev, id).join(FILE)).filter(|_| crate::linked::is_linked(dev, id))?;
+    let (repo, n) = linked_url(&std::fs::read_to_string(f).ok()?).and_then(|u| parse_spec(dev, "", u).ok())?;
+    let _ = link(dev, id, &repo, n);
+    Some(json!({ "repo": repo, "number": n }))
+}
+
+fn linked_url(md: &str) -> Option<&str> {
+    md.lines().take(12).find_map(|l| l.trim().strip_prefix("Link: "))
 }
 
 /// `https://github.com/o/n/issues/12`, `…/pull/12`, `o/n#12`, `#12` / `12` (the repo's own GitHub).

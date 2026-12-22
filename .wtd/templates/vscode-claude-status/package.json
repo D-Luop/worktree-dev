@@ -58,6 +58,12 @@
         "icon": "$(comment-discussion)"
       },
       {
+        "command": "claudeStatus.reopenArchived",
+        "title": "Reopen Archived Worktree…",
+        "category": "WorkTreeDev",
+        "icon": "$(archive)"
+      },
+      {
         "command": "claudeStatus.openTerminal",
         "title": "Open Dev Terminal",
         "category": "WorkTreeDev",

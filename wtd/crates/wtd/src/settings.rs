@@ -146,7 +146,7 @@ pub fn update_config(dev: &Path, f: impl FnOnce(&mut Value)) -> Result<()> {
     save_config(dev, &cfg)
 }
 
-fn save_config(dev: &Path, cfg: &Value) -> Result<()> {
+pub(crate) fn save_config(dev: &Path, cfg: &Value) -> Result<()> {
     let p = config_path(dev);
     let tmp = p.with_extension("json.tmp");
     std::fs::write(&tmp, serde_json::to_string_pretty(cfg)? + "\n")?;
@@ -283,7 +283,23 @@ pub fn repo_main(args: &[String]) -> Result<i32> {
                     g[k] = v.clone();
                 }
             }
-            out(json!({ "reposDir": cfg.get("reposDir"), "reposDirOk": crate::repos::repos_dir(&dev).is_some(), "guardrails": g }))
+            out(json!({ "reposDir": cfg.get("reposDir"), "reposDirOk": crate::repos::repos_dir(&dev).is_some(), "guardrails": g,
+                "boards": cfg.get("boards"), "reviewAccounts": cfg.get("reviewAccounts"), "bases": repo_list(&dev).iter()
+                    .filter_map(|r| Some((r.slug.clone(), json!(crate::repos::base(&dev, &r.slug)?)))).collect::<serde_json::Map<_, _>>() }))
+        }
+        // the branch new worktrees start from and reviews compare with
+        ["set-base", slug, branch] => {
+            crate::repos::require(&dev, slug)?;
+            update_config(&dev, |cfg| {
+                if *branch == "--clear" {
+                    if let Some(r) = cfg.pointer_mut(&format!("/repos/{slug}")).and_then(Value::as_object_mut) {
+                        r.shift_remove("base");
+                    }
+                } else {
+                    cfg["repos"][*slug]["base"] = json!(branch);
+                }
+            })?;
+            out(json!({ "ok": true }))
         }
         ["fetch", slug] => {
             let r = crate::repos::require(&dev, slug)?;
@@ -475,8 +491,33 @@ fn gh() -> Result<PathBuf> {
     which("gh").context("GitHub CLI (gh) not found — install it: winget install GitHub.cli")
 }
 
+/// The gh login for a GitHub owner's repos and boards (`config.json` → `ghConfigDirs`: owner → a
+/// GH_CONFIG_DIR), for people whose personal and work accounts must not mix. None: gh's default login.
+pub(crate) fn gh_config_dir(dev: &Path, owner: &str) -> Option<PathBuf> {
+    let cfg = load_config(dev);
+    let (_, v) = cfg.get("ghConfigDirs")?.as_object()?.iter().find(|(k, _)| k.eq_ignore_ascii_case(owner))?;
+    let v = v.as_str()?;
+    Some(match v.strip_prefix("~/") {
+        Some(r) => paths::home_dir().ok()?.join(r),
+        None => PathBuf::from(v),
+    })
+}
+
+/// The owner a gh command is about: `-R o/r`, `--owner o`, or a `owner=o` GraphQL variable.
+fn gh_owner<'a>(args: &[&'a str]) -> Option<&'a str> {
+    let after = |f: &str| args.iter().position(|a| *a == f).and_then(|i| args.get(i + 1)).copied();
+    after("--owner").or_else(|| after("-R")?.split('/').next()).or_else(|| args.iter().find_map(|a| a.strip_prefix("owner=")))
+}
+
 pub(crate) fn gh_json(args: &[&str]) -> Result<Value> {
+    gh_json_as(gh_owner(args), args)
+}
+
+pub(crate) fn gh_json_as(owner: Option<&str>, args: &[&str]) -> Result<Value> {
     let mut c = Command::new(gh()?);
+    if let Some(d) = owner.zip(paths::dev_root().ok()).and_then(|(o, dev)| gh_config_dir(&dev, o)) {
+        c.env("GH_CONFIG_DIR", d);
+    }
     c.args(args).stdin(Stdio::null());
     sys::no_window(&mut c);
     let o = c.output()?;
@@ -580,6 +621,31 @@ pub(crate) fn read_roles(home: &Path) -> BTreeMap<String, String> {
             (r.trim().to_string(), if v.contains(':') { v.to_string() } else { format!("claude:{v}") })
         })
         .collect()
+}
+
+/// The owner in a remote URL: `git@host:Owner/repo.git`, `https://host/Owner/repo`.
+pub(crate) fn url_owner(url: &str) -> Option<&str> {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let path = rest.split_once(['/', ':'])?.1;
+    let owner = path.split_once('/')?.0;
+    let remote = url.contains("://") || url.split('/').next().is_some_and(|h| h.contains(':'));
+    (remote && !owner.is_empty()).then_some(owner)
+}
+
+/// The Claude login a review of `slug` runs under when none is given: the one set for the repo's owner
+/// (`config.json` → `reviewAccounts`), else the `review` role. Once any owner is set, a repo without a
+/// recognizable owner uses the default login: its code never goes to an account by accident.
+pub(crate) fn review_account(dev: &Path, home: &Path, slug: &str) -> Option<String> {
+    let cfg = load_config(dev);
+    let rules = cfg.get("reviewAccounts").and_then(Value::as_object).filter(|m| !m.is_empty());
+    let role = || read_roles(home).get("review").and_then(|r| r.strip_prefix("claude:")).map(String::from);
+    let Some(rules) = rules else { return role() };
+    let url = crate::repos::find(dev, slug).map(|r| r.url).unwrap_or_default();
+    let Some(owner) = url_owner(&url) else { return None };
+    match rules.iter().find(|(k, _)| k.eq_ignore_ascii_case(owner)) {
+        Some((_, v)) => v.as_str().map(String::from),
+        None => role(),
+    }
 }
 
 fn write_roles(home: &Path, roles: &BTreeMap<String, String>) -> Result<()> {
@@ -859,6 +925,7 @@ pub fn account_main(args: &[String]) -> Result<i32> {
                 }
             };
             crate::wt::write_state(&dev, "session-accounts", &key, &to)?;
+            crate::linked::export(&dev, &format!("{slug}/{wtname}"), &key)?;
             out(json!({ "to": to, "mode": mode }))
         }
         ["use", role, target] => {
@@ -881,7 +948,24 @@ pub fn account_main(args: &[String]) -> Result<i32> {
             write_roles(&home, &roles)?;
             out(json!({ "ok": true }))
         }
-        _ => bail!("usage: wtd account ls | add <claude|codex> <name> | rm <claude|codex> <name> | use <dev|review|assistant> <provider:name|default> | switch <slug> <name> [--to <name|codex:name>]"),
+        ["review-for"] => { let dev = paths::dev_root()?; out(load_config(&dev).get("reviewAccounts").cloned().unwrap_or(json!({}))) }
+        ["review-for", owner, target] => {
+            let dev = paths::dev_root()?;
+            if !matches!(*target, "default" | "--clear") && !account_dir(&home, "claude", target)?.is_dir() {
+                bail!("no Claude account '{target}'");
+            }
+            update_config(&dev, |cfg| {
+                if *target == "--clear" {
+                    if let Some(m) = cfg.get_mut("reviewAccounts").and_then(Value::as_object_mut) {
+                        m.shift_remove(*owner);
+                    }
+                } else {
+                    cfg["reviewAccounts"][*owner] = json!(target);
+                }
+            })?;
+            out(json!({ "ok": true }))
+        }
+        _ => bail!("usage: wtd account review-for <git owner> <account|default|--clear> | ls | add <claude|codex> <name> | rm <claude|codex> <name> | use <dev|review|assistant> <provider:name|default> | switch <slug> <name> [--to <name|codex:name>]"),
     }
 }
 
@@ -947,6 +1031,35 @@ mod tests {
         let c = jwt_claims(&format!("h.{payload}.s")).unwrap();
         assert_eq!(c["email"], "x@y.z");
         assert_eq!(c.pointer("/https:~1~1api.openai.com~1auth/chatgpt_plan_type").unwrap(), "plus");
+    }
+
+    #[test]
+    fn gh_commands_name_their_owner() {
+        assert_eq!(gh_owner(&["issue", "view", "3", "-R", "acme/x"]), Some("acme"));
+        assert_eq!(gh_owner(&["project", "view", "1", "--owner", "me"]), Some("me"));
+        assert_eq!(gh_owner(&["api", "graphql", "-f", "query=q", "-f", "owner=me"]), Some("me"));
+        assert_eq!(gh_owner(&["api", "user"]), None);
+    }
+
+    #[test]
+    fn reviews_follow_the_repo_owner() {
+        assert_eq!(url_owner("git@github.com:Me/x.git"), Some("Me"));
+        assert_eq!(url_owner("https://github.com/acme/x"), Some("acme"));
+        assert_eq!(url_owner("ssh://git@host/acme/x"), Some("acme"));
+        for local in ["", "(local)", "/srv/git/x", "../x/y"] {
+            assert_eq!(url_owner(local), None, "{local}");
+        }
+        let t = std::env::temp_dir().join(format!("wtd-revacct-{}", std::process::id()));
+        std::fs::create_dir_all(t.join(".wtd")).unwrap();
+        std::fs::create_dir_all(t.join(".claude-accounts")).unwrap();
+        std::fs::write(t.join(".wtd/repos.tsv"), "mine\tgit@github.com:Me/x.git\ntheirs\tgit@github.com:acme/x.git\nlocal\t(local)\n").unwrap();
+        std::fs::write(t.join(".claude-accounts/roles.conf"), "review=acme\n").unwrap();
+        assert_eq!(review_account(&t, &t, "mine").as_deref(), Some("acme"), "no rules: the role");
+        save_config(&t, &json!({ "reviewAccounts": { "me": "default" } })).unwrap();
+        assert_eq!(review_account(&t, &t, "mine").as_deref(), Some("default"));
+        assert_eq!(review_account(&t, &t, "theirs").as_deref(), Some("acme"));
+        assert_eq!(review_account(&t, &t, "local"), None, "unknown owner: the default login");
+        std::fs::remove_dir_all(&t).ok();
     }
 
     #[test]

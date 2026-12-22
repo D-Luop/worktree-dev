@@ -340,10 +340,9 @@ pub fn main(args: &[String]) -> Result<i32> {
     if !wt.is_dir() {
         bail!("no worktree at {} (create one with: agent {slug} {name})", wt.display());
     }
-    // cost routing: --account > $REVIEW_ACCOUNT > the 'review' role > default ~/.claude
-    let roles = crate::settings::read_roles(&home);
+    // cost routing: --account > $REVIEW_ACCOUNT > the repo owner's review account > the 'review' role > default ~/.claude
     let racc = account.or_else(|| std::env::var("REVIEW_ACCOUNT").ok().filter(|v| !v.is_empty()))
-        .or_else(|| roles.get("review").and_then(|r| r.strip_prefix("claude:")).map(String::from))
+        .or_else(|| crate::settings::review_account(&dev, &home, &slug))
         .filter(|a| a != "default");
     // the reviewer's CLAUDE_CONFIG_DIR as it sees it (None: that side's default login), its Windows
     // view (for the usage-limit reset), and where reference checkouts live
@@ -373,7 +372,7 @@ pub fn main(args: &[String]) -> Result<i32> {
         Host::Local => {
             let bare = gitx::require_repo(&dev, &slug)?;
             let _ = gitx::ok(&["-C", &s(&bare), "fetch", "--quiet", "origin"]);
-            (gitx::default_branch(&bare), gitx::has_origin(&bare))
+            (crate::repos::base(&dev, &slug).unwrap_or_else(|| gitx::default_branch(&bare)), gitx::has_origin(&bare))
         }
         // the distro's clone always has the origin it was cloned from
         Host::Wsl { distro, .. } => {
@@ -384,6 +383,9 @@ pub fn main(args: &[String]) -> Result<i32> {
     // local-only repos (New local repo, no remote yet) diff against their local default branch
     let default_ref = if has_origin { format!("origin/{default_br}") } else { default_br.clone() };
     let base_ref = base_override.unwrap_or_else(|| {
+        if let Some(b) = std::fs::read_to_string(wt.join(".claude-base")).ok().map(|b| b.trim().to_string()).filter(|b| !b.is_empty()) {
+            return b; // this worktree's own base
+        }
         if vs_default {
             return default_ref.clone();
         }
@@ -429,9 +431,9 @@ pub fn main(args: &[String]) -> Result<i32> {
             std::fs::copy(&src, &d).ok().map(|_| d)
         }).flatten()
     };
-    let focus = copy_in(wtd.join("review-focus").join(format!("{slug}.md")), "focus.md");
-    let ctx = copy_in(wtd.join("review-context").join(format!("{slug}.md")), "repo-context.md");
-    let ledgerfile = wtd.join("review-knowledge").join(format!("{slug}.md"));
+    let focus = copy_in(crate::linked::local(&dev, &format!("review-focus/{slug}.md")), "focus.md");
+    let ctx = copy_in(crate::linked::local(&dev, &format!("review-context/{slug}.md")), "repo-context.md");
+    let ledgerfile = crate::linked::local(&dev, &format!("review-knowledge/{slug}.md"));
     let ledger = copy_in(ledgerfile.clone(), "conventions-ledger.md");
     let lessons_file = revdir.join("reviewer-lessons.md");
     let lessons = copy_in(lessons_file.clone(), "reviewer-lessons.md");

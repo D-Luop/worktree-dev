@@ -33,6 +33,9 @@ if subprocess.call(["node", os.path.join(HERE, "check-webview.js")]) != 0:
 if subprocess.call(["node", os.path.join(HERE, "check-wslpath.js")]) != 0:
     sys.exit("ABORT: WSL path/command checks failed — not building the vsix")
 
+if subprocess.call(["node", os.path.join(HERE, "check-boards.js")]) != 0:
+    sys.exit("ABORT: board grouping checks failed — not building the vsix")
+
 pkg = json.load(open(os.path.join(HERE, "package.json"), encoding="utf-8"))
 
 
@@ -111,7 +114,7 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
     z.writestr("[Content_Types].xml", CONTENT_TYPES)
     z.writestr("extension.vsixmanifest", MANIFEST)
     z.writestr("extension/package.json", renamed(json.dumps(pkg, indent=2, ensure_ascii=False)) + "\n")
-    for f in ("extension.js", "gitview.js", "gitparse.js", "changespanel.js", "changes.html", "settings.js", "resources.js", "wslpath.js", "README.md", "LICENSE"):
+    for f in ("extension.js", "gitview.js", "gitparse.js", "changespanel.js", "changes.html", "settings.js", "resources.js", "wslpath.js", "boards.js", "README.md", "LICENSE"):
         z.writestr(f"extension/{f}", renamed(open(os.path.join(HERE, f), encoding="utf-8").read()))
     # bundled codicons (toolbar / row icons) + their licenses
     for f in sorted(os.listdir(os.path.join(HERE, "media"))):

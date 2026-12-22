@@ -133,8 +133,9 @@ fn status_color(s: Status) -> Rgb {
         Status::Limited => Rgb(0xff, 0x8c, 0x00),
         Status::Reviewing => Rgb(0xb3, 0x88, 0xff),
         Status::Pr => Rgb(0x60, 0xcd, 0xff),
+        Status::Ir => Rgb(0xe8, 0xc5, 0x47),
         Status::Done => Rgb(0x6c, 0xcb, 0x5f),
-        Status::None | Status::Stopped => Rgb(0x8a, 0x8a, 0x8a),
+        Status::None | Status::Stopped | Status::Hold => Rgb(0x8a, 0x8a, 0x8a),
     }
 }
 
@@ -145,7 +146,9 @@ fn status_word(w: &Worktree) -> String {
         Status::Working => "working",
         Status::Reviewing => "reviewing",
         Status::Pr => "PR ready",
+        Status::Ir => "in review",
         Status::Done => "done",
+        Status::Hold => "on hold",
         Status::None | Status::Stopped => if w.live { "idle" } else { "stopped" },
     }
     .into()
@@ -483,9 +486,10 @@ fn data() -> Data {
         Status::Input | Status::Limited => 0,
         Status::Working => 1,
         Status::Reviewing => 2,
-        Status::Pr => 3,
+        Status::Pr | Status::Ir => 3,
         Status::None | Status::Stopped => 4,
         Status::Done => 5,
+        Status::Hold => 6,
     };
     let mut groups: std::collections::BTreeMap<String, Vec<Worktree>> = Default::default();
     let fleet = tray::FLEET.lock().unwrap();

@@ -62,7 +62,7 @@ fn stop_sessions(id: &str) -> u64 {
 pub fn main(args: &[String]) -> Result<i32> {
     let dev = paths::dev_root()?;
     match args.first().map(String::as_str) {
-        Some("done") | Some("pr") | Some("wip") | Some("working") => {
+        Some("done") | Some("pr") | Some("ir") | Some("wip") | Some("working") => {
             let word = if args[0] == "working" { "wip" } else { args[0].as_str() };
             let r = here(&dev)?;
             if word == "pr" {
@@ -70,6 +70,19 @@ pub fn main(args: &[String]) -> Result<i32> {
             }
             let st = apply_status(&dev, &r, Event::from_word(word, "").unwrap(), word)?;
             println!("marked {} as '{}'", r.root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), st.as_str());
+            Ok(0)
+        }
+        Some("hold") => {
+            let r = match (args.get(1), args.get(2)) {
+                (Some(slug), Some(name)) => { let id = format!("{slug}/{name}"); paths::WtRef { root: paths::worktree_root(&dev, &id), id } }
+                _ => here(&dev)?,
+            };
+            if !r.root.is_dir() {
+                bail!("no worktree '{}'", r.id);
+            }
+            apply_status(&dev, &r, Event::Hold, "hold")?;
+            println!("{} is on hold (its session ends); reopen it to resume", r.id);
+            stop_sessions(&r.id);
             Ok(0)
         }
         Some("ls") | Some("sessions") | Some("ps") => crate::ls_cmd(false),
@@ -92,7 +105,8 @@ pub fn main(args: &[String]) -> Result<i32> {
             println!("usage: agent <slug> <name> [--from <ref>] [--account <a>] [--issue-file <md>] [--no-claude] [--detach] [--prompt <text>] [--parent <delegate-id|none>] [--platform windows|wsl:<distro>] [ref…]");
             println!("       agent delegate <slug>   (the repo's delegator: a docs/research folder whose agent starts worktrees)");
             println!("       agent ls | agent stop [<slug> <name>] | agent rm <slug> <name> [--branch] [--force] [-y]");
-            println!("       agent done | agent pr | agent wip   (inside a worktree)");
+            println!("       agent done | agent pr | agent ir | agent wip   (inside a worktree)");
+            println!("       agent hold [<slug> <name>]   (park it: ends the session)");
             Ok(1)
         }
     }
@@ -150,7 +164,11 @@ fn older_daemon(e: &anyhow::Error) -> bool {
 
 pub fn archive_main(args: &[String]) -> Result<i32> {
     let dev = paths::dev_root()?;
-    let (Some(slug), Some(name)) = (args.first(), args.get(1)) else { bail!("usage: archive <slug> <name>") };
+    if args.first().map(String::as_str) == Some("--list") {
+        let all: Vec<_> = crate::linked::list_archived(&dev).into_iter().map(|(s, n)| json!({ "slug": s, "name": n })).collect();
+        return crate::settings::out(json!(all));
+    }
+    let (Some(slug), Some(name)) = (args.first(), args.get(1)) else { bail!("usage: archive <slug> <name> | --list") };
     let name = wt::resolve_name(&dev, slug, name)?;
     let arc = match Client::connect()? {
         Some(mut c) => match c.request(method::WORKTREE_ARCHIVE, json!({ "id": format!("{slug}/{name}") })) {
@@ -256,6 +274,14 @@ fn claude_session_args(dev: &Path, key: &str, cwd: &Path, config_dir: &Path) -> 
     Ok(if transcript(config_dir, cwd, &id).is_file() { vec!["--resume".into(), id] } else { vec!["--session-id".into(), id] })
 }
 
+/// [`copy_dir`] for top-level entries `to` doesn't have.
+fn copy_missing(from: &Path, to: &Path) -> std::io::Result<()> {
+    for e in std::fs::read_dir(from)?.flatten().filter(|e| e.path().is_dir() && !to.join(e.file_name()).exists()) {
+        copy_dir(&e.path(), &to.join(e.file_name()))?;
+    }
+    Ok(())
+}
+
 pub(crate) fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
     for e in std::fs::read_dir(from)?.flatten() {
@@ -345,7 +371,7 @@ pub(crate) fn announce_refs(wtp: &Path, refs: &[(String, PathBuf)]) -> Result<()
 /// Check out branch `name` at `wtp`: the local branch, else origin's (tracking it), else a new branch off
 /// `from` (or the default branch). A new branch never tracks its base — a bare `git push` would target
 /// the base; `push.autoSetupRemote` (set by `repos::prepare`) gives it `origin/<name>` on the first push.
-fn add_worktree(bare: &Path, slug: &str, name: &str, wtp: &Path, from: Option<&str>) -> Result<()> {
+fn add_worktree(bare: &Path, slug: &str, name: &str, wtp: &Path, from: Option<&str>, repo_base: Option<&str>) -> Result<()> {
     let (bs, ws) = (s(bare), s(wtp));
     if gitx::ref_exists(bare, &format!("refs/heads/{name}")) {
         if from.is_some() {
@@ -363,6 +389,7 @@ fn add_worktree(bare: &Path, slug: &str, name: &str, wtp: &Path, from: Option<&s
         Some(f) if gitx::ref_exists(bare, &format!("refs/remotes/origin/{f}")) => format!("origin/{f}"),
         Some(f) if gitx::ref_exists(bare, f) => f.to_string(),
         Some(f) => bail!("--from ref '{f}' not found in '{slug}' (tried origin/{f} and {f})"),
+        None if repo_base.is_some_and(|b| gitx::ref_exists(bare, &format!("refs/remotes/origin/{b}"))) => format!("origin/{}", repo_base.unwrap()),
         None if gitx::has_origin(bare) => format!("origin/{}", gitx::default_branch(bare)),
         None => gitx::default_branch(bare),
     };
@@ -379,6 +406,7 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
     let mut pmode = std::env::var("AGENT_PERMISSION_MODE").unwrap_or_else(|_| "auto".into());
     let (mut detach, mut prompt, mut parent) = (false, None::<String>, None::<String>);
     let mut platform = None::<Platform>;
+    let mut item = None::<String>;
     let mut pos: Vec<String> = vec![];
     let mut i = 0;
     while i < args.len() {
@@ -390,6 +418,7 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
             "--issue-file" => { issue = Some(paths::normalize(&val(i)?)); i += 2; }
             "--ticket" => { ticket = Some(val(i)?); i += 2; }
             "--mode" => { pmode = val(i)?; i += 2; }
+            "--project-item" => { item = Some(val(i)?); i += 2; }
             "--no-auto" => { pmode = "default".into(); i += 1; }
             "--no-claude" => { launch_agent = false; i += 1; }
             "--detach" => { detach = true; i += 1; }
@@ -429,22 +458,34 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
     let delegated = if is_delegate { Some(crate::repos::require(dev, &name)?) } else { None };
     let repo = if repo_less { None } else { Some(crate::repos::require(dev, &slug)?) };
     let bare = repo.as_ref().map(|r| r.path.clone());
-    let wtp = paths::worktree_path(dev, &id);
+    let mut wtp = paths::worktree_path(dev, &id);
     let session = session_name(&slug, &name);
     let key = session_key(&session);
-    let acct = resolve_account(dev, account.as_deref(), &session)?;
 
     // archived? offer to bring it back instead of creating a new one
-    let arc = name.split('/').fold(dev.join("worktrees").join(&slug).join("archive"), |p, c| p.join(c));
-    if !repo_less && !wtp.exists() && arc.is_dir() {
+    if let Some((_, arc)) = (!wtp.exists()).then(|| crate::linked::archived(dev, &slug, &name)).flatten() {
         println!("An archived worktree for '{name}' exists at {}", arc.display());
         if !confirm("Reopen it (move it back into the active worktrees)?", true) {
             println!("left it archived.");
             return Ok(1);
         }
-        wt::restore(dev, &slug, &name)?;
+        wtp = crate::linked::restore(dev, &slug, &name)?;
         println!("reopened from the archive → {}", wtp.display());
     }
+    // another install's worktree: used in place, sharing its conversation, leaving its own setup alone
+    let linked = crate::linked::is_linked(dev, &id);
+    if linked {
+        if let Some(pid) = crate::linked::open_elsewhere(dev, &wtp) {
+            bail!("{id} is already open outside this install (Claude, pid {pid}). Close it there first, then open it here");
+        }
+        crate::linked::import(dev, &wtp, &key)?;
+    }
+    if wtp.exists() && statusfile::read(&wtp).status == wtd_core::status::Status::Hold {
+        let r = paths::WtRef { id: id.clone(), root: wtp.clone() };
+        apply_status(dev, &r, Event::Wip, "wip")?;
+        apply_status(dev, &r, Event::SessionEnd, "sessionend")?;
+    }
+    let acct = resolve_account(dev, account.as_deref(), &session)?;
 
     let created = !wtp.exists();
     if !wtp.exists() {
@@ -467,7 +508,7 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
                 let _ = gitx::run(&["-C", &bs, "fetch", "origin"]);
             }
             std::fs::create_dir_all(wtp.parent().unwrap())?;
-            add_worktree(b, &slug, &name, &wtp, from.as_deref())?;
+            add_worktree(b, &slug, &name, &wtp, from.as_deref(), crate::repos::base(dev, &slug).as_deref())?;
         }
         std::fs::create_dir_all(wtp.join(".claude").join("plans"))?;
         if !wtp.join("CLAUDE.md").exists() {
@@ -478,7 +519,7 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
             println!("seeded the work item into CLAUDE.md (Context / scope)");
         }
         // host-local env files (e.g. .env) stashed under .wtd/env/<slug>/, copied only when absent
-        let envsrc = dev.join(".wtd").join("env").join(&slug);
+        let envsrc = crate::linked::local(dev, &format!("env/{slug}"));
         if envsrc.is_dir() {
             seed_env(&envsrc, &envsrc, &wtp)?;
         }
@@ -496,7 +537,9 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
     }
     // template skills refresh on every open, so new/updated skills reach existing worktrees
     let skills = paths::asset_in(dev, "templates/.claude/skills");
-    if skills.is_dir() {
+    if skills.is_dir() && linked {
+        let _ = copy_missing(&skills, &wtp.join(".claude").join("skills"));
+    } else if skills.is_dir() {
         let _ = copy_dir(&skills, &wtp.join(".claude").join("skills"));
     }
     // every worktree gets a 'plan' preview tab (placeholder until the agent writes one)
@@ -506,12 +549,14 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
         let _ = std::fs::copy(paths::asset_in(dev, "templates/plan-placeholder.html"), &pvplan);
     }
     // your own skills / CLAUDE.md additions / hooks (.wtd/custom), global and for this repo
-    match crate::custom::apply(dev, &slug, &wtp, created) {
+    match if linked { Ok(vec![]) } else { crate::custom::apply(dev, &slug, &wtp, created) } {
         Ok(log) => log.iter().for_each(|l| println!("{l}")),
         Err(e) => eprintln!("warning: customizations: {e:#}"),
     }
-    if let Err(e) = crate::frontend::ensure_zed_task(&wtp, &slug, &name) {
-        eprintln!("warning: zed task: {e:#}");
+    if !linked {
+        if let Err(e) = crate::frontend::ensure_zed_task(&wtp, &slug, &name) {
+            eprintln!("warning: zed task: {e:#}");
+        }
     }
     // the linked ticket: link it (New Session passes the picked issue), then refresh
     // .claude-ticket.md in the background so the session doesn't wait on GitHub
@@ -562,6 +607,15 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
         None => {}
     }
 
+    if let (Some(i), false) = (&item, repo_less) {
+        std::fs::write(wtp.join(crate::boards::ITEM), format!("{i}\n"))?;
+    }
+    if let Some(from) = std::env::var("WTD_WORKTREE").ok().filter(|f| created && !repo_less && f != &id) {
+        if crate::boards::inherit(dev, &from, &id).unwrap_or(false) {
+            println!("linked to the same ticket as {from}");
+        }
+    }
+
     std::env::set_current_dir(&wtp)?;
     if !launch_agent {
         println!("worktree ready: {}", wtp.display());
@@ -580,6 +634,9 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
     }
     if let Some(h) = &acct.codex_home {
         std::env::set_var("CODEX_HOME", h);
+    }
+    if let Some(d) = repo.as_ref().and_then(|r| crate::settings::url_owner(&r.url)).and_then(|o| crate::settings::gh_config_dir(dev, o)) {
+        std::env::set_var("GH_CONFIG_DIR", d);
     }
     std::env::set_var("WTD_SESSION", &session);
     std::env::set_var("WTD_WORKTREE", &id);
@@ -625,6 +682,7 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
         v.extend(seed);
         v
     };
+    crate::linked::export(dev, &id, &key)?;
     let mut hargs = vec!["--kind".to_string(), "agent".into(), "--account".into(), acct.label.clone(), "--".into()];
     hargs.extend(host_args);
     if detach {
@@ -776,14 +834,14 @@ mod tests {
         g(&["-C", &s(&bare), "remote", "add", "origin", &s(&src)]);
         g(&["-C", &s(&bare), "fetch", "-q", "origin"]);
 
-        add_worktree(&bare, "x", "fix/a", &t.join("a"), Some("main")).unwrap();
+        add_worktree(&bare, "x", "fix/a", &t.join("a"), Some("main"), None).unwrap();
         assert!(gitx::out(&["-C", &s(&bare), "config", "branch.fix/a.merge"]).is_err(), "new branch tracks its base");
         assert_eq!(gitx::out(&["-C", &s(&t.join("a")), "branch", "--show-current"]).unwrap(), "fix/a");
 
         // a branch that already exists on origin still tracks it
         g(&["-C", &s(&src), "branch", "feat/b"]);
         g(&["-C", &s(&bare), "fetch", "-q", "origin"]);
-        add_worktree(&bare, "x", "feat/b", &t.join("b"), None).unwrap();
+        add_worktree(&bare, "x", "feat/b", &t.join("b"), None, None).unwrap();
         assert_eq!(gitx::out(&["-C", &s(&bare), "config", "branch.feat/b.merge"]).unwrap(), "refs/heads/feat/b");
         std::fs::remove_dir_all(&t).ok();
     }

@@ -565,6 +565,10 @@ fn process_cwd(pid: u32) -> Option<String> {
 
 /// End every process whose working directory is `dir` or inside it (e.g. a shell left in a worktree
 /// being archived): on Windows that alone blocks moving or deleting the folder. Returns their pids.
+pub fn foreign_session_in(_dev: &std::path::Path, _dir: &std::path::Path) -> Option<u32> {
+    None // a process's folder isn't readable without opening it; linked installs are a Unix case so far
+}
+
 pub fn kill_processes_in(dir: &std::path::Path) -> Vec<u32> {
     use windows_sys::Win32::System::ProcessStatus::K32EnumProcesses;
     use windows_sys::Win32::System::Threading::{TerminateProcess, PROCESS_TERMINATE};

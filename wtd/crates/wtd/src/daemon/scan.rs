@@ -11,6 +11,17 @@ use crate::statusfile;
 /// `worktrees/<slug>/archive/`, plus the dev base itself (the assistant).
 pub fn scan(dev: &Path) -> Vec<Worktree> {
     let mut out = vec![facts(dev, DEV_ID, WorktreeKind::Dev, "", "assistant", dev)];
+    let mut seen: std::collections::HashSet<String> = Default::default();
+    for root in std::iter::once(dev.to_path_buf()).chain(crate::linked::roots(dev)) {
+        out.extend(scan_root(&root).into_iter().filter(|w| seen.insert(w.id.clone())));
+    }
+    out.extend(wsl(dev).into_iter().filter(|w| !seen.contains(&w.id)));
+    out
+}
+
+/// The active worktrees under one dev root.
+pub fn scan_root(dev: &Path) -> Vec<Worktree> {
+    let mut out = vec![];
     let slugs = std::fs::read_dir(dev.join("worktrees")).into_iter().flatten().flatten();
     for slug in slugs.filter(|e| e.path().is_dir()) {
         let slug_name = slug.file_name().to_string_lossy().to_string();
@@ -21,8 +32,6 @@ pub fn scan(dev: &Path) -> Vec<Worktree> {
         };
         walk(dev, &slug.path(), &slug_name, "", kind, 0, &mut out);
     }
-    let seen: std::collections::HashSet<String> = out.iter().map(|w| w.id.clone()).collect();
-    out.extend(wsl(dev).into_iter().filter(|w| !seen.contains(&w.id)));
     out
 }
 

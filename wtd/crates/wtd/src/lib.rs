@@ -3,6 +3,7 @@
 
 pub mod agent;
 pub mod attach;
+pub mod boards;
 pub mod changes;
 pub mod client;
 pub mod codex;
@@ -21,6 +22,7 @@ pub mod ipc;
 pub mod isolated;
 pub mod issues;
 pub mod limit;
+pub mod linked;
 pub mod mcp;
 pub mod new;
 pub mod nudge;
@@ -156,6 +158,8 @@ fn dispatch(cmd: &str, rest: &[String]) -> Result<i32> {
         "env" => settings::env_main(rest),
         "platforms" => platforms::main(rest),
         "config" => platforms::config_main(rest),
+        "board" => boards::main(rest),
+        "migrate" => linked::main(rest),
         "ls" => ls_cmd(rest.iter().any(|a| a == "--json")),
         "top" => top::main(rest),
         "agent" => agent::main(rest),

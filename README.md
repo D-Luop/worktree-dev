@@ -44,6 +44,19 @@ The command names are the same on both: `agent`, `archive`, `review`, `ask`, `ac
 so on. On Windows each one is a `wtd.exe` subcommand (`wtd agent …`), with `~/.local/bin` shims so
 the plain names work too.
 
+### Moving from another install
+
+**Settings → Migrate** (or `wtd migrate link <dir>`) shows another install's worktrees here, active and
+archived. They stay in the folder they are in: Claude files each conversation under the folder it ran in,
+so moving one would lose its history. The other install keeps working and shares each worktree's
+conversation, so close a session there before opening it here. Boards, base branches and the repos folder
+are taken over where you haven't set your own. **Undo** forgets the folder and touches nothing in it.
+
+### Separate GitHub logins
+
+`config.json` → `ghConfigDirs: { "<owner>": "~/.config/gh-other" }` runs `gh` for that owner's repos and
+boards with that login's `GH_CONFIG_DIR`, in the sidebar, the CLI and the sessions themselves.
+
 ## What you get (Windows)
 
 **The fleet panel** (Explorer → *Dev workflow summary*) is a session list modelled on the Claude
@@ -191,7 +204,13 @@ On Windows: `wtd help`. Each command below also works as a bare name through its
 |---|---|
 | `agent <slug> <name> [--from <ref>] [--account <a>] [--issue-file <md>] [--no-claude] [ref…]` | Create or open a worktree and its session. A new name creates a new branch, off `--from` or the default branch. An archived name offers to restore it. `ref` tokens (`api@develop`) add read-only context. |
 | `agent ls` · `agent stop <slug> <name>` · `agent rm <slug> <name> [--branch] [--force] [-y]` | List · end a session but keep the worktree · remove the worktree (and the branch with `--branch`). |
-| `agent done` · `agent pr` · `agent wip` | Run inside a worktree: mark it done, PR-ready, or back to working. |
+| `agent done` · `agent pr` · `agent ir` · `agent wip` | Run inside a worktree: mark it done, PR-ready, in review, or back to working. |
+| `agent hold [<slug> <name>]` | Park a worktree: ends its session and lists it under Held. Opening it resumes. |
+| `wtd archive --list` | Archived worktrees. `agent <slug> <name>` on one offers to reopen it. |
+| `wtd board set <repo> project:<owner>/<n>` | Group the repo's worktrees in the sidebar by a GitHub project's Status columns (or `a,b,c` for your own). A folder of clones can have one for all of them. |
+| `wtd account review-for <owner> <account>` | Review that owner's repos under one Claude login, whatever the `review` role is. |
+| `wtd repo set-base <repo> <branch>` | Branch new worktrees start from and reviews compare with. |
+| `wtd migrate scan` · `link <dir>` · `unlink <dir>` | Bring over another install's worktrees and history. See below. |
 | `archive <slug> <name>` | Park a worktree under `worktrees/<slug>/archive/`. The branch and changes are kept. |
 | `assistant` · `close` | Open the fleet assistant · end the session this terminal belongs to. |
 | `review <slug> <name> [--main] [--base <ref>] [--model <m>] [--deep] [--account <a>]` · `wt-review` | A separate read-only reviewer (a review pass plus a skeptic pass) writes reports to `<wt>/.claude/reviews/<ts>/`. **You** start reviews; agents never do. If it hits a usage limit, it is rescheduled automatically. |

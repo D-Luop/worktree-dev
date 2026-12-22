@@ -93,6 +93,7 @@ fn run(args: &[String]) -> anyhow::Result<()> {
         .unwrap_or(std::env::current_dir()?);
     let dev = paths::dev_root()?;
     let Some(wt) = paths::resolve_worktree(&dev, &dir) else { return Ok(()) }; // not ours
+    crate::linked::note_session(&dev, &wt.id, &wt.root, &session);
     let Some(ev) = ev else { return crate::nudge::hook(&dev, &wt, &session, &path) };
 
     let old = statusfile::read(&wt.root);

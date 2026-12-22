@@ -126,6 +126,11 @@ pub fn github_repo(dev: &Path, slug: &str) -> Option<String> {
     find(dev, slug).and_then(|r| crate::settings::github_repo_from_url(&r.url))
 }
 
+/// The branch new worktrees start from and reviews compare with, when it isn't the remote's default.
+pub fn base(dev: &Path, slug: &str) -> Option<String> {
+    crate::settings::load_config(dev).pointer(&format!("/repos/{slug}/base")).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(String::from)
+}
+
 pub fn find(dev: &Path, slug: &str) -> Option<Repo> {
     all(dev).into_iter().find(|r| r.slug == slug)
 }
@@ -166,6 +171,10 @@ pub fn prepare(dev: &Path, repo: &Repo) -> Result<()> {
     if text.len() != before {
         std::fs::write(&excl, text)?;
     }
+    // a clone outside an isolated install is shared with the other one: its hooks and config stay as they are
+    if crate::isolated::name(dev).is_some() && !repo.admin.starts_with(dev) {
+        return Ok(());
+    }
     // new branches don't track their base, so the first bare `git push` creates and tracks origin/<branch>
     let rp = crate::gitx::s(&repo.path);
     if !crate::gitx::ok(&["-C", &rp, "config", "push.autoSetupRemote"]) {
@@ -182,7 +191,7 @@ pub fn prepare(dev: &Path, repo: &Repo) -> Result<()> {
 
 /// Files every worktree keeps out of git.
 pub const WORKTREE_LOCAL: &[&str] =
-    &["CLAUDE.md", "pr-notes.md", ".claude-status", ".claude-status.resume", ".claude-status.limit", ".claude/issue.md", ".claude/skills/", ".claude-ticket.md",
+    &["CLAUDE.md", "pr-notes.md", ".claude-status", ".claude-status.resume", ".claude-status.limit", ".claude-session", ".claude-account", ".codex-session", ".codex-account", ".claude-base", ".claude-board", ".claude-project-item", ".claude-pr-review", ".claude/issue.md", ".claude/skills/", ".claude-ticket.md",
       // ours too: the session's plans and the hooks we merge. info/exclude only hides UNTRACKED files, so a
       // repo that commits its own .claude/settings.json still sees its changes.
       ".claude/plans/", ".claude/settings.json", ".claude/settings.local.json", ".zed/tasks.json"];

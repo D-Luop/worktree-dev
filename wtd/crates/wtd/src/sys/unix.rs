@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 use super::{DirEntry, JobSample, ProcSample};
 
 pub const JOB_VAR: &str = "WTD_JOB";
+/// The dev root whose daemon hosts the session.
+pub const HOST_VAR: &str = "WTD_HOST";
 /// How long a job's processes get to exit on SIGTERM before SIGKILL.
 const TERM_GRACE: Duration = Duration::from_millis(1500);
 
@@ -38,6 +40,22 @@ pub fn job_pids(name: &str) -> Vec<u32> {
         .into_iter()
         .filter(|p| std::fs::read(format!("/proc/{p}/environ")).is_ok_and(|e| e.split(|b| *b == 0).any(|v| v == want.as_bytes())))
         .collect()
+}
+
+/// A `claude` process working in `dir` that the daemon of `dev` doesn't host (another install's, or one
+/// in a plain terminal).
+pub fn foreign_session_in(dev: &Path, dir: &Path) -> Option<u32> {
+    let dir = std::fs::canonicalize(dir).ok()?;
+    let (job, host) = (format!("{JOB_VAR}="), format!("{HOST_VAR}="));
+    let ours = |env: &[u8]| {
+        let var = |k: &str| env.split(|b| *b == 0).find_map(|v| v.strip_prefix(k.as_bytes()));
+        var(&job).is_some() && var(&host).is_none_or(|h| h == dev.as_os_str().as_encoded_bytes())
+    };
+    all_pids().into_iter().find(|p| {
+        std::fs::read_to_string(format!("/proc/{p}/comm")).is_ok_and(|c| c.trim() == "claude")
+            && std::fs::read_link(format!("/proc/{p}/cwd")).is_ok_and(|c| c == dir)
+            && std::fs::read(format!("/proc/{p}/environ")).is_ok_and(|e| !ours(&e))
+    })
 }
 
 fn signal(pids: &[u32], sig: i32) {
@@ -301,5 +319,26 @@ mod tests {
         assert!(total > free && free > 0);
         let (total, used) = system_memory_mb();
         assert!(total > used && used > 0);
+    }
+
+    #[test]
+    fn finds_a_claude_session_hosted_elsewhere() {
+        let t = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("wtd-foreign-{}", std::process::id()));
+        std::fs::create_dir_all(&t).unwrap();
+        std::fs::copy("/bin/sleep", t.join("claude")).unwrap();
+        let dev = Path::new("/ours");
+        let run = |env: &[(&str, &str)]| {
+            let mut c = Command::new(t.join("claude"));
+            c.arg("5").current_dir(&t).env_remove(JOB_VAR).env_remove(HOST_VAR).envs(env.iter().copied());
+            let mut p = c.spawn().unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+            let found = foreign_session_in(dev, &t) == Some(p.id());
+            let _ = (p.kill(), p.wait());
+            found
+        };
+        assert!(run(&[]), "a plain terminal");
+        assert!(run(&[(JOB_VAR, "x"), (HOST_VAR, "/theirs")]), "another install");
+        assert!(!run(&[(JOB_VAR, "x"), (HOST_VAR, "/ours")]));
+        std::fs::remove_dir_all(&t).ok();
     }
 }

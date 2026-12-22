@@ -7,6 +7,7 @@ const { GitView } = require('./gitview.js');   // the native Worktree Changes tr
 const { ChangesPanel } = require('./changespanel.js');   // the docked right-half commits/diff panel
 const { SettingsPanel } = require('./settings.js');   // the WorkTreeDev Settings editor tab
 const { ResourcesPanel } = require('./resources.js'); // per-session CPU / memory / disk editor tab
+const { Boards } = require('./boards.js');   // roster sections from GitHub projects
 const wsl = require('./wslpath.js');   // WSL worktrees: git and shells through wsl.exe
 
 const STATUS_FILE = '.claude-status';
@@ -367,7 +368,7 @@ class DevSummaryProvider {
   }
   _row(slug, name) { return this.daemon && this.daemon.wts.get(slug + '/' + name); }
   // a WSL worktree's folder is its \\wsl.localhost view (the daemon sends it as the row's path)
-  _wtPath(slug, name) { const r = this._row(slug, name); return r && r.wsl_path ? r.path : path.join(DEV, 'worktrees', slug, name); }
+  _wtPath(slug, name) { const r = this._row(slug, name); return r && r.path ? r.path : path.join(DEV, 'worktrees', slug, name); }
   _key(slug, name) { return slug + '' + name; }
   clearUnread(key) { if (this._unread[key]) { this._unread[key] = false; this._postRoster(); } }
   markUnread(key) { if (!this._unread[key]) { this._unread[key] = true; this._postRoster(); } }
@@ -703,11 +704,27 @@ class DevSummaryProvider {
       description: link ? 'now ' + link.repo + '#' + link.number : 'the PR for the branch is picked up automatically', act: 'link' });
     items.push({ label: '$(refresh) Refresh from GitHub', act: 'sync' });
     if (link) items.push({ label: '$(debug-disconnect) Unlink', act: 'unlink' });
+    const row = this._daemonRows().rows.find((r) => r.id === id);
+    const board = row && this.boards && this.boards.config().boards[slug];
+    if (board && board.key) {
+      if (this.boards.decorate([row]) && row.item) items.unshift({ label: '$(project) Unlink the project item', description: row.board, act: 'itemOff' });
+      items.unshift({ label: '$(project) ' + (row.item ? 'Change the' : 'Link a') + ' project item…', description: board.key, act: 'item' });
+    }
     const it = await vscode.window.showQuickPick(items, { title: 'Ticket · ' + id, placeHolder: 'The agent reads .claude-ticket.md instead of querying GitHub' });
     if (!it) return;
     const file = info && info.path;
     const openIt = () => file && fs.existsSync(file) && vscode.window.showTextDocument(vscode.Uri.file(file), { viewColumn: this._cols().panel || vscode.ViewColumn.Beside, preview: true });
     if (it.act === 'open') return openIt();
+    if (it.act === 'itemOff') { this.boards.setItem(row.path, null); await wtdJson(['ticket', 'unlink', id]).catch(() => {}); return this._postRoster(); }
+    if (it.act === 'item') {
+      const load = wtdJson(['issues', 'ls', slug]).then((r) => this.boards.pickable((r.items || []).filter((i) => i.item_id), this._daemonRows().rows).map((i) => ({
+        label: (i.mine ? '$(account) ' : '') + (i.number ? '#' + i.number + '  ' : '') + i.title, description: i.status || '', item: i })));
+      const p = await vscode.window.showQuickPick(load, { title: 'Project item · ' + id, placeHolder: 'Which item on ' + board.key + '?', matchOnDescription: true });
+      if (!p) return;
+      this.boards.setItem(row.path, p.item.item_id);
+      if (p.item.number && p.item.repo) await wtdJson(['ticket', 'link', id, p.item.repo + '#' + p.item.number]).catch((e) => vscode.window.showErrorMessage(e.message));
+      return this._postRoster();
+    }
     if (it.act === 'link') {
       const spec = await vscode.window.showInputBox({ title: 'Link ' + id + ' to…', prompt: 'An issue or PR URL, owner/repo#123, or #123 for this repo',
         value: link ? link.repo + '#' + link.number : '' });
@@ -1037,6 +1054,18 @@ class DevSummaryProvider {
         this.openOrFocus(m.slug, m.name, m.glyph);   // focus an existing tab instead of duplicating
       } else if (m.cmd === 'markunread' && m.slug && m.name) {
         this.markUnread(this._key(m.slug, m.name));   // flag the row yellow to revisit (clears on open/focus)
+      } else if (m.cmd === 'hold' && m.slug && m.name) {
+        wtdRun(['agent', 'hold', m.slug, m.name], { timeout: 15000 }, (e, so, se) => {
+          if (e) vscode.window.showErrorMessage('Could not put it on hold: ' + ((se || '').trim() || e.message));
+          this._postRoster();
+        });
+      } else if (m.cmd === 'column' && m.slug && m.name && typeof m.column === 'string') {
+        try { this.boards.setColumn(this._wtPath(m.slug, m.name), m.column); } catch (e) { vscode.window.showErrorMessage(e.message); }
+        this._postRoster();
+      } else if (m.cmd === 'pr' && m.slug && m.name) {
+        const w = this._daemonRows().rows.find((r) => r.id === m.slug + '/' + m.name);
+        if (w) this.boards.decorate([w]);
+        if (w && w.pr) vscode.env.openExternal(vscode.Uri.parse(w.pr.url));
       } else if (m.cmd === 'archive' && m.slug && m.name) {
         vscode.window.showWarningMessage(
           'Archive ' + m.slug + ' ' + m.name + '?  Ends its session and moves it to worktrees/' + m.slug + '/archive/ (reopen later from the roster).',
@@ -1048,6 +1077,18 @@ class DevSummaryProvider {
             else vscode.window.showInformationMessage('Archived ' + m.slug + ' ' + m.name);
             this._postRoster();
           }));
+        });
+      } else if (m.cmd === 'archiveAll' && Array.isArray(m.items) && m.items.length) {
+        vscode.window.showWarningMessage('Archive all ' + m.items.length + ' in ' + m.column + '?', { modal: true,
+          detail: m.items.map((w) => w.slug + ' ' + w.name).join('\n') + '\n\nEnds their sessions. Reopen any of them later.' }, 'Archive all').then(async (ch) => {
+          if (ch !== 'Archive all') return;
+          const failed = [];
+          for (const w of m.items) {
+            await this.releaseWorktree(w);
+            await new Promise((res) => wtdRun(['archive', w.slug, w.name], { timeout: 60000 }, (e, so, se) => { if (e) failed.push(w.name + ': ' + ((se || '').trim() || e.message)); res(); }));
+          }
+          if (failed.length) vscode.window.showErrorMessage('Not archived: ' + failed.join('; '));
+          this._postRoster();
         });
       } else if (m.cmd === 'delete' && m.slug && m.name) {
         // Two-option modal: remove the worktree (keep the branch) or also force-delete the branch.
@@ -1265,8 +1306,9 @@ class DevSummaryProvider {
     for (const w of this.daemon.wts.values()) {
       if (w.kind === 'dev') continue;   // the assistant has its own pinned row
       const slug = w.slug, name = w.name;
-      rows.push({ id: w.id, group: w.group || null, parent: w.parent || null, slug, name, status: w.status === 'none' ? '' : w.status, dirty: !!(w.git && w.git.dirty), ahead: (w.git && w.git.ahead) || 0,
+      rows.push({ id: w.id, path: w.path, group: w.group || null, parent: w.parent || null, slug, name, status: w.status === 'none' ? '' : w.status, dirty: !!(w.git && w.git.dirty), ahead: (w.git && w.git.ahead) || 0,
                   branch: (w.git && w.git.branch) || '', plan: w.plan_title || '', account: w.account || '', live: !!w.live, kind: w.kind || '', program: w.program || '', platform: w.platform || 'windows', msgPending: pendingFrom[w.id] || 0, limitResetsAt: w.limit_resets_at || 0, ticket: ticketOf(w.path) });
+      if (w.status === 'hold') { try { rows[rows.length - 1].since = Math.floor(fs.statSync(path.join(w.path, '.claude-status')).mtimeMs / 1000); } catch {} }
       if (w.live) live.add(slug + '-' + name);
     }
     return { rows, live };
@@ -1281,6 +1323,7 @@ class DevSummaryProvider {
     if (vscode.window.activeTerminal) this._current = vscode.window.activeTerminal;
     const cur = this._current; let curKey = null;
     if (cur) for (const [k, v] of this._terms) if (v === cur) { curKey = k; break; }
+    const sections = this.boards ? this.boards.decorate(rows) : null;
     // mark a row "unread" when it flips to 'input' (agent finished → your turn); cleared on open/focus
     for (const w of rows) {
       const key = this._key(w.slug, w.name);
@@ -1312,7 +1355,8 @@ class DevSummaryProvider {
     // groups: null = legacy grouping by repo (no daemon installed); edits need the daemon running
     const groups = this.daemon.groups || [];
     const canEditGroups = this.daemon.running;
-    if (this.view && this.view.visible) this.view.webview.postMessage({ type: 'roster', rows, assistant, terminal, multiAccount, groups, canEditGroups });
+    if (this.view && this.view.visible) this.view.webview.postMessage({ type: 'roster', rows, assistant, terminal, multiAccount, groups, canEditGroups, sections });
+    if (this.boards && this.view && this.view.visible) this.boards.refresh(rows);   // re-posts when GitHub's side changed
   }
 
   // daemon mode = wtd.exe is installed (whether or not the daemon is running right now)
@@ -1505,6 +1549,11 @@ class DevSummaryProvider {
   /* user-defined groups */
   .ghdr{position:relative;display:flex;align-items:center;gap:4px;height:22px;margin-top:6px;padding:0 4px 0 2px;border-radius:3px;cursor:pointer;
         font-size:11px;font-weight:600;letter-spacing:.3px;text-transform:uppercase;color:var(--vscode-descriptionForeground);user-select:none;}
+  .bcol{margin:2px 0 4px 8px;border-left:2px solid;padding-left:4px;} .bcol.drop{outline:1px dashed var(--vscode-focusBorder);}
+  .bhead{display:flex;align-items:center;gap:5px;height:20px;cursor:pointer;font-size:11px;color:var(--vscode-descriptionForeground);} .bhead .bn{opacity:.7;} .bhead .bun{color:var(--vscode-charts-yellow,#d2a000);}
+  .bdot{width:7px;height:7px;border-radius:50%;}
+  .barch{margin-left:auto;font-size:12px!important;opacity:0;} .bhead:hover .barch{opacity:.8;}
+  .prb{font-size:12px!important;opacity:.75;} .prb.merged{color:var(--vscode-charts-purple,#a371f7);opacity:1;}
   .ghdr:hover{background:var(--vscode-list-hoverBackground);}
   .ghdr .gn{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
   .ghdr .n{font-weight:400;padding:0 6px;border-radius:8px;background:var(--vscode-badge-background);color:var(--vscode-badge-foreground);font-size:10px;line-height:15px;letter-spacing:0;}
@@ -1578,20 +1627,23 @@ class DevSummaryProvider {
   const saved = vsc.getState() || {};
   let activeOnly = !!saved.activeOnly, query = saved.query || '', searchOpen = !!saved.searchOpen, statuses = new Set(saved.statuses || []);
   let ungroupedCollapsed = !!saved.ungroupedCollapsed;
-  function save(){ vsc.setState({activeOnly, query, searchOpen, statuses:[...statuses], ungroupedCollapsed}); }
+  let sections = null, folded = saved.folded || {};   // board sections; folded: the ones you collapsed
+  function save(){ vsc.setState({activeOnly, query, searchOpen, statuses:[...statuses], ungroupedCollapsed, folded}); }
 
-  const GLYPH={working:'🔵',input:'🟡',limited:'⚠️',reviewing:'🟣',pr:'🔹',done:'🟢',stopped:'🔴'};   // editor tab name prefix (host side)
+  const GLYPH={working:'🔵',input:'🟡',limited:'⚠️',reviewing:'🟣',pr:'🔹',ir:'🟨',done:'🟢',hold:'🛑',stopped:'🔴'};   // editor tab name prefix (host side)
   const STATUS=[
     ['input','Your turn','bell-dot','var(--vscode-charts-yellow,#d2a000)'],
     ['limited','Usage limit','warning','var(--vscode-charts-orange,#e8912d)'],
     ['working','Working','loading codicon-modifier-spin','var(--vscode-charts-blue,#4aa3ff)'],
     ['reviewing','Reviewing','eye','var(--vscode-charts-purple,#c586f0)'],
     ['pr','PR ready','git-pull-request','var(--vscode-charts-blue,#5cc8ff)'],
+    ['ir','In review','pass','var(--vscode-charts-yellow,#e8c547)'],
     ['done','Done','pass-filled','var(--vscode-charts-green,#3fb950)'],
+    ['hold','On hold','debug-pause','var(--vscode-descriptionForeground)'],
     ['stopped','Stopped','circle-large-outline','var(--vscode-descriptionForeground)'],
   ];
   const SMAP=Object.fromEntries(STATUS.map(s=>[s[0],s]));
-  const PRIO={input:0,limited:0,reviewing:1,working:2,pr:3,done:4,stopped:5,'':6};
+  const PRIO={input:0,limited:0,reviewing:1,working:2,pr:3,ir:3.5,done:4,stopped:5,'':6,hold:7};
   function esc(s){ return String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
   function col(p){ return p>=90?'var(--vscode-charts-red,#e5534b)':p>=70?'var(--vscode-charts-yellow,#d2a000)':'var(--vscode-charts-green,#3fb950)'; }
   function rel(ts){ if(!ts) return ''; const s=ts-Math.floor(Date.now()/1000); if(s<=0) return 'resetting'; const h=Math.floor(s/3600),m=Math.floor((s%3600)/60); return h>0?(h+'h'+m+'m'):(m+'m'); }
@@ -1690,11 +1742,14 @@ class DevSummaryProvider {
       +(w.msgPending?'<i class="codicon codicon-comment-unresolved msgp" title="'+w.msgPending+' message'+(w.msgPending===1?'':'s')+' from this agent awaiting your approval — click to review"></i>':'')
       +(w.preview?'<i class="codicon codicon-file-media pv" title="Staged previews: open them in the Changes panel"></i>':'')
       +'<span class="res" data-r="'+esc(w.id||'')+'"></span>'
+      +(w.pr?'<i class="codicon codicon-'+(w.merged?'git-merge':w.pr.state==='CLOSED'?'git-pull-request-closed':'git-pull-request')+' prb'+(w.merged?' merged':'')+'" title="PR #'+w.pr.number+' '+esc(w.pr.state.toLowerCase())+': open it on GitHub"></i>':'')
+      +(w.since?'<span class="git" title="On hold since '+esc(new Date(w.since*1000).toLocaleString())+'">'+(ago(w.since)>86400?Math.floor(ago(w.since)/86400)+'d':agoTxt(ago(w.since)))+'</span>':'')
       +'<span class="git">'+git+'</span>'
       +'<span class="acts">'
       +'<i class="codicon codicon-'+tkIco+' tkt" title="'+esc(tk?'#'+tk.n+' '+tk.title:'Link an issue or PR…')+'"></i>'
       +(w.active&&!w.unread?'<i class="codicon codicon-mail unr" title="Mark unread"></i>':'')
       +(multiAcct?'<i class="codicon codicon-arrow-swap acc" title="Continue on another account (Claude or Codex)…"></i>':'')
+      +(w.status!=='hold'?'<i class="codicon codicon-debug-pause hold" title="Put on hold: ends the session and moves it to Held"></i>':'')
       +(w.active?'<i class="codicon codicon-debug-stop term danger" title="End session (worktree stays)"></i>':'')
       +'<i class="codicon codicon-archive arch" title="Archive"></i>'
       +'<i class="codicon codicon-trash del danger" title="Delete worktree"></i>'
@@ -1735,8 +1790,8 @@ class DevSummaryProvider {
         return hdr+'<div class="gbody" data-g="'+esc(id)+'">'+(rows.length?rowsHtml(rows):'<div class="gempty">'+(canEditGroups?'Drag worktrees here':'Empty')+'</div>')+'</div>';
       };
       el.innerHTML = groupsData.map(g=>sec(g.id,g.name,g.collapsed,byG[g.id]||[],true)).join('')
-        + sec('', 'Ungrouped', ungroupedCollapsed, byG['']||[], false);
-      wireGroups(el);
+        + (sections ? boardSections(byG['']||[], rowsHtml, filtering) : sec('', 'Ungrouped', ungroupedCollapsed, byG['']||[], false));
+      wireGroups(el); if(sections) wireSections(el);
     } else {
       // legacy (no daemon installed): grouped by repo
       const groups={}; shown.forEach(w=>{ (groups[w.slug]=groups[w.slug]||[]).push(w); });
@@ -1747,9 +1802,45 @@ class DevSummaryProvider {
     }
     const on=(sel,cmd)=>el.querySelectorAll(sel).forEach(x=>x.onclick=(ev)=>{ ev.stopPropagation(); const p=x.closest('.wt'); vsc.postMessage({cmd,slug:p.dataset.slug,name:p.dataset.name}); });
     el.querySelectorAll('.wt').forEach(x=>x.onclick=()=>vsc.postMessage({cmd:'open',slug:x.dataset.slug,name:x.dataset.name,glyph:x.dataset.glyph}));
-    on('.arch','archive'); on('.del','delete'); on('.term','terminate'); on('.unr','markunread'); on('.acc','switchAccount'); on('.tkt','ticket'); on('.pv','preview');
+    on('.arch','archive'); on('.del','delete'); on('.term','terminate'); on('.unr','markunread'); on('.acc','switchAccount'); on('.tkt','ticket'); on('.pv','preview'); on('.hold','hold'); on('.prb','pr');
     el.querySelectorAll('.msgp').forEach(x=>x.onclick=(ev)=>{ ev.stopPropagation(); vsc.postMessage({cmd:'reviewMessages', worktree:x.closest('.wt').dataset.id}); });
     renderRes();
+  }
+
+  // worktrees in none of your own groups: a section per project/repo, its columns in the board's order, then Held
+  function boardSections(rows, html, filtering){
+    const held=rows.filter(w=>w.status==='hold').sort((a,b)=>(b.since||0)-(a.since||0)), by={};
+    rows.filter(w=>w.status!=='hold').forEach(w=>{ (by[w.section]=by[w.section]||[]).push(w); });
+    const head=(k,label,n,extra)=>'<div class="ghdr fold" data-k="'+esc(k)+'">'+ico(folded[k]?'chevron-right':'chevron-down')+'<span class="gn">'+esc(label)+'</span>'+(extra||'')+'<span class="n">'+n+'</span></div>';
+    const label=k=>(sections[k]||{}).label||k;
+    const rank=k=>(sections[k]||{}).rank||1e9, pin=w=>w.name.toLowerCase()==='planning'?0:1;
+    return Object.keys(by).sort((a,b)=>rank(a)-rank(b)||label(a).localeCompare(label(b))).map(k=>{
+      const s=sections[k]||{}, all=by[k];
+      let h=head(k,label(k),all.length); if(folded[k]) return h;
+      if(!s.columns) return h+'<div class="fbody">'+html(all)+'</div>';
+      return h+s.columns.map(c=>{
+        const rs=all.filter(w=>w.board===c), ck=k+'|'+c;
+        if(!rs.length && (s.project || filtering)) return '';
+        if(s.project) rs.sort((a,b)=>(pin(a)-pin(b))||(a.order-b.order)||a.name.localeCompare(b.name));
+        return '<div class="bcol" data-section="'+esc(k)+'" data-column="'+(s.project?'':esc(c))+'" style="border-left-color:'+esc((s.colors||{})[c]||'#8b949e')+'">'
+          +'<div class="bhead fold" data-k="'+esc(ck)+'">'+ico(folded[ck]?'chevron-right':'chevron-down')+'<span class="bdot" style="background:'+esc((s.colors||{})[c]||'#8b949e')+'"></span>'+esc(c)+'<span class="bn">'+rs.length+'</span>'
+          +(rs.some(w=>w.unread)?'<span class="bun" title="Something here is waiting for you">●</span>':'')
+          +(rs.length&&k!=='scratch'?'<i class="codicon codicon-archive barch" title="Archive all '+rs.length+' in '+esc(c)+'"></i>':'')+'</div>'
+          +(folded[ck]?'':(s.project?rs.map(w=>wtRow(w)).join(''):html(rs)))+'</div>';
+      }).join('');
+    }).join('') + (held.length ? head('held','Held',held.length)+(folded.held?'':'<div class="fbody">'+held.map(w=>wtRow(w)).join('')+'</div>') : '');
+  }
+  function wireSections(el){
+    el.querySelectorAll('.fold').forEach(h=>{ h.onclick=()=>{ const k=h.dataset.k; if(folded[k]) delete folded[k]; else folded[k]=1; save(); renderRoster(); }; });
+    el.querySelectorAll('.barch').forEach(b=>{ b.onclick=e=>{ e.stopPropagation(); const [k,c]=b.parentNode.dataset.k.split('|');
+      vsc.postMessage({cmd:'archiveAll',column:c,items:ros.filter(w=>w.section===k&&w.board===c&&w.status!=='hold').map(w=>({slug:w.slug,name:w.name}))}); }; });
+    el.querySelectorAll('.bcol[data-column]').forEach(c=>{   // your own columns take a drop; a project's are GitHub's
+      if(!c.dataset.column) return;
+      c.addEventListener('dragover',e=>{ if([...e.dataTransfer.types].includes(DT_WT)){ e.preventDefault(); c.classList.add('drop'); } });
+      c.addEventListener('dragleave',()=>c.classList.remove('drop'));
+      c.addEventListener('drop',e=>{ e.preventDefault(); c.classList.remove('drop'); const w=ros.find(r=>r.id===e.dataTransfer.getData(DT_WT));
+        if(w && w.section===c.dataset.section) vsc.postMessage({cmd:'column',slug:w.slug,name:w.name,column:c.dataset.column}); });
+    });
   }
 
   // inline cpu/mem on rows whose sessions use notable resources; idle rows stay clean
@@ -1867,7 +1958,7 @@ class DevSummaryProvider {
     if(m.type==='update'){ upd=m.u; renderUpd(); }
     else if(m.type==='limits'){ accts=m.accounts||[]; renderLim(); }
     else if(m.type==='roster'){ ros=m.rows||[]; asstState=m.assistant||{}; termState=m.terminal||{}; multiAcct=!!m.multiAccount;
-      groupsData=m.groups||null; canEditGroups=!!m.canEditGroups; renderRoster(); }
+      groupsData=m.groups||null; sections=m.sections||null; canEditGroups=!!m.canEditGroups; renderRoster(); }
     else if(m.type==='monitor'){ mon=m.m; renderMonitor(); renderRes(); }
     else if(m.type==='daemon'){ daemon={installed:!!m.installed, running:!!m.running, busy:!!m.busy}; renderRoster(); renderLim(); renderMonitor(); }
   });
@@ -2059,7 +2150,7 @@ async function newSessionWizard(dev) {
         : wtdJson(['issues', 'ls', slug]).then((r) => {
         const src = r.source || {};
         const where = src.kind === 'project' ? 'Project #' + src.number + (src.offer && src.offer.length ? ' · ' + src.offer.join(', ') : '') : 'Issues · ' + (src.repo || '');
-        const list = (r.items || []).map((i) => ({
+        const list = dev.boards.pickable(r.items || [], dev._daemonRows().rows).map((i) => ({
           label: (i.kind === 'draft' ? '$(note) ' : '$(issues) ') + (i.number ? '#' + i.number + ' ' : '') + i.title,
           description: [i.status, (i.labels || []).join(', ')].filter(Boolean).join(' · '),
           detail: (i.mine ? '$(account) assigned to you' : (i.assignees || []).length ? 'assigned to ' + i.assignees.join(', ') : undefined),
@@ -2130,7 +2221,8 @@ async function pickPlatform(repo, platformsP, cfgP) {
 
 // branches on origin, newest first (for "Existing branch…")
 async function pickBranch(dev, slug) {
-  const bare = path.join(DEV, 'repos', slug, '.bare');
+  const repo = (await wtdJson(['repo', 'ls'])).find((r) => r.slug === slug);
+  const bare = repo ? repo.path : path.join(DEV, 'repos', slug, '.bare');
   const branches = new Promise((resolve, reject) => cp.execFile('git', ['-c', 'safe.bareRepository=all', '-C', bare, 'for-each-ref', '--sort=-committerdate',
     '--format=%(refname:short)\t%(committerdate:relative)\t%(subject)', 'refs/remotes/origin', 'refs/heads'], { windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (e, so) => {
     if (e) return reject(e);
@@ -2160,6 +2252,7 @@ async function launchSession(dev, st) {
     fs.writeFileSync(file, issueMarkdown(st.item, detail));
     args.push('--issue-file', file.replace(/\\/g, '/'));
     if (st.item.number && st.item.repo) args.push('--ticket', st.item.repo + '#' + st.item.number);
+    if (st.item.item_id) args.push('--project-item', st.item.item_id);
   }
   const t = vscode.window.createTerminal({ name, location: { viewColumn: vscode.ViewColumn.One }, env: wtdTermEnv(), shellPath: wtdExe(),
     shellArgs: ['agent', slug, name].concat(args) });
@@ -2196,6 +2289,8 @@ function activate(context) {
   dev._extUri = context.extensionUri;
   dev._extVersion = context.extension && context.extension.packageJSON && context.extension.packageJSON.version;
   dev._state = context.globalState;
+  dev.boards = new Boards({ home: HOME, exec: (...a) => cp.execFile(...a), changed: () => dev._postRoster(),
+    config: () => { try { return JSON.parse(fs.readFileSync(path.join(WTD, 'config.json'), 'utf8')); } catch { return {}; } } });
 
   // v2 daemon: one pipe subscription replaces the panel's scanning, polling and process spawning.
   // Pushes are coalesced per kind so a burst of agent activity costs one repaint.
@@ -2278,6 +2373,11 @@ function activate(context) {
   } }));
   // ctrl+v in a focused session → image-aware paste (see DevSummaryProvider.smartPaste)
   context.subscriptions.push(vscode.commands.registerCommand('claudeStatus.smartPaste', () => dev.smartPaste()));
+  context.subscriptions.push(vscode.commands.registerCommand('claudeStatus.reopenArchived', async () => {
+    const it = await vscode.window.showQuickPick(wtdJson(['archive', '--list']).then((l) => l.map((a) => ({ label: a.name, description: a.slug, a }))),
+      { title: 'Reopen an archived worktree', placeHolder: 'Its branch, notes and conversation come back', matchOnDescription: true });
+    if (it) dev.openOrFocus(it.a.slug, it.a.name);
+  }));
   // a terminal swallows ctrl+v (sends it to the shell) unless the bound command is in commandsToSkipShell
   if (IS_WIN) {
     const tcfg = vscode.workspace.getConfiguration('terminal.integrated');

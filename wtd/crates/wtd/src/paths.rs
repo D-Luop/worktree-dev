@@ -236,7 +236,11 @@ pub fn resolve_worktree(dev: &Path, dir: &Path) -> Option<WtRef> {
     if eq_ci(dir, dev) {
         return Some(WtRef { id: DEV_ID.into(), root: dev.to_path_buf() });
     }
-    let wts = dev.join("worktrees");
+    std::iter::once(dev.to_path_buf()).chain(crate::linked::roots(dev)).find_map(|root| resolve_under(&root, dir))
+}
+
+fn resolve_under(root: &Path, dir: &Path) -> Option<WtRef> {
+    let wts = root.join("worktrees");
     let rel = starts_with_ci(dir, &wts)?;
     let comps: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().to_string()).collect();
     // Walk from the deepest folder up to worktrees/<slug>/<x>, stopping at the first one with a .git.
@@ -253,13 +257,16 @@ pub fn resolve_worktree(dev: &Path, dir: &Path) -> Option<WtRef> {
 /// `worktrees/delegate/<repo slug>`: a repo's long-lived delegator, which spawns worktrees for it.
 pub const DELEGATE: &str = "delegate";
 
+/// `worktrees/scratch/<name>`: a throwaway folder for investigations and experiments.
+pub const SCRATCH: &str = "scratch";
+
 pub fn is_delegate_id(id: &str) -> bool {
     id.split_once('/').is_some_and(|(slug, name)| slug == DELEGATE && !name.is_empty() && !name.contains('/'))
 }
 
 /// Slugs under `worktrees/` that hold plain folders (their own `git init`), not checkouts of a repo.
 pub fn repo_less(slug: &str) -> bool {
-    slug == "plan" || slug == DELEGATE
+    slug == "plan" || slug == DELEGATE || slug == SCRATCH
 }
 
 /// [`worktree_path`], or a registered WSL worktree's `\\wsl.localhost\…` view.
@@ -271,7 +278,7 @@ pub fn worktree_path(dev: &Path, id: &str) -> PathBuf {
     if id == DEV_ID {
         return dev.to_path_buf();
     }
-    id.split('/').fold(dev.join("worktrees"), |p, c| p.join(c))
+    id.split('/').fold(crate::linked::home_of(dev, id).join("worktrees"), |p, c| p.join(c))
 }
 
 #[cfg(test)]

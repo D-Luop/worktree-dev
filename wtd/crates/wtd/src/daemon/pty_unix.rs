@@ -155,6 +155,9 @@ impl Pty {
             cmd.env("TERM", "xterm-256color");
         }
         cmd.env(sys::JOB_VAR, &job_name);
+        if let Ok(dev) = crate::paths::dev_root() {
+            cmd.env(sys::HOST_VAR, dev);
+        }
         cmd.stdin(Stdio::from(slave.try_clone()?)).stdout(Stdio::from(slave.try_clone()?)).stderr(Stdio::from(slave));
         unsafe {
             cmd.pre_exec(|| {
