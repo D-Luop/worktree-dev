@@ -41,7 +41,7 @@ pub fn ask_main(args: &[String]) -> Result<i32> {
     Ok(st.code().unwrap_or(1))
 }
 
-// --- preview: stage an HTML mockup as a tab of the Changes panel -----------------------------------
+// --- preview: stage an HTML mockup as a tab of the Changes panel (markdown needs no staging: .claude/previews/*.md)
 
 pub fn preview_main(args: &[String]) -> Result<i32> {
     let dev = paths::dev_root()?;
@@ -50,9 +50,15 @@ pub fn preview_main(args: &[String]) -> Result<i32> {
     if !src.is_file() {
         bail!("no such file: {}", src.display());
     }
+    if src.extension().is_some_and(|e| e.eq_ignore_ascii_case("md")) {
+        bail!("markdown isn't staged: write it to .claude/previews/<name>.md in the worktree and it shows as a tab");
+    }
     let label = args.get(1).cloned().unwrap_or_else(|| src.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default());
     let label: String = label.chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '-' }).collect();
     let label = if label.is_empty() { "preview".to_string() } else { label };
+    if label == "plan" {
+        bail!("the Plan tab shows .claude/plans/active-plan.md; pick another label");
+    }
     let cwd = std::env::current_dir()?;
     let r = paths::resolve_worktree(&dev, &cwd).filter(|r| r.id != wtd_core::model::DEV_ID).context("not inside a worktree")?;
     let dest = r.id.split('/').fold(paths::state_dir(&dev).join("previews"), |p, c| p.join(c)).join(format!("{label}.html"));

@@ -203,11 +203,7 @@ fn seed(dev: &Path, e: &Entry, created: bool, o: &Opts) -> Result<()> {
     if skills.is_dir() {
         let _ = agent::copy_dir(&skills, &wtp.join(".claude").join("skills"));
     }
-    let pvplan = e.name.split('/').fold(crate::paths::state_dir(dev).join("previews").join(&e.slug), |p, c| p.join(c)).join("plan.html");
-    if !pvplan.exists() {
-        std::fs::create_dir_all(pvplan.parent().unwrap())?;
-        let _ = std::fs::copy(crate::paths::asset_in(dev, "templates/plan-placeholder.html"), &pvplan);
-    }
+    agent::retire_plan_skill(&wtp);
     match crate::custom::apply_as(dev, &e.slug, &wtp, created, "wsl", &super::repo::tracked(&sh, &e.wsl_path)) {
         Ok(log) => log.iter().for_each(|l| println!("{l}")),
         Err(err) => eprintln!("warning: customizations: {err:#}"),

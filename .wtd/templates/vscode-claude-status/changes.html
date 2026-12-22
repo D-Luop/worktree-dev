@@ -120,7 +120,7 @@
   #sash::before { content: ''; position: absolute; left: 0; right: 0; top: -4px; bottom: -4px; }   /* 12px grab area */
   #sash:hover, #sash.drag { background: var(--vscode-sash-hoverBorder, var(--focus)); }
 
-  /* ---------- bottom pane: Diff + one tab per staged preview ---------- */
+  /* ---------- bottom pane: Diff + Plan + one tab per preview ---------- */
   #tabs { flex: none; display: flex; background: var(--tabs-bg); border-bottom: 1px solid var(--border); overflow-x: auto; overflow-y: hidden; }
   #tabs::-webkit-scrollbar { height: 3px; }
   .tab { display: inline-flex; align-items: center; gap: 6px; background: none; border: 0; border-bottom: 2px solid transparent; color: var(--vscode-tab-inactiveForeground, var(--dim));
@@ -130,7 +130,8 @@
   .tab.on { color: var(--vscode-tab-activeForeground, var(--fg)); border-bottom-color: var(--vscode-panelTitle-activeBorder, var(--focus)); background: var(--bg); }
   #pane { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
   #dv { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-  #dv[hidden], #pv[hidden] { display: none; }
+  #dv[hidden], #doc[hidden], #pv[hidden], #md[hidden] { display: none; }
+  #doc { flex: 1; min-height: 0; display: flex; flex-direction: column; }
   .fh { flex: none; display: flex; align-items: center; gap: 6px; padding: 0 6px 0 12px; height: 30px; background: var(--hdr-bg); border-bottom: 1px solid var(--border); white-space: nowrap; }
   .fh .name { font-weight: 600; }
   .fh .dir { color: var(--dim); overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1; direction: rtl; text-align: left; }
@@ -142,6 +143,36 @@
   .bar i.a { background: var(--add-fg); opacity: 1; } .bar i.d { background: var(--del-fg); opacity: 1; }
   #fb { flex: 1; min-height: 0; overflow: auto; font-family: var(--mono); font-size: var(--monosize); line-height: 1.45; }
   #pv { flex: 1; min-height: 0; width: 100%; border: 0; background: transparent; display: block; }
+
+  /* ---------- rendered markdown (markdown.js): the plan and previews ---------- */
+  #md { flex: 1; min-height: 0; overflow: auto; padding: 14px 22px 40px; line-height: 1.55; overflow-wrap: break-word; outline: none; }
+  #md > :first-child { margin-top: 0; }
+  #md h1, #md h2, #md h3, #md h4, #md h5, #md h6 { margin: 1.4em 0 .5em; line-height: 1.3; font-weight: 600; }
+  #md h1 { font-size: 1.5em; } #md h2 { font-size: 1.2em; border-bottom: 1px solid var(--border); padding-bottom: .25em; } #md h3 { font-size: 1.05em; }
+  #md h4, #md h5, #md h6 { font-size: 1em; color: var(--dim); }
+  #md p { margin: .6em 0; } #md ul, #md ol { margin: .5em 0; padding-left: 1.7em; } #md li { margin: .25em 0; } #md li ul, #md li ol { margin: .2em 0; }
+  #md a { color: var(--link); text-decoration: none; } #md a:hover { text-decoration: underline; }
+  #md hr { border: 0; border-top: 1px solid var(--border); margin: 1.4em 0; }
+  #md code { font-family: var(--mono); font-size: .92em; background: var(--vscode-textCodeBlock-background, rgba(127,127,127,.14)); padding: 1px 4px; border-radius: 3px; }
+  #md pre { background: var(--vscode-textCodeBlock-background, rgba(127,127,127,.12)); padding: 9px 12px; border-radius: 4px; overflow: auto; margin: .8em 0; line-height: 1.45; }
+  #md pre code { background: none; padding: 0; white-space: pre; overflow-wrap: normal; }
+  #md pre .a { color: var(--add-fg); } #md pre .d { color: var(--del-fg); }
+  #md del { background: none; text-decoration: line-through; color: var(--dim); }
+  body.vscode-dark #md, body.vscode-high-contrast:not(.vscode-high-contrast-light) #md { color-scheme: dark; }
+  #md blockquote { margin: .8em 0; padding: .1em 12px; border-left: 3px solid var(--divider); color: var(--dim); }
+  #md .md-tw { overflow-x: auto; margin: .8em 0; }
+  #md table { border-collapse: collapse; } #md th, #md td { border: 1px solid var(--border); padding: 4px 10px; text-align: left; vertical-align: top; }
+  #md th { background: var(--hdr-bg); font-weight: 600; } #md .center { text-align: center; } #md .right { text-align: right; }
+  #md .md-note { color: var(--dim); font-size: 12px; margin: .8em 0 -.5em; }
+  #md li.task { list-style: none; margin-left: -1.7em; display: flex; align-items: flex-start; gap: 8px; }
+  #md li.task > input { flex: none; margin: .28em 0 0; width: 14px; height: 14px; accent-color: var(--vscode-button-background, var(--focus)); }
+  #md li.task > input[data-line] { cursor: pointer; }
+  #md li.task > .tx { flex: 1; min-width: 0; }
+  #md li.task.done > .tx { opacity: .6; } #md li.task li.task.done > .tx { opacity: 1; }
+  #md .go { margin-left: 8px; font-size: 11px; padding: 0 7px; opacity: 0; }
+  #md li.task:hover > .tx > .go, #md .go:focus-visible { opacity: 1; }
+  #md .none { color: var(--dim); display: flex; flex-direction: column; align-items: center; text-align: center; gap: 8px; padding: 40px 20px; }
+  #md .none .codicon { font-size: 28px !important; opacity: .5; }
 
   table.d { border-collapse: collapse; min-width: 100%; table-layout: auto; }
   table.d td { padding: 0; vertical-align: top; }
@@ -212,7 +243,11 @@
   <div id="tabs" role="tablist"></div>
   <div id="pane">
     <div id="dv"></div>
-    <iframe id="pv" hidden sandbox="allow-scripts" title="Staged preview"></iframe>
+    <div id="doc" hidden>
+      <div class="fh" id="dh"></div>
+      <div id="md" tabindex="0"></div>
+      <iframe id="pv" hidden sandbox="allow-scripts" title="Mockup"></iframe>
+    </div>
   </div>
 
 <script nonce="__NONCE__">
@@ -235,13 +270,13 @@
   const fileBySel = {};            // selection → the file last viewed there
   const folded = {};               // tree dir → collapsed
   let msgOpen = false;
-  let previews = [], tab = 'diff'; // staged preview labels (plan first); 'diff' | 'pv:<label>'
-  let pvShown = null;              // { label, sig } loaded in the iframe
-  const pvY = {};                  // preview label → scroll offset, kept across re-stages
+  let previews = [], tab = 'diff'; // [{ id, label, kind }]; tab: 'diff' | 'plan' | a preview's id
+  let pvShown = null;              // the document on show: { id, sig, kind, file }
+  const pvY = {};                  // document id → scroll offset, kept across its updates
   const targetKey = (t) => (t ? t.slug + '/' + t.name : '');
 
   const listEl = $('list'), treeEl = $('tree'), metaEl = $('meta'), topEl = $('top'), sash = $('sash'),
-    tabsEl = $('tabs'), paneEl = $('pane'), dvEl = $('dv'), pvEl = $('pv');
+    tabsEl = $('tabs'), paneEl = $('pane'), dvEl = $('dv'), docEl = $('doc'), dhEl = $('dh'), mdEl = $('md'), pvEl = $('pv');
 
   // ---------- layout: draggable split between the top band and the bottom pane ----------
   const fitTop = () => { if (st.topH) topEl.style.height = Math.max(80, Math.min(window.innerHeight - 140, st.topH)) + 'px'; };
@@ -466,7 +501,7 @@
   }
   // J/K (and n/p) step files from anywhere but a text box
   document.addEventListener('keydown', (e) => {
-    if (e.ctrlKey || e.metaKey || e.altKey || e.target.tagName === 'INPUT' || !menuEl.hidden) return;
+    if (e.ctrlKey || e.metaKey || e.altKey || e.target.tagName === 'INPUT' || !menuEl.hidden || docEl.contains(e.target)) return;
     const k = e.key.toLowerCase();
     if (k === 'j' || k === 'n') { e.preventDefault(); step(1); }
     else if (k === 'k' || k === 'p') { e.preventDefault(); step(-1); }
@@ -602,34 +637,69 @@
     const f = currentFile();
     let h = '<button class="tab' + (tab === 'diff' ? ' on' : '') + '" role="tab" data-tab="diff" title="' + esc(f ? f.path : 'Diff') + '">'
       + '<span class="codicon codicon-diff"></span><span class="t">Diff' + (f ? ' · ' + esc(baseOf(f.path)) : '') + '</span></button>';
-    for (const l of previews) h += '<button class="tab' + (tab === 'pv:' + l ? ' on' : '') + '" role="tab" data-tab="pv:' + esc(l) + '" title="Staged preview: ' + esc(l) + '">'
-      + '<span class="codicon codicon-file-media"></span><span class="t">' + esc(l) + '</span></button>';
+    h += '<button class="tab' + (tab === 'plan' ? ' on' : '') + '" role="tab" data-tab="plan" title="The plan: .claude/plans/active-plan.md">'
+      + '<span class="codicon codicon-checklist"></span><span class="t">Plan</span></button>';
+    for (const p of previews) h += '<button class="tab' + (tab === p.id ? ' on' : '') + '" role="tab" data-tab="' + esc(p.id) + '" title="' + (p.kind === 'md' ? 'Preview: ' : 'Mockup: ') + esc(p.label) + '">'
+      + '<span class="codicon codicon-' + (p.kind === 'md' ? 'markdown' : 'file-media') + '"></span><span class="t">' + esc(p.label) + '</span></button>';
     tabsEl.innerHTML = h;
   }
   tabsEl.addEventListener('click', (e) => { const b = e.target.closest('.tab'); if (b) setTab(b.dataset.tab); });
+  const hasTab = (t) => t === 'diff' || t === 'plan' || previews.some((p) => p.id === t);
   function setTab(t) {
-    if (!t || (t !== 'diff' && !previews.includes(t.slice(3)))) t = 'diff';
+    if (!hasTab(t)) t = 'diff';
     tab = t;
     if (list) { st.tabs[targetKey(list.target)] = t; save(); }
     renderTabs();
-    const pv = t !== 'diff';
-    dvEl.hidden = pv; pvEl.hidden = !pv;
-    if (!pv) { renderDiff(true); return; }
+    const doc = t !== 'diff';
+    dvEl.hidden = doc; docEl.hidden = !doc;
+    if (!doc) { vs.postMessage({ cmd: 'preview', id: null }); renderDiff(true); return; }
     busy(false);
-    const l = t.slice(3);
-    if (!pvShown || pvShown.label !== l) vs.postMessage({ cmd: 'preview', label: l });
-    else vs.postMessage({ cmd: 'preview', label: l, sig: pvShown.sig });   // tells the host which one to keep fresh
+    // sig: what is on show already; this also tells the host which document to keep fresh
+    const same = pvShown && pvShown.id === t;
+    if (!same) clearDoc();
+    vs.postMessage({ cmd: 'preview', id: t, sig: same ? pvShown.sig : undefined });
   }
 
-  // ---------- previews: agent-authored HTML in an opaque-origin sandbox ----------
-  // The iframe can't reach this page's DOM or acquireVsCodeApi; it may only post the two bridge messages below.
+  // ---------- the plan and previews ----------
+  function clearDoc() { pvShown = null; dhEl.innerHTML = ''; mdEl.innerHTML = ''; mdEl.hidden = false; pvEl.hidden = true; pvEl.removeAttribute('srcdoc'); }
+  function showDoc(m) {
+    pvShown = { id: m.id, sig: m.sig, kind: m.kind, file: m.file };
+    const md = m.kind === 'md', plan = m.id === 'plan';
+    mdEl.hidden = !md; pvEl.hidden = md;
+    if (md) {
+      pvEl.removeAttribute('srcdoc');
+      mdEl.innerHTML = m.missing ? '<div class="none"><span class="codicon codicon-checklist"></span><div>No plan yet</div><div>It shows here once the session writes ' + esc(m.file) + '.</div></div>'
+        : m.note ? '<div class="none">' + esc(m.note) + '</div>' : m.html;   // m.html: markdown.js escapes everything it didn't write itself
+      mdEl.scrollTop = pvY[m.id] || 0;
+    } else { mdEl.innerHTML = ''; pvEl.srcdoc = m.html; }
+    const boxes = plan ? mdEl.querySelectorAll('li.task > input') : [], done = [...boxes].filter((b) => b.checked).length;
+    const btn = (act, icon, text, title) => '<button class="tgl" data-doc="' + act + '" title="' + title + '"><span class="codicon codicon-' + icon + '" style="font-size:13px;vertical-align:-2px"></span> ' + text + '</button>';
+    dhEl.innerHTML = '<span class="dir" title="' + esc(m.file) + '">&lrm;' + esc(m.file) + '&lrm;</span>'
+      + (boxes.length ? '<span class="stat" title="Ticked checkboxes">' + done + '/' + boxes.length + ' done</span>' : '')
+      + (m.missing ? '' : (md ? btn('copyDoc', 'copy', 'Copy', 'Copy the markdown source') : '')
+        + btn('openDoc', 'go-to-file', 'Open file', 'Open the file in an editor')
+        + (plan ? '' : btn('hideDoc', 'eye-closed', 'Hide', 'Move it to .claude/previews/hidden/ (nothing is deleted)')));
+  }
+  dhEl.addEventListener('click', (e) => { const b = e.target.closest('[data-doc]'); if (b && pvShown) vs.postMessage({ cmd: b.dataset.doc, id: pvShown.id }); });
+  mdEl.addEventListener('scroll', () => { if (pvShown && pvShown.kind === 'md') pvY[pvShown.id] = mdEl.scrollTop; });
+  mdEl.addEventListener('click', (e) => {
+    if (!pvShown) return;
+    const a = e.target.closest('a[data-file]');
+    if (a) { e.preventDefault(); vs.postMessage({ cmd: 'openRef', id: pvShown.id, file: a.dataset.file, line: +a.dataset.line || 0 }); return; }
+    const box = e.target.closest('input[data-line]');
+    // the host writes the file and sends the plan back, so the page always shows what is on disk
+    if (box) { vs.postMessage({ cmd: 'task', line: +box.dataset.line, checked: box.checked, sig: pvShown.sig }); return; }
+    const go = e.target.closest('.go');
+    if (go) { const l = go.parentElement.querySelector('.ld'); vs.postMessage({ cmd: 'startTask', title: l.textContent }); }
+  });
+
+  // A mockup is agent-authored HTML in an opaque-origin sandbox: it can't reach this page's DOM or
+  // acquireVsCodeApi, and may only post its scroll offset.
   pvEl.addEventListener('load', () => {
-    if (pvShown && pvEl.contentWindow) pvEl.contentWindow.postMessage({ __wtpv: 'scroll', y: pvY[pvShown.label] || 0 }, '*');
+    if (pvShown && pvEl.contentWindow) pvEl.contentWindow.postMessage({ __wtpv: 'scroll', y: pvY[pvShown.id] || 0 }, '*');
   });
   function onBridge(d) {
-    if (!d || typeof d !== 'object' || !pvShown) return;
-    if (d.__wtpv === 'scroll' && typeof d.y === 'number') pvY[pvShown.label] = d.y;
-    else if (d.__wtpv === 'planAction' && d.title) vs.postMessage({ cmd: 'planAction', id: String(d.id || '').slice(0, 40), title: String(d.title).slice(0, 300) });
+    if (d && typeof d === 'object' && pvShown && pvShown.kind === 'html' && d.__wtpv === 'scroll' && typeof d.y === 'number') pvY[pvShown.id] = d.y;
   }
 
   // ---------- host messages ----------
@@ -640,14 +710,15 @@
     const forUs = (t) => list && t && targetKey(t) === targetKey(list.target);
     if (m.type === 'tests') { if (hideTests === !!m.hide) return; hideTests = !!m.hide; renderSide(); renderDiff(true); }
     else if (m.type === 'clear') {
-      list = null; diff = null; previews = []; pvShown = null; pvEl.removeAttribute('srcdoc');
+      list = null; diff = null; previews = []; clearDoc();
       renderList(); renderTabs(); dvEl.innerHTML = '';
     }
     else if (m.type === 'list') {
       const newTarget = !list || targetKey(list.target) !== targetKey(m.target);
       list = m;
       if (newTarget) {
-        diff = null; file = null; msgOpen = false; previews = []; pvShown = null; pvEl.removeAttribute('srcdoc');
+        diff = null; file = null; msgOpen = false; previews = []; clearDoc();
+        for (const k of Object.keys(pvY)) delete pvY[k];
         for (const k of Object.keys(fileBySel)) delete fileBySel[k];
         for (const k of Object.keys(folded)) delete folded[k];
         sel = m.sel || (m.changes ? WORKING : (m.commits[0] && m.commits[0].sha) || WORKING);
@@ -671,22 +742,22 @@
     }
     else if (m.type === 'previews') {
       if (!forUs(m.target)) return;
-      previews = m.labels || [];
-      if (pendingTab && previews.includes(pendingTab.slice(3))) { const t = pendingTab; pendingTab = null; setTab(t); }
-      else if (tab !== 'diff' && !previews.includes(tab.slice(3))) setTab('diff');
+      previews = m.items || [];
+      if (pendingTab && hasTab(pendingTab)) { const t = pendingTab; pendingTab = null; setTab(t); }
+      else if (!hasTab(tab)) setTab('diff');
       else renderTabs();
     }
     else if (m.type === 'preview') {
       if (!forUs(m.target)) return;
-      if (tab !== 'pv:' + m.label) { if (pvShown && pvShown.label === m.label) pvShown = null; return; }
-      if (pvShown && pvShown.label === m.label && pvShown.sig === m.sig) return;
-      pvShown = { label: m.label, sig: m.sig };
-      pvEl.srcdoc = m.html;
+      if (tab !== m.id) return;
+      const again = pvShown && pvShown.id === m.id && pvShown.sig === m.sig;
+      if (again && m.kind === 'html') return;   // reloading the frame would reset it
+      showDoc(m);
     }
     else if (m.type === 'tab') {
       st.tabs[targetKey(m.target)] = m.tab; save();
       if (!forUs(m.target)) return;
-      if (m.tab === 'diff' || previews.includes(m.tab.slice(3))) setTab(m.tab); else pendingTab = m.tab;
+      if (hasTab(m.tab)) setTab(m.tab); else pendingTab = m.tab;
     }
   });
   syncButtons();

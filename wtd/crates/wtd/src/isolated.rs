@@ -106,6 +106,8 @@ pub fn create(src: &Path, dev: &Path, name: &str) -> Result<()> {
         _ => {}
     }
     if src != wtd {
+        // mirrored, so a skill that no longer ships stops being handed out (the user's own are in custom/)
+        let _ = std::fs::remove_dir_all(wtd.join("templates").join(".claude").join("skills"));
         for d in ["templates", "hooks", "scripts", "completions", "expert/.claude", "reviews/.claude"] {
             copy_program(&src.join(d), &wtd.join(d))?;
         }
@@ -166,7 +168,10 @@ mod tests {
         std::fs::write(src.join("config.json"), "{}").unwrap();
         std::fs::create_dir_all(live.join(".wtd")).unwrap();
         create(&src, &new, "next").unwrap();
+        let old = new.join(".wtd/templates/.claude/skills/old");
+        std::fs::create_dir_all(&old).unwrap();
         create(&src, &new, "next").unwrap();
+        assert!(!old.exists(), "a skill that no longer ships goes on update");
         assert_eq!(name(&new).as_deref(), Some("next"));
         assert!(new.join(".wtd/templates/CLAUDE.md").is_file());
         assert!(!new.join(".wtd/config.json").exists() && !new.join(".wtd/custom").exists());

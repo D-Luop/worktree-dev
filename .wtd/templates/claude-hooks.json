@@ -88,17 +88,6 @@
           }
         ]
       }
-    ],
-    "PostToolUse": [
-      {
-        "matcher": "Edit|Write|MultiEdit",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "__DEV__/.wtd/hooks/plan-hint.sh"
-          }
-        ]
-      }
     ]
   }
 }

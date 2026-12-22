@@ -94,7 +94,17 @@ left, and its commits and diff are on the right:
 - Commit SHAs printed in a session's terminal open that commit here.
 - You can filter files by path, hide test files, or open any file in VS Code's own diff editor.
 
-If you close it, it comes back the next time you focus a session. To turn it off, set
+Beside the diff it has a tab for the **plan** and one per **preview**, both plain markdown files in the
+worktree, rendered and refreshed as they change:
+
+- **Plan:** `.claude/plans/active-plan.md`. Ticking a checkbox writes it to the file; *Start* on a step hands
+  it to the session.
+- **Previews:** `.claude/previews/*.md`, text for you to read or copy out. *Copy* takes the markdown source;
+  *Hide* moves the file to `.claude/previews/hidden/`.
+- **Mockups:** `.claude/previews/*.html`, or any file staged with `preview`, in a sandboxed frame. Agents
+  write one only when you ask for a visual mockup.
+
+If you close the panel, it comes back the next time you focus a session. To turn it off, set
 `claudeStatus.changesPanel` to `false`.
 
 **Each session also gets a shell.** A plain terminal opened in the worktree sits in the bottom 20% of
@@ -233,7 +243,7 @@ On Windows: `wtd help`. Each command below also works as a bare name through its
 | `ref add\|sync\|rm\|ls …` | Read-only reference checkouts under `refs/`. |
 | `account ls\|add\|login\|rm\|use\|usage\|switch …` | Claude and Codex logins, role defaults, live usage, moving a session to another account. |
 | `repo ls\|add\|rm\|fetch …` · `add-repo <slug> <url>` | Register and bare-clone repos (`repo add --new <slug>` creates a local-only repo). |
-| `preview <file.html> [label]` | Stage an HTML design mockup as a tab in the Changes panel. |
+| `preview <file.html> [label]` | Stage an HTML mockup as a tab in the Changes panel. Markdown needs no command (see the Changes panel above). |
 | `wtd docs new <slug> ["Title"] ["Description"]` · `ls` · `open [<slug>]` · `url [<slug>]` · `serve [port]` | Local documents: create · list · open in the browser (`--no-open` only prints the address) · print the address · serve them without the daemon. |
 | `wtd preflight [<slug>/<name>]` | Run the repo's PR guardrails in a worktree. A pass is stamped on the commit, which `agent pr` requires. |
 | `wtd ticket link\|unlink\|sync\|show …` | Link a worktree to an issue or PR (URL, `owner/repo#N` or `#N`), and refresh `.claude-ticket.md`. |
@@ -256,6 +266,7 @@ On Windows: `wtd help`. Each command below also works as a bare name through its
 - `/close`
 - `/push`
 - `/blueprint`: plan
+- `/preview`: text to read or copy out, as a tab in the Changes panel
 
 ## Conventions every session gets
 

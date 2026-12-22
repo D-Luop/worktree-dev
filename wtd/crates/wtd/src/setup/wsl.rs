@@ -11,20 +11,18 @@ use super::{merge, read_text, shell, write_text, Setup};
 use crate::wsl_backend::{self, path};
 
 /// The status hooks for a distro: `<exe> hook <event>` through `/mnt`. `plan-nudge.sh` becomes the
-/// built-in `hook plan-nudge`; `plan-hint.sh` (jq, python and the preview shim in the distro) is left out.
+/// built-in `hook plan-nudge`.
 pub fn render_hooks(template: &str, exe_mnt: &str) -> Result<Value> {
     let mut v = merge::render_hooks(template, "", "", exe_mnt)?;
     let exe = merge::shell_path(exe_mnt);
     let hooks = v.get_mut("hooks").and_then(Value::as_object_mut).context("claude-hooks.json has no hooks")?;
     for entries in hooks.values_mut().filter_map(Value::as_array_mut) {
-        entries.retain(|e| !e.to_string().contains("plan-hint.sh"));
         for h in entries.iter_mut().filter_map(|e| e.get_mut("hooks")).filter_map(Value::as_array_mut).flatten() {
             if h.get("command").and_then(Value::as_str).is_some_and(|c| c.contains("plan-nudge.sh")) {
                 h["command"] = json!(format!("{exe} hook plan-nudge"));
             }
         }
     }
-    hooks.retain(|_, l| l.as_array().is_none_or(|a| !a.is_empty()));
     Ok(v)
 }
 
@@ -160,7 +158,6 @@ mod tests {
         let r = render_hooks(TEMPLATE, EXE).unwrap();
         assert_eq!(r.pointer("/hooks/Stop/0/hooks/0/command").unwrap(), &json!(format!("{EXE} hook stop")));
         assert_eq!(r.pointer("/hooks/PreToolUse/2/hooks/0/command").unwrap(), &json!(format!("{EXE} hook plan-nudge")));
-        assert!(r.pointer("/hooks/PostToolUse").is_none(), "plan-hint.sh needs tools the distro may lack");
         assert!(!r.to_string().contains(".sh"), "{r}");
         let spaced = render_hooks(TEMPLATE, "/mnt/c/Program Files/W/wtd.exe").unwrap();
         assert_eq!(spaced.pointer("/hooks/Stop/0/hooks/0/command").unwrap(), "\"/mnt/c/Program Files/W/wtd.exe\" hook stop");

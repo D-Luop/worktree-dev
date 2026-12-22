@@ -4,6 +4,7 @@ const os = require('os');
 const path = require('path');
 const cp = require('child_process');
 const { GitView } = require('./gitview.js');   // the native Worktree Changes tree + diffs
+const pvs = require('./previews.js');
 const { ChangesPanel } = require('./changespanel.js');   // the docked right-half commits/diff panel
 const { SettingsPanel } = require('./settings.js');   // the WorkTreeDev Settings editor tab
 const { ResourcesPanel } = require('./resources.js'); // per-session CPU / memory / disk editor tab
@@ -364,7 +365,7 @@ class DevSummaryProvider {
     this._current = null;         // the Terminal of the worktree session currently focused (marked in roster)
     this._asstTerm = null;        // the pinned assistant session's Terminal (focus instead of duplicate)
     this._term = null;            // the pinned plain terminal's Terminal (focus instead of duplicate)
-    this._preview = {};           // roster key -> { label: staged-.html-path } (multiple previews/worktree)
+    this._preview = {};           // roster key -> its previews (previews.js scan)
   }
   _row(slug, name) { return this.daemon && this.daemon.wts.get(slug + '/' + name); }
   // a WSL worktree's folder is its \\wsl.localhost view (the daemon sends it as the row's path)
@@ -634,7 +635,7 @@ class DevSummaryProvider {
     });
   }
 
-  // map a staged preview file (…/state/previews/<slug>/<name…>/<label>.html) back to slug/name/label.
+  // map a staged mockup (…/state/previews/<slug>/<name…>/<label>.html) back to slug/name/label.
   // name may contain '/', so: first segment = slug, last = label, the middle = name. Needs ≥3 segments
   // (old single-file layout has ≤2 and is ignored).
   _previewKey(fsPath) {
@@ -648,36 +649,24 @@ class DevSummaryProvider {
     return { slug, name, label };
   }
 
-  // read all preview tabs for a worktree straight from disk into this._preview[key]; returns {label:path}
+  // a worktree's previews, read from disk: its own .claude/previews (wherever the worktree lives) + staged mockups
   _scanPreviews(slug, name) {
     const key = this._key(slug, name);
-    const dir = path.join(WTD, 'state', 'previews', slug, name);
-    const out = {};
-    try { for (const e of fs.readdirSync(dir, { withFileTypes: true }))
-      if (e.isFile() && /\.html$/i.test(e.name)) out[e.name.replace(/\.html$/i, '')] = path.join(dir, e.name); } catch {}
-    if (Object.keys(out).length) this._preview[key] = out; else delete this._preview[key];
+    const out = pvs.scan(this._wtPath(slug, name), path.join(WTD, 'state', 'previews', slug, name));
+    if (out.length) this._preview[key] = out; else delete this._preview[key];
     return out;
   }
-  // tab order: the living plan first, then alphabetical
-  _previewLabels(previews) {
-    return Object.keys(previews).sort((a, b) => (a === 'plan' ? -1 : b === 'plan' ? 1 : a.localeCompare(b)));
-  }
-  // does this worktree have a staged preview?
-  _hasPanelContent(key) { return Object.keys(this._preview[key] || {}).length > 0; }
 
-  // a worktree's staged previews are tabs in the Changes panel's bottom pane (sandboxed iframes there)
-  showPreview(slug, name, label) {
-    if (this.changes) this.changes.showPreview(slug, name, label).catch((e) => vscode.window.showErrorMessage('Preview: ' + e.message));
+  // the plan and previews are tabs in the Changes panel's bottom pane
+  showPreview(slug, name) {
+    if (this.changes) this.changes.showPreview(slug, name).catch((e) => vscode.window.showErrorMessage('Preview: ' + e.message));
   }
 
-  // A ▶ Start button in a worktree's living-plan preview was clicked: hand that step to the worktree.
-  // Send a prompt into its Claude session — open the session first if it isn't live yet (then wait for
-  // Claude to boot before typing).
-  startPlanItem(slug, name, id, title) {
+  // Start on a step of the Plan tab: hand it to the worktree's Claude session — open the session first if
+  // it isn't live yet (then wait for Claude to boot before typing).
+  startPlanItem(slug, name, title) {
     const key = this._key(slug, name);
-    const label = (id ? id + ': ' : '') + title;
-    const prompt = 'Start plan item ' + label
-      + ' — when it lands, tick it in .claude/plans/active-plan.html and re-run `preview` to refresh the plan.';
+    const prompt = 'Start this plan step: ' + title + ' — when it lands, tick it in .claude/plans/active-plan.md.';
     const send = (term) => { term.show(); term.sendText(prompt, true); this._current = term; };
     let t = this._terms.get(key);
     if (!t || t.exitStatus !== undefined) t = vscode.window.terminals.find((x) => termName(x) === name && x.exitStatus === undefined);
@@ -850,11 +839,11 @@ class DevSummaryProvider {
     return null;
   }
 
-  // ⋯ → Open design preview: the focused worktree's previews, in the Changes panel
+  // ⋯ → Open plan / previews: the focused worktree's, in the Changes panel
   previewFocused() {
     const key = this._focusedWorktreeKey();
-    if (key && this._hasPanelContent(key)) this._showPreviewByKey(key);
-    else vscode.window.showInformationMessage(key ? 'No staged previews for this worktree — an agent stages one with `preview <file> [label]`.' : 'Focus a worktree session first.');
+    if (key) this._showPreviewByKey(key);
+    else vscode.window.showInformationMessage('Focus a worktree session first.');
   }
 
   onTermClosed(t) { const sk = this._shellKey(t); if (sk) { this._shells.delete(sk); if (this._shownShell === sk) this._shownShell = null; return; }
@@ -1020,7 +1009,7 @@ class DevSummaryProvider {
       { label: '$(terminal) Open terminal', description: 'a shell in the dev base', run: () => this.openOrFocusTerminal() },
       { label: '$(hubot) Open assistant', description: 'fleet-management session', run: () => this.openOrFocusAssistant() },
       { label: '$(device-camera) Add image to focused session', description: 'clipboard screenshot or a file', run: () => this.pasteImage() },
-      { label: '$(file-media) Open design preview', description: 'of the focused worktree', run: () => this.previewFocused() },
+      { label: '$(file-media) Open plan / previews', description: 'of the focused worktree', run: () => this.previewFocused() },
       { label: '$(book) Docs', description: 'open or create a local document', run: () => docsOpen() },
       { label: '$(beaker) Test files in diffs: ' + (testsExcluded ? 'excluded' : 'included'), description: 'click to ' + (testsExcluded ? 'include' : 'exclude'),
         run: () => this._onMsg && this._onMsg({ cmd: 'toggleTests' }) },
@@ -1334,7 +1323,7 @@ class DevSummaryProvider {
       if (w.status === 'input' && prev !== undefined && prev !== 'input' && key !== curKey) this._unread[key] = true;
       this._lastStatus[key] = w.status;
       w.unread = !!this._unread[key];
-      w.preview = this._hasPanelContent(key);   // staged previews → 🖼 on the row
+      w.preview = this._scanPreviews(w.slug, w.name).length > 0;   // 🖼 on the row
       w.active = live.has(w.slug + '-' + w.name);   // has a live tmux session (vs. closed/inactive)
       w.current = !!cur && (curKey ? key === curKey : termName(cur) === w.name);   // focused session
     }
@@ -1741,7 +1730,7 @@ class DevSummaryProvider {
       +'<span class="nm">'+esc(w.name)+'</span>'+(groupsData&&w.kind!=='delegate'?'<span class="rb" title="repository">'+esc(w.slug)+'</span>':'')+role+plat+acct
       +(lim?'<span class="badge" style="color:'+s[3]+'" title="'+esc(lim)+'">'+esc(lim.replace(/^limit · /,''))+'</span>':'')
       +(w.msgPending?'<i class="codicon codicon-comment-unresolved msgp" title="'+w.msgPending+' message'+(w.msgPending===1?'':'s')+' from this agent awaiting your approval — click to review"></i>':'')
-      +(w.preview?'<i class="codicon codicon-file-media pv" title="Staged previews: open them in the Changes panel"></i>':'')
+      +(w.preview?'<i class="codicon codicon-file-media pv" title="Previews: open them in the Changes panel"></i>':'')
       +'<span class="res" data-r="'+esc(w.id||'')+'"></span>'
       +(w.pr?'<i class="codicon codicon-'+(w.merged?'git-merge':w.pr.state==='CLOSED'?'git-pull-request-closed':'git-pull-request')+' prb'+(w.merged?' merged':'')+'" title="PR #'+w.pr.number+' '+esc(w.pr.state.toLowerCase())+': open it on GitHub"></i>':'')
       +(w.since?'<span class="git" title="On hold since '+esc(new Date(w.since*1000).toLocaleString())+'">'+(ago(w.since)>86400?Math.floor(ago(w.since)/86400)+'d':agoTxt(ago(w.since)))+'</span>':'')
@@ -2464,8 +2453,8 @@ function activate(context) {
   context.subscriptions.push(ppWatcher);
   askProposals();
 
-  // agents publish design mockups via the `preview` command (→ .wtd/state/previews/<slug>/<name>.html);
-  // watch that tree so a 🖼 appears on the worktree's roster row, and clears when the file is removed.
+  // HTML mockups staged by the `preview` command (→ .wtd/state/previews/<slug>/<name>/<label>.html): watch
+  // that tree so a 🖼 appears on the worktree's row. Markdown previews are found as the roster is built.
   const pvDir = path.join(WTD, 'state', 'previews');
   const pvWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(pvDir, '**/*.html'));
   const pvChange = (uri) => {
@@ -2480,7 +2469,7 @@ function activate(context) {
     const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) {
       const fp = path.join(d, e.name);
       if (e.isDirectory()) walk(fp);
-      else if (e.name.endsWith('.html')) { const k = dev._previewKey(fp); if (k) (dev._preview[dev._key(k.slug, k.name)] = dev._preview[dev._key(k.slug, k.name)] || {})[k.label] = fp; }
+      else if (e.name.endsWith('.html')) { const k = dev._previewKey(fp); if (k) dev._scanPreviews(k.slug, k.name); }
     } };
     walk(path.join(pvDir, slug.name));
   } } catch {}
