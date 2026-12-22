@@ -72,7 +72,7 @@ const vscode = {
   Uri: { file: (f) => ({ scheme: 'file', fsPath: f }), parse: (s) => ({ scheme: 'x', s }) },
   env: { clipboard: { writeText: async (t) => { clip = t; } } },
   commands: { executeCommand: async (...a) => { calls.push(a); } },
-  window: { setStatusBarMessage: (m) => calls.push(['status', m]), showErrorMessage: (m) => { throw new Error(m); } },
+  window: { registerWebviewViewProvider: () => ({ dispose() {} }), setStatusBarMessage: (m) => calls.push(['status', m]), showErrorMessage: (m) => { throw new Error(m); } },
   workspace: { onDidChangeConfiguration: () => ({}), getConfiguration: () => ({ get: (k, d) => d }) }, EventEmitter: class { fire() {} }, TreeItem: class {}, ThemeIcon: class {}, ThemeColor: class {},
 };
 const load = Module._load; Module._load = function (r, ...a) { return r === 'vscode' ? vscode : load.call(this, r, ...a); };

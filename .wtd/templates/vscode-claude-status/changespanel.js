@@ -1,9 +1,8 @@
-// The Changes panel — a webview docked in the right half of the editor area (the session's Claude chat
-// is the left half). It follows the focused session and shows that worktree's branch commits plus
+// The Changes panel — a webview view in VS Code's right (secondary) sidebar. It follows the focused session and shows that worktree's branch commits plus
 // uncommitted changes, with a live, VSCode-styled diff (inline or side-by-side, word-level highlights).
 //
-// Layout contract (extension.js ensureLayout): the left column is the session's Claude chat, this
-// panel is the right column, at an even 50/50. The worktree's plain shell is in VS Code's bottom panel.
+// Layout: the session's Claude chat has the editor area, its plain shell the bottom panel under it, and this
+// view the full height to their right.
 // Closing the panel only hides it until the next session is focused — it's meant to be always there
 // (setting: claudeStatus.changesPanel). Live: one recursive fs.watch on the shown worktree (debounced) plus the
 // daemon's git-state pushes for commits.
@@ -54,6 +53,8 @@ function fileUri(fp) {
   return r ? vscode.Uri.parse(r) : vscode.Uri.file(fp);
 }
 
+const WIDENED = 'claudeStatus.changesWidened';
+
 class ChangesPanel {
   constructor(context, dev, testsFlag) {
     this.context = context; this.dev = dev; this.testsFlag = testsFlag;
@@ -63,48 +64,55 @@ class ChangesPanel {
     this._pvId = null;     // the document tab the webview shows, 'plan' or a preview id (kept fresh by the poll)
     this._pvSent = '';     // id + mtime + size of the document last posted
     this._pvText = null;   // its markdown: a ticked checkbox is only written over the line it was rendered from
-    context.subscriptions.push({ dispose: () => { this._unwatch(); this._stopPoll(); if (this.panel) this.panel.dispose(); } });
-    context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((e) => {
-      if (e.affectsConfiguration('claudeStatus.changesPanel') && !this.enabled() && this.panel) this.panel.dispose();
-    }));
+    context.subscriptions.push({ dispose: () => { this._unwatch(); this._stopPoll(); } });
+    context.subscriptions.push(vscode.window.registerWebviewViewProvider('claudeStatus.changesView', this, { webviewOptions: { retainContextWhenHidden: true } }));
   }
   enabled() { return vscode.workspace.getConfiguration('claudeStatus').get('changesPanel', true); }
-  // the right-hand column
-  _col() { return (this.dev._cols && this.dev._cols().panel) || vscode.ViewColumn.Two; }
+  // files and native diffs open in a column beside the chat
+  _col() { return vscode.ViewColumn.Two; }
 
   // ---- docking ----
-  async _evenLayout() {
-    try {
-      await vscode.commands.executeCommand('vscode.setEditorLayout', { orientation: 0, groups: [{ size: 0.5 }, { size: 0.5 }] });
-    } catch {}
-  }
-  // make sure the panel exists, docked in the right column, without taking focus
-  // → true when the panel was (re)created
-  async ensure() {
-    if (!this.enabled()) return false;
-    if (this.dev.ensureLayout) await this.dev.ensureLayout(); else if (vscode.window.tabGroups.all.length !== 2) await this._evenLayout();
-    if (this.panel) {
-      if (!this.panel.visible || (this.panel.viewColumn !== this._col() && vscode.window.tabGroups.all.length <= 2)) this.panel.reveal(this._col(), true);
-      return false;
-    }
-    const media = vscode.Uri.joinPath(this.context.extensionUri, 'media');
-    const p = vscode.window.createWebviewPanel('claudeStatus.changesPanel', 'Changes',
-      { viewColumn: this._col(), preserveFocus: true },
-      { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [media] });
-    p.iconPath = new vscode.ThemeIcon('git-compare');
-    const nonce = Math.random().toString(36).slice(2) + Date.now().toString(36);
-    this._nonce = nonce;
-    let html = fs.readFileSync(path.join(this.context.extensionUri.fsPath, 'changes.html'), 'utf8');
-    html = html.split('__NONCE__').join(nonce).split('__CSP__').join(p.webview.cspSource)
-      .replace('__CODICON_HREF__', p.webview.asWebviewUri(vscode.Uri.joinPath(media, 'codicon.css')).toString());
-    p.webview.html = html;
-    p.webview.onDidReceiveMessage((m) => this._onMsg(m).catch((e) => vscode.window.showErrorMessage('Changes: ' + e.message)));
-    p.onDidDispose(() => { this.panel = null; this._unwatch(); this._stopPoll(); });
-    p.onDidChangeViewState(() => { if (p.visible && this._stale) this.refresh(); });
-    this.panel = p;
+  // called by VS Code when the view is first shown (and again if its container was closed for good)
+  resolveWebviewView(view) {
+    const media = vscode.Uri.joinPath(this.context.extensionUri, 'media'), w = view.webview;
+    w.options = { enableScripts: true, localResourceRoots: [media] };
+    const nonce = this._nonce = Math.random().toString(36).slice(2) + Date.now().toString(36);
+    const html = fs.readFileSync(path.join(this.context.extensionUri.fsPath, 'changes.html'), 'utf8');
+    w.onDidReceiveMessage((m) => this._onMsg(m).catch((e) => vscode.window.showErrorMessage('Changes: ' + e.message)));
+    w.html = html.split('__NONCE__').join(nonce).split('__CSP__').join(w.cspSource)
+      .replace('__CODICON_HREF__', w.asWebviewUri(vscode.Uri.joinPath(media, 'codicon.css')).toString());
+    view.onDidDispose(() => { if (this.panel === view) { this.panel = null; this._stopPoll(); } });
+    view.onDidChangeVisibility(() => { if (view.visible && this._stale) this.refresh(); });
+    this.panel = view;
+    this._stopPoll();
     let tick = 0;   // every third time for a WSL worktree: each read crosses into the distro
     this._pvTimer = setInterval(() => { if (tick++ % 3 === 0 || !this.target || !wsl.fromUnc(this.target.wt)) this._pollPreviews(); }, PREVIEW_POLL_MS);
-    return true;
+    if (this.target) this.refresh(true);
+  }
+  // make sure the view is showing in the right sidebar, leaving the focus in the session
+  // → true when it was just created
+  async ensure() {
+    if (!this.enabled()) return false;
+    await this.dev.ensureLayout();
+    if (this.panel) { if (!this.panel.visible) this.panel.show(true); return false; }
+    if (this._opening) { await this._opening; return false; }
+    this._opening = this._firstShow();
+    try { await this._opening; } finally { this._opening = null; }
+    return !!this.panel;
+  }
+  // a view can't be opened without focusing it, so hand the focus back
+  async _firstShow() {
+    const sized = new Promise((res) => { this._onSize = res; setTimeout(res, 3000); });
+    await vscode.commands.executeCommand('claudeStatus.changesView.focus').then(undefined, () => {});
+    const size = await sized; this._onSize = null;
+    // VS Code opens a new sidebar 300px wide and has no way to ask for more: widen it once, then it's yours
+    if (size && !this.context.globalState.get(WIDENED)) {
+      const steps = Math.min(20, Math.ceil((size.screen * 0.38 - size.width) / 60));
+      for (let i = 0; i < steps; i++) await vscode.commands.executeCommand('workbench.action.increaseViewSize');
+      this.context.globalState.update(WIDENED, true);
+    }
+    const t = this.dev._current;
+    if (t && t.exitStatus === undefined) t.show();
   }
 
   // ---- targeting ----
@@ -141,7 +149,7 @@ class ChangesPanel {
     const [first] = this.dev._scanPreviews(slug, name);
     await this.follow(slug, name);
     if (!this.panel) return;
-    this.panel.reveal(this._col(), true);
+    this.panel.show(true);
     this._post({ type: 'tab', target: { slug, name }, tab: first ? first.id : 'plan' });
   }
   // select a specific commit (a SHA clicked in a session terminal)
@@ -311,7 +319,8 @@ class ChangesPanel {
     if (!m) return;
     const t = this.target;
     switch (m.cmd) {
-      case 'ready': this.testsToggled(); if (t) { if (!this._watch) this._watchTarget(); this.refresh(true); } break;
+      case 'ready': if (this._onSize) this._onSize({ width: m.width, screen: m.screen });
+        this.testsToggled(); if (t) { if (!this._watch) this._watchTarget(); this.refresh(true); } break;
       case 'refresh': this.refresh(true); break;
       case 'select': if (t) await this._loadDiff(m.sel); break;
       case 'preview': this._pvId = m.id || null; if (this._pvId) this._sendPreview(this._pvId, m.sig == null || m.sig !== this._pvSent); break;

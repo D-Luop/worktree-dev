@@ -6,7 +6,7 @@
   "publisher": "local",
   "license": "MIT",
   "engines": {
-    "vscode": "^1.86.0"
+    "vscode": "^1.106.0"
   },
   "categories": [
     "Other"
@@ -219,7 +219,25 @@
         }
       }
     ],
+    "viewsContainers": {
+      "secondarySidebar": [
+        {
+          "id": "wtdChanges",
+          "title": "Changes",
+          "icon": "$(git-compare)"
+        }
+      ]
+    },
     "views": {
+      "wtdChanges": [
+        {
+          "type": "webview",
+          "id": "claudeStatus.changesView",
+          "name": "Changes",
+          "contextualTitle": "Changes",
+          "icon": "$(git-compare)"
+        }
+      ],
       "explorer": [
         {
           "type": "webview",
@@ -319,7 +337,7 @@
         "claudeStatus.changesPanel": {
           "type": "boolean",
           "default": true,
-          "description": "Dock a Changes panel (branch commits + live diff of the focused session) in the right half of the editor area, with the session on the left."
+          "description": "Show the focused session's Changes panel (branch commits + live diff) in the right sidebar."
         },
         "claudeStatus.sessionShell": {
           "type": "boolean",

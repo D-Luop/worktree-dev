@@ -5,7 +5,7 @@ const path = require('path');
 const cp = require('child_process');
 const { GitView } = require('./gitview.js');   // the native Worktree Changes tree + diffs
 const pvs = require('./previews.js');
-const { ChangesPanel } = require('./changespanel.js');   // the docked right-half commits/diff panel
+const { ChangesPanel } = require('./changespanel.js');   // the commits/diff view in the right sidebar
 const { SettingsPanel } = require('./settings.js');   // the WorkTreeDev Settings editor tab
 const { ResourcesPanel } = require('./resources.js'); // per-session CPU / memory / disk editor tab
 const { Boards } = require('./boards.js');   // roster sections from GitHub projects
@@ -703,7 +703,7 @@ class DevSummaryProvider {
     const it = await vscode.window.showQuickPick(items, { title: 'Ticket · ' + id, placeHolder: 'The agent reads .claude-ticket.md instead of querying GitHub' });
     if (!it) return;
     const file = info && info.path;
-    const openIt = () => file && fs.existsSync(file) && vscode.window.showTextDocument(vscode.Uri.file(file), { viewColumn: this._cols().panel || vscode.ViewColumn.Beside, preview: true });
+    const openIt = () => file && fs.existsSync(file) && vscode.window.showTextDocument(vscode.Uri.file(file), { viewColumn: vscode.ViewColumn.Two, preview: true });
     if (it.act === 'open') return openIt();
     if (it.act === 'itemOff') { this.boards.setItem(row.path, null); await wtdJson(['ticket', 'unlink', id]).catch(() => {}); return this._postRoster(); }
     if (it.act === 'item') {
@@ -732,21 +732,12 @@ class DevSummaryProvider {
       })));
   }
 
-  // ---- layout: Claude chat | Changes panel in the editor area, the worktree's shell in the bottom panel ----
+  // ---- layout: Claude chat over the worktree's shell (bottom panel), Changes in the right sidebar ----
   _shellOn() { return vscode.workspace.getConfiguration('claudeStatus').get('sessionShell', true); }
-  _cols() { return { chat: 1, panel: this.changes && this.changes.enabled() ? 2 : null }; }
-  // two columns, dropping an empty one left by an earlier layout; columns you filled yourself stay
-  ensureLayout() {
-    const groups = vscode.window.tabGroups.all;
-    if (!this._cols().panel || groups.length === 2 || (groups.length > 2 && groups.every((g) => g.tabs.length))) return Promise.resolve();
-    if (this._layingOut) return this._layingOut;
-    const go = async () => {
-      if (groups.length < 2) return vscode.commands.executeCommand('vscode.setEditorLayout', { orientation: 0, groups: [{ size: 0.5 }, { size: 0.5 }] });
-      await vscode.window.tabGroups.close(groups.filter((g) => !g.tabs.length), true);
-      if (vscode.window.tabGroups.all.length === 2) await vscode.commands.executeCommand('workbench.action.evenEditorWidths');
-    };
-    this._layingOut = go().catch(() => {}).then(() => { this._layingOut = null; });
-    return this._layingOut;
+  // drop an empty editor column left by an earlier layout
+  async ensureLayout() {
+    const groups = vscode.window.tabGroups.all, empty = groups.filter((g) => !g.tabs.length);
+    if (groups.length > 1 && empty.length) { try { await vscode.window.tabGroups.close(empty, true); } catch {} }
   }
   _shellName(slug, name) { return 'sh · ' + slug + '/' + name; }
   _shellKey(t) {
@@ -863,11 +854,10 @@ class DevSummaryProvider {
     let docked;
     if (tk) { const j = tk.indexOf('\x01'); const s = tk.slice(0, j), n = tk.slice(j + 1);
       if (this.gitView) this.gitView.follow(s, n);
-      const steps = [];
-      if (this.changes) steps.push(this.changes.follow(s, n));
       if (!this._terms.has(tk) && t.exitStatus === undefined) this._terms.set(tk, t);   // adopt a reload-revived session
-      if (this._terms.get(tk) === t) steps.push(this._showShell(s, n, t));
-      docked = Promise.all(steps.map((p) => Promise.resolve(p).catch(() => {}))); }
+      const mine = this._terms.get(tk) === t;
+      // one after the other: both move the focus around
+      docked = Promise.resolve(this.changes && this.changes.follow(s, n)).catch(() => {}).then(() => mine && this._current === t && this._showShell(s, n, t)).catch(() => {}); }
     for (const [k, v] of this._terms) if (v === t) { this.clearUnread(k); return docked; }
     // also match a reload-revived terminal by name
     for (const k of Object.keys(this._unread)) { const name = k.split('')[1]; if (this._unread[k] && termName(t) === name) { this.clearUnread(k); return docked; } }

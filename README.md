@@ -85,8 +85,8 @@ extension's:
 The chosen issue is seeded into the worktree's `CLAUDE.md`. If the repo's Project source names a
 "started" column, the card moves there.
 
-**The Changes panel** splits the editor area in half. The focused session's Claude chat is on the
-left, and its commits and diff are on the right:
+**The Changes panel** is in VS Code's right sidebar, next to the focused session's Claude chat, and shows
+its commits and diff:
 
 - Uncommitted changes come first, then the branch's commits; pick any one to see its diff.
 - Diffs show inline or side-by-side, with word-level highlights, line numbers and collapsible files.
@@ -104,11 +104,11 @@ worktree, rendered and refreshed as they change:
 - **Mockups:** `.claude/previews/*.html`, or any file staged with `preview`, in a sandboxed frame. Agents
   write one only when you ask for a visual mockup.
 
-If you close the panel, it comes back the next time you focus a session. To turn it off, set
+If you close the sidebar, it comes back the next time you focus a session. To turn it off, set
 `claudeStatus.changesPanel` to `false`.
 
 **Each session also gets a shell.** A plain terminal opened in the worktree sits in VS Code's bottom
-panel. Switching sessions brings that session's shell along with it. To turn it off, set `claudeStatus.sessionShell` to `false`.
+panel, under the chat. Switching sessions brings that session's shell along with it. To turn it off, set `claudeStatus.sessionShell` to `false`.
 
 **Archiving or deleting a worktree releases it first.** Its session and shell terminals close, along
 with any editors or diffs open on its files, so nothing holds the folder (on Windows, an open handle

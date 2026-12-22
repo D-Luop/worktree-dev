@@ -762,7 +762,7 @@
   });
   syncButtons();
   renderList();
-  vs.postMessage({ cmd: 'ready' });
+  vs.postMessage({ cmd: 'ready', width: innerWidth, screen: screen.availWidth });
 })();
 </script>
 </body>

@@ -70,6 +70,10 @@ if INSTANCE:
     pkg["wtdInstance"] = INSTANCE
     pkg["name"] += f"-{INSTANCE}"
     pkg["displayName"] = f"WorkTreeDev ({INSTANCE})"
+    for c in pkg["contributes"]["viewsContainers"]["secondarySidebar"]:
+        old, c["id"] = c["id"], f"{c['id']}_{INSTANCE}"
+        c["title"] += f" ({INSTANCE})"
+        pkg["contributes"]["views"][c["id"]] = pkg["contributes"]["views"].pop(old)
     for views in pkg["contributes"]["views"].values():
         for v in views:
             v["name"] = v["contextualTitle"] = f"{v['name']} ({INSTANCE})"
