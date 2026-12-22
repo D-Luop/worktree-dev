@@ -1,7 +1,8 @@
 //! Agent-to-agent messages. An agent can only *request* a send (`message.send` → pending); nothing is
 //! delivered until the user approves it in VSCode (`message.decide`). Approved messages are typed
 //! into the target's hosted session as a prompt — when its turn has ended (never mid-turn), one per
-//! turn — or wait in its inbox until its session runs.
+//! turn — or wait in its inbox until its session runs. What the user sends themselves (`from_user`,
+//! `wtd agent send` in their own terminal) needs no approval and arrives as plain text, like typing.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,6 +14,7 @@ use wtd_core::protocol::Push;
 use wtd_core::status::Status;
 
 use super::{now, Daemon, Inner};
+use crate::fleet::USER;
 
 const MAX_BODY: usize = 32 * 1024;
 /// Open (pending) requests one sender may have at a time.
@@ -29,8 +31,11 @@ impl Daemon {
 }
 
 pub fn send(d: &Arc<Daemon>, p: &Value) -> Result<Value> {
-    let from_dir = p.get("from_dir").and_then(Value::as_str).context("missing from_dir")?;
-    let from = d.worktree_id_for(from_dir).context("the sender isn't a worktree-dev worktree")?;
+    let by_user = p.get("from_user").and_then(Value::as_bool).unwrap_or(false);
+    let from = if by_user { USER.to_string() } else {
+        let from_dir = p.get("from_dir").and_then(Value::as_str).context("missing from_dir")?;
+        d.worktree_id_for(from_dir).context("the sender isn't a worktree-dev worktree")?
+    };
     let to = p.get("to").and_then(Value::as_str).context("missing to")?.trim().to_string();
     let body = p.get("body").and_then(Value::as_str).unwrap_or("").trim().to_string();
     if body.is_empty() {
@@ -45,6 +50,17 @@ pub fn send(d: &Arc<Daemon>, p: &Value) -> Result<Value> {
     }
     if to == from {
         bail!("a worktree can't message itself");
+    }
+    if by_user {
+        let id = inner.store.next();
+        inner.store.messages.push(Message { id, from, to: to.clone(), body, state: MessageState::Queued, created: now(), delivered_at: 0 });
+        d.messages_changed(&mut inner);
+        drop(inner);
+        deliver_next(d, &to);
+        let inner = d.lock();
+        let state = inner.store.messages.iter().find(|m| m.id == id).map(|m| state_name(m.state)).unwrap_or_default();
+        let live = inner.worktrees.get(&to).is_some_and(|w| w.live);
+        return Ok(json!({ "id": id, "state": state, "from": USER, "to": to, "live": live }));
     }
     let pending = inner.store.messages.iter().filter(|m| m.from == from && m.state == MessageState::Pending).count();
     if pending >= MAX_PENDING_PER_SENDER {
@@ -160,10 +176,10 @@ pub fn deliver_next(d: &Arc<Daemon>, to: &str) {
         d.messages_changed(&mut inner);
         (msg, pty)
     };
-    let text = format!(
+    let text = if msg.from == USER { msg.body.clone() } else { format!(
         "[wtd message #{} from {} — sent with the user's approval; to reply, propose a reply to the user and use fleet_send to \"{}\"]\n\n{}",
         msg.id, msg.from, msg.from, msg.body
-    );
+    ) };
     eprintln!("[{}] delivering message #{} → {}", now(), msg.id, msg.to);
     // bracketed paste keeps multi-line text as one prompt; Enter separately, once the paste has landed
     std::thread::spawn(move || {
@@ -217,6 +233,15 @@ mod tests {
         assert_eq!(state(&d, id), MessageState::Queued);
         assert_eq!(d.lock().store.messages[0].body, "edited");
         assert!(decide(&d, &json!({ "id": id, "approve": false })).is_err());
+    }
+
+    #[test]
+    fn what_the_user_sends_needs_no_approval() {
+        let d = daemon("user", &["r/feat/a"]);
+        let r = send(&d, &json!({ "from_user": true, "to": "r/feat/a", "body": "go on" })).unwrap();
+        assert_eq!((r["state"].as_str(), r["live"].as_bool()), (Some("queued"), Some(false)));
+        assert!(send(&d, &json!({ "to": "r/feat/a", "body": "no sender" })).is_err());
+        assert!(send(&d, &json!({ "from_user": true, "to": "r/nope", "body": "x" })).is_err());
     }
 
     #[test]

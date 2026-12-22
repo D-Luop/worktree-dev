@@ -5,7 +5,8 @@
 //!                       [--no-claude] [--no-auto | --mode <m>] [--detach] [--prompt <text> | --prompt-file <md>]
 //!                       [--parent <delegate-id|none>] [--platform windows|wsl:<distro>] [ref-token…]
 //!   agent delegate <slug>                        the repo's delegator (docs/research home; spawns worktrees)
-//!   agent ls | agent stop [<slug> <name>] | agent rm <slug> <name> [--branch] [--force] [-y]
+//!   agent list|show|tail|send|fresh …            the other sessions (see fleet.rs)
+//!   agent stop [<slug> <name>] | agent rm <slug> <name> [--branch] [--force] [-y]
 //!   agent done | agent pr | agent wip            (inside a worktree)
 
 use std::io::{BufRead, IsTerminal, Write};
@@ -85,7 +86,11 @@ pub fn main(args: &[String]) -> Result<i32> {
             stop_sessions(&r.id);
             Ok(0)
         }
-        Some("ls") | Some("sessions") | Some("ps") => crate::ls_cmd(false),
+        Some("list") | Some("ls") | Some("sessions") | Some("ps") => crate::fleet::list_main(&args[1..]),
+        Some("show") => crate::fleet::show_main(&args[1..]),
+        Some("tail") => crate::fleet::tail_main(&args[1..]),
+        Some("send") => crate::fleet::send_main(&args[1..]),
+        Some("fresh") => crate::fleet::fresh_main(&args[1..]),
         Some("stop") | Some("kill") => {
             let id = match (args.get(1), args.get(2)) {
                 (Some(slug), Some(name)) => format!("{slug}/{name}"),
@@ -102,9 +107,13 @@ pub fn main(args: &[String]) -> Result<i32> {
         Some("rm") => rm(&dev, &args[1..]),
         Some(_) => launch(&dev, args),
         None => {
-            println!("usage: agent <slug> <name> [--from <ref>] [--account <a>] [--issue-file <md>] [--no-claude] [--detach] [--prompt <text>] [--parent <delegate-id|none>] [--platform windows|wsl:<distro>] [ref…]");
+            println!("usage: agent <slug> <name> [--from <ref>] [--account <a>] [--issue-file <md>] [--no-claude] [--detach] [--prompt <text>|--prompt-file <md>] [--parent <delegate-id|none>] [--platform windows|wsl:<distro>] [ref…]");
             println!("       agent delegate <slug>   (the repo's delegator: a docs/research folder whose agent starts worktrees)");
-            println!("       agent ls | agent stop [<slug> <name>] | agent rm <slug> <name> [--branch] [--force] [-y]");
+            println!("       agent list [--repo <slug>] [--status <s>] [--json] | agent show <slug> <name>");
+            println!("       agent tail <slug> <name> [n]                       the last n messages of its conversation");
+            println!("       agent send <slug> <name> <text…> | --file <path>   (from inside a session, you approve it in VS Code first)");
+            println!("       agent fresh [<slug> <name>] [--account <a>]        a new conversation that starts from the plan");
+            println!("       agent stop [<slug> <name>] | agent rm <slug> <name> [--branch] [--force] [-y]");
             println!("       agent done | agent pr | agent ir | agent wip   (inside a worktree)");
             println!("       agent hold [<slug> <name>]   (park it: ends the session)");
             Ok(1)
@@ -445,6 +454,15 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
     let ref_tokens = pos[2..].to_vec();
     let started_from = delegator_of(dev, std::env::var("WTD_WORKTREE").ok().as_deref(), &std::env::current_dir()?);
     let id = format!("{slug}/{name}");
+    let caller = crate::fleet::caller();
+    // an agent's shell has no terminal to show the session in
+    detach |= launch_agent && caller.is_some() && !std::io::stdin().is_terminal();
+    let message = if prompt.is_some() && launch_agent && crate::fleet::is_message(dev, &id) { prompt.take() } else { None };
+    // a leading dash would read as an option
+    let prompt = prompt.map(|p| if p.starts_with('-') { format!(" {p}") } else { p });
+    if let Some(m) = &message {
+        println!("{}", crate::fleet::send(dev, &id, m)?);
+    }
     let platform = platforms::choose(platforms::existing_platform(dev, &id), platform, &id, || platforms::resolve_for(dev, &slug, None))?;
     if platform != Platform::host() && !platform.is_wsl() {
         bail!("this machine is '{}', not '{platform}'", Platform::host());
@@ -457,7 +475,7 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
             bail!("planning agents and delegators run on this machine (drop --platform {platform})");
         }
         let o = wsl_backend::launch::Opts {
-            slug, name, from, account, issue, ticket, launch_agent, pmode, detach, prompt, parent, ref_tokens, started_from,
+            slug, name, from, account, issue, ticket, launch_agent, pmode, detach, prompt, parent, ref_tokens, started_from, caller,
         };
         return wsl_backend::launch::launch(dev, distro, o);
     }
@@ -692,7 +710,10 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
     let mut hargs = vec!["--kind".to_string(), "agent".into(), "--account".into(), acct.label.clone(), "--".into()];
     hargs.extend(host_args);
     if detach {
-        crate::attach::host_detached(&hargs)?;
+        if crate::attach::host_detached(&hargs, caller.as_deref())?["created"] == false {
+            println!("{id} is already running");
+            return Ok(0);
+        }
         println!("started {id} in the background (open it from the roster, or `wtd attach {id}`)");
         return Ok(0);
     }
@@ -752,7 +773,9 @@ user manage their parallel agent worktrees — you do NOT write feature code ins
 
 Use the worktree-dev commands to do real work (don't just describe them):
 - agent <slug> <name> [--from <ref>] [--account <a>]  — open/create a worktree session
-- agent ls | agent stop <slug> <name> | agent rm <slug> <name> [--branch] [--force]
+- agent list | agent show|tail <slug> <name> — what each session is doing and last said
+- agent send <slug> <name> <text> — propose instructions for it (the user approves them in VS Code)
+- agent stop <slug> <name> | agent rm <slug> <name> [--branch] [--force]
 - archive <slug> <name> — shelve a worktree;  ref add/ls/rm — read-only cross-repo context
 - review <slug> <name> [--main] — the separate pre-push reviewer (only when asked)
 - ask <slug>[@<branch>] [question] — grounded per-repo Q&A

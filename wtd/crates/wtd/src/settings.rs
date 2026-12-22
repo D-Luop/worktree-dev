@@ -763,6 +763,15 @@ fn session_label(s: &str) -> String {
     s.strip_prefix("claude:").unwrap_or(s).to_string()
 }
 
+/// Errors unless `label` (`<name>`, `default` or `codex:<name>`) is a login that exists here.
+pub(crate) fn require_login(label: &str) -> Result<()> {
+    let (provider, name) = split_label(label);
+    if name != "default" && !account_dir(&paths::home_dir()?, provider, name)?.is_dir() {
+        bail!("no {provider} account '{name}' (add it in Settings → Accounts)");
+    }
+    Ok(())
+}
+
 fn split_label(label: &str) -> (&'static str, &str) {
     match label.strip_prefix("codex:") {
         Some(n) => ("codex", n),

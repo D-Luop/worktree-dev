@@ -1099,6 +1099,7 @@ pub fn fmt_local(epoch: i64) -> String {
 }
 
 pub use crate::sys::local_offset;
+pub(crate) use usage::parse_rfc3339;
 
 #[cfg(test)]
 mod tests {

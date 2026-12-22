@@ -12,6 +12,7 @@ pub mod console;
 #[cfg(windows)]
 pub mod flyout;
 pub mod flyout_new;
+pub mod fleet;
 pub mod daemon;
 pub mod docs;
 pub mod frontend;
@@ -29,15 +30,19 @@ pub mod new;
 pub mod nudge;
 pub mod paths;
 pub mod platforms;
+pub mod pr;
 pub mod program;
 pub mod proposal;
+pub mod repo_review;
 pub mod repos;
+pub mod reset;
 pub mod review;
 pub mod run;
 pub mod session_env;
 pub mod settings;
 pub mod setup;
 pub mod statusfile;
+pub mod term;
 pub mod ticket;
 pub mod tools;
 pub mod top;
@@ -60,7 +65,13 @@ wtd — WorkTreeDev fleet tool
 Worktrees & sessions (also on PATH as plain `agent`, `archive`, … via ~/.local/bin shims)
   wtd agent <slug> <name> [--from ref] [--account a] [--issue-file md] [--no-claude] [--platform p] [ref…]
                                      create-or-open a worktree and its agent session
-  wtd agent ls|stop|rm|done|pr|wip … manage worktrees (`wtd agent` for details)
+  wtd agent stop|rm|done|pr|wip …    manage worktrees (`wtd agent` for details)
+  wtd agent list [--repo r] [--status s] [--json] | show <slug> <name>
+                                     every worktree and what it's doing · one in detail
+  wtd agent tail <slug> <name> [n]   the last n messages of that session's conversation
+  wtd agent send <slug> <name> <text…>|--file p
+                                     type instructions into it (sent by an agent, you approve it first)
+  wtd agent fresh [<slug> <name>]    a new conversation in the same worktree, starting from its plan
   wtd new [<slug>] [--in terminal|zed]
                                      New Session wizard in the console (repo → branch)
   wtd archive <slug> <name>          park a worktree under worktrees/<slug>/archive (branch kept)
@@ -69,12 +80,18 @@ Worktrees & sessions (also on PATH as plain `agent`, `archive`, … via ~/.local
   wtd review <slug> <name> [--deep] [--model m] …
                                      review a worktree's branch (reports open in VS Code;
                                      WTD_REVIEW_NO_OPEN=1 leaves them on disk)
+  wtd review --repo [<slug>[@branch] | <slug> <name>]
+                                     audit a whole repo: duplication, security, bugs
   wtd ask <slug>[@branch] [question] ask an expert about another repo/branch
   wtd ref add|sync|rm|ls …           read-only reference checkouts for agents
   wtd preview <file.html> [label]    stage an HTML mockup as a Changes-panel tab
+  wtd term [n|all]                   what you last ran in this worktree's shell, for its agent to read
+  wtd reset-worktree [--yes]         empty this scratch worktree (lists first; refuses elsewhere)
+  wtd draft-pr [--dry-run]           open or update a draft PR from pr-notes.md
   wtd docs new|ls|open|url|serve …   documents, proposals and trackers on a local site (<dev>/docs)
   wtd preflight [<slug>/<name>]      run the repo's PR guardrails here (agent pr requires a pass)
   wtd ticket link|unlink|sync|show … the linked GitHub issue/PR, written to .claude-ticket.md
+  wtd ticket link-branch             create this branch on GitHub linked to its issue (before the first push)
   wtd custom ls|effective|new|disable|apply|proposals …
                                      presets: skills/agents/commands/rules/tools/CLAUDE.md/AGENTS.md/hooks
                                      per platform and repo (.wtd/custom)
@@ -177,6 +194,9 @@ fn dispatch(cmd: &str, rest: &[String]) -> Result<i32> {
         "wt-review" => review::wt_review_main(rest),
         "ask" => tools::ask_main(rest),
         "preview" => tools::preview_main(rest),
+        "term" => term::main(rest),
+        "reset-worktree" => reset::main(rest),
+        "draft-pr" => pr::draft_main(rest),
         "docs" => docs::main(rest),
         "tokens" => tools::tokens_main(rest),
         "ship" => tools::ship_main(rest),

@@ -26,6 +26,8 @@ pub struct Opts {
     pub parent: Option<String>,
     pub ref_tokens: Vec<String>,
     pub started_from: Option<String>,
+    /// The session this was run from, if any.
+    pub caller: Option<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -164,7 +166,10 @@ pub fn launch(dev: &Path, distro: &str, o: Opts) -> Result<i32> {
         if crate::client::Client::connect()?.is_none() {
             bail!("the wtd daemon isn't running; start it to launch a background session");
         }
-        crate::attach::spawn_detached(params)?;
+        if crate::attach::spawn_detached(params, o.caller.as_deref())?["created"] == false {
+            println!("{id} is already running");
+            return Ok(0);
+        }
         println!("started {id} in {distro} in the background (open it from the roster, or `wtd attach {id}`)");
         return Ok(0);
     }

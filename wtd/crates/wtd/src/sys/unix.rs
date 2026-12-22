@@ -58,6 +58,21 @@ pub fn foreign_session_in(dev: &Path, dir: &Path) -> Option<u32> {
     })
 }
 
+/// Is this process part of an agent session: one we host, or any `claude` / `codex` further up?
+pub fn in_session() -> bool {
+    if std::env::var_os(JOB_VAR).is_some() {
+        return true;
+    }
+    let mut pid = std::process::id();
+    while let Some((name, f)) = stat(pid) {
+        if matches!(name.as_str(), "claude" | "codex") {
+            return true;
+        }
+        pid = match f.first() { Some(p) if *p > 1 => *p as u32, _ => return false };
+    }
+    false
+}
+
 fn signal(pids: &[u32], sig: i32) {
     for p in pids {
         unsafe { libc::kill(*p as i32, sig) };

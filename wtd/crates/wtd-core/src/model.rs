@@ -180,11 +180,12 @@ pub enum MessageState {
     Expired,
 }
 
-/// A prompt one agent asked to send to another worktree's agent. Never delivered without approval.
+/// A prompt one agent asked to send to another worktree's agent (never delivered without approval), or one
+/// the user sent from their own terminal.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct Message {
     pub id: u64,
-    /// Sender worktree id.
+    /// Sender worktree id, or `user`.
     pub from: String,
     /// Target worktree id.
     pub to: String,

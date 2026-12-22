@@ -418,6 +418,11 @@ pub fn unlink_dir(link: &std::path::Path) -> std::io::Result<()> {
 }
 
 #[allow(dead_code)]
+/// Is this process part of an agent session? Here only the environment tells (see `fleet::caller`).
+pub fn in_session() -> bool {
+    false
+}
+
 pub fn is_null(h: HANDLE) -> bool {
     h.is_null()
 }

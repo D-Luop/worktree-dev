@@ -34,7 +34,7 @@ pub(crate) fn frame(t: u8, payload: &[u8]) -> Vec<u8> {
 pub fn host_main(args: &[String]) -> Result<i32> {
     // WTD_DETACH: start (or find) the hosted session and return; a frontend attaches on its own
     if std::env::var_os("WTD_DETACH").is_some() {
-        host_detached(args)?;
+        host_detached(args, None)?;
         return Ok(0);
     }
     if Client::connect()?.is_none() {
@@ -44,16 +44,19 @@ pub fn host_main(args: &[String]) -> Result<i32> {
 }
 
 /// Start (or find) the session in the daemon without attaching: it runs in the background until
-/// someone opens it from the roster.
-pub fn host_detached(args: &[String]) -> Result<Value> {
+/// someone opens it from the roster. `by`: the session that asked for it, so the user is told.
+pub fn host_detached(args: &[String], by: Option<&str>) -> Result<Value> {
     if Client::connect()?.is_none() {
         bail!("the wtd daemon isn't running; start it to launch a background session");
     }
-    spawn_detached(spawn_params(args)?)
+    spawn_detached(spawn_params(args)?, by)
 }
 
 /// Start (or find) a session from ready-made `session.spawn` params without attaching.
-pub fn spawn_detached(params: Value) -> Result<Value> {
+pub fn spawn_detached(mut params: Value, by: Option<&str>) -> Result<Value> {
+    if let Some(by) = by {
+        params["started_by"] = json!(by);
+    }
     tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(async {
         let (mut rd, _w) = request(method::SESSION_SPAWN, params).await?;
         let mut line = String::new();

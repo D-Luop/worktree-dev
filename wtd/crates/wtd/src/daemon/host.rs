@@ -129,6 +129,9 @@ pub fn open(d: &Arc<Daemon>, method: &str, p: &Value) -> Result<(Arc<Hosted>, Va
         });
         d.refresh_liveness(&mut inner, &wt);
     }
+    if let Some(by) = p.get("started_by").and_then(Value::as_str) {
+        let _ = d.tx.send(wtd_core::protocol::Push::Started { id: wt.clone(), by: by.into() });
+    }
     // queued messages for this worktree: deliver once the agent is up and waiting (not mid-boot)
     let d_msg = d.clone();
     let wt_msg = wt.clone();

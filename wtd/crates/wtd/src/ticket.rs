@@ -9,6 +9,7 @@
 //!   wtd ticket unlink <slug>/<name>
 //!   wtd ticket sync [<slug>/<name> | --all]
 //!   wtd ticket show <slug>/<name>               → { link, path, exists }
+//!   wtd ticket link-branch                      (see pr.rs)
 
 use std::path::Path;
 
@@ -313,7 +314,8 @@ pub fn main(args: &[String]) -> Result<i32> {
             out(json!({ "link": link_of(&dev, &id), "path": p.to_string_lossy(), "exists": p.is_file() }))?;
             Ok(0)
         }
-        _ => bail!("usage: wtd ticket link <slug>/<name> <url|owner/repo#N|#N> | unlink <slug>/<name> | sync [<slug>/<name>|--all] | show [<slug>/<name>]"),
+        ["link-branch"] => crate::pr::link_branch(&dev, &here()?),
+        _ => bail!("usage: wtd ticket link <slug>/<name> <url|owner/repo#N|#N> | unlink <slug>/<name> | sync [<slug>/<name>|--all] | show [<slug>/<name>] | link-branch"),
     }
 }
 
