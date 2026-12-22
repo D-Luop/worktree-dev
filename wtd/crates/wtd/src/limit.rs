@@ -73,9 +73,13 @@ pub fn label(resets_at: i64, now: i64, offset: i64) -> String {
     if m == 0 { format!("limit · resets {h12}{ampm}") } else { format!("limit · resets {h12}:{m:02}{ampm}") }
 }
 
-/// [`label`] for now, in this machine's time zone.
-pub fn label_now(resets_at: i64) -> String {
-    label(resets_at, crate::daemon::now(), crate::daemon::local_offset())
+/// [`label`] for now, in this machine's time zone; or when the daemon will continue the session, if it will.
+pub fn label_now(resets_at: i64, resume_at: i64) -> String {
+    let (now, off) = (crate::daemon::now(), crate::daemon::local_offset());
+    if resume_at > now {
+        return label(resume_at, now, off).replace("resets", "resumes");
+    }
+    if resume_at > 0 { "limit · resumes soon".into() } else { label(resets_at, now, off) }
 }
 
 #[cfg(test)]

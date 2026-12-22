@@ -113,6 +113,14 @@ fn replay(term: &mut vt100::Parser<Extra>) -> Vec<u8> {
     out
 }
 
+/// `❯ 1. Yes`: a pointer at a numbered choice (a prompt being written has no number after the pointer).
+fn is_menu(screen: &str) -> bool {
+    screen.lines().any(|l| {
+        let l = l.trim_start_matches([' ', '│']);
+        l.strip_prefix('❯').map(str::trim_start).and_then(|r| r.split_once('.')).is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+
 fn winsize(cols: u16, rows: u16) -> libc::winsize {
     libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 }
 }
@@ -258,6 +266,11 @@ impl Pty {
         (self.emit)(&screen);
     }
 
+    /// A list of choices is waiting for an answer.
+    pub fn menu_open(&self) -> bool {
+        is_menu(&self.term.lock().unwrap_or_else(|p| p.into_inner()).screen().contents())
+    }
+
     pub fn size(&self) -> (u16, u16) {
         *self.size.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -276,6 +289,12 @@ mod tests {
 
     fn text(t: &vt100::Parser<Extra>) -> String {
         t.screen().contents()
+    }
+
+    #[test]
+    fn knows_a_menu_from_a_prompt() {
+        assert!(is_menu("Allow?\n│ ❯ 1. Yes\n│   2. No"));
+        assert!(!is_menu("❯ \n  ? for shortcuts") && !is_menu("❯ fix 1. and 2.") && !is_menu("1. a\n2. b"));
     }
 
     #[test]

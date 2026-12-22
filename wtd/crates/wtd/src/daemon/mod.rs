@@ -6,11 +6,13 @@
 pub mod git;
 pub mod scan;
 mod host;
+pub mod merged;
 mod messages;
 #[cfg_attr(windows, path = "pty_windows.rs")]
 #[cfg_attr(unix, path = "pty_unix.rs")]
 mod pty;
 mod resources;
+mod resume;
 mod store;
 mod update;
 mod watch;
@@ -159,6 +161,9 @@ struct Inner {
     disk: Option<DiskUsage>,
     /// Groups, membership, messages (persisted).
     store: store::Store,
+    /// Sessions to continue after a usage limit, and the `automation` switches.
+    auto: resume::State,
+    merged: merged::State,
 }
 
 struct Daemon {
@@ -188,6 +193,7 @@ impl Daemon {
         if wt.status == wtd_core::status::Status::Limited && wt.limit_resets_at == 0 {
             wt.limit_resets_at = usage::limit_reset(&inner.accounts, wt.account.as_deref().unwrap_or("default"));
         }
+        wt.resume_at = resume::planned(inner, &wt);
         if inner.worktrees.get(&wt.id) == Some(&wt) {
             return;
         }
@@ -280,6 +286,7 @@ async fn serve(dev: PathBuf) -> Result<()> {
     let d = Arc::new(Daemon { dev: dev.clone(), inner: Mutex::new(inner), tx, next_conn: AtomicU64::new(1), watchers: Mutex::new(HashMap::new()), updates: Default::default(), platforms: Default::default(), metrics_wake: Notify::new(), disk_wake: Notify::new(), docs_port: crate::docs::start(&dev).await });
     eprintln!("[{}] wtd daemon {} up: pid {}, dev {}", now(), env!("CARGO_PKG_VERSION"), std::process::id(), dev.display());
 
+    resume::reload(&d);
     rescan(&d).await;
     tokio::spawn(scan_loop(d.clone()));
     tokio::spawn(git_loop(d.clone()));
@@ -289,6 +296,9 @@ async fn serve(dev: PathBuf) -> Result<()> {
     tokio::spawn(jobs_loop(d.clone()));
     tokio::spawn(tickets_loop(d.clone()));
     tokio::spawn(update::update_loop(d.clone()));
+    tokio::spawn(merged::run(d.clone()));
+    tokio::spawn(resume::run(d.clone()));
+    tokio::spawn(daylog_loop(d.clone()));
     // a test daemon (own pipe) must not start the real tray
     if std::env::var_os("WTD_PIPE").is_none() {
         tokio::spawn(tray_loop());
@@ -470,6 +480,11 @@ async fn dispatch(d: &Arc<Daemon>, conn: u64, req: &Request, out: &mpsc::Unbound
             let Some(id) = d.worktree_id_for(&h.dir) else { return Ok(Value::Null) };
             let known = {
                 let mut inner = d.lock();
+                resume::on_hook(&mut inner, &id, &h);
+                if h.event == "wip" {
+                    inner.store.reopened.insert(id.clone(), now());
+                    let _ = inner.store.save(&d.dev);
+                }
                 match inner.worktrees.get(&id).cloned() {
                     Some(mut wt) => {
                         wt.status = h.status;
@@ -689,6 +704,13 @@ async fn dispatch(d: &Arc<Daemon>, conn: u64, req: &Request, out: &mpsc::Unbound
             inner.store.jobs.push(store::Job { id, kind, args, at, key });
             let _ = inner.store.save(&d.dev);
             Ok(json!({ "id": id }))
+        }
+        method::AUTOMATION_REFRESH => {
+            resume::reload(d);
+            merged::retry_now(&mut d.lock().merged);
+            let bg = d.clone();
+            tokio::spawn(async move { merged::poll(&bg).await });
+            Ok(json!({}))
         }
         method::JOB_CANCEL => {
             let kind = p.get("kind").and_then(Value::as_str).unwrap_or("");
@@ -1033,6 +1055,27 @@ async fn tickets_loop(d: Arc<Daemon>) {
                 if let Err(e) = crate::ticket::sync(&dev, &id) {
                     eprintln!("[{}] ticket sync {id}: {e:#}", now());
                 }
+            }
+        })
+        .await;
+    }
+}
+
+/// Record the day's commits while their worktrees exist, and word finished days if that is on.
+async fn daylog_loop(d: Arc<Daemon>) {
+    let mut t = tokio::time::interval(Duration::from_secs(600));
+    t.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        t.tick().await;
+        let on = d.lock().auto.switches;
+        if !on.daily_log {
+            continue;
+        }
+        let dev = d.dev.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            crate::daylog::capture(&dev);
+            if on.summaries {
+                crate::daylog::summarize(&dev);
             }
         })
         .await;

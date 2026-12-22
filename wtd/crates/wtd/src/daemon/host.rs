@@ -8,6 +8,7 @@
 //! Detach = close the connection; the session keeps running.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 
 use anyhow::{bail, Context, Result};
@@ -34,6 +35,9 @@ pub enum HostEvent {
 pub struct Hosted {
     pub pty: Arc<Pty>,
     pub tx: broadcast::Sender<HostEvent>,
+    pub typing: super::resume::Typing,
+    /// Unix seconds.
+    pub last_output: Arc<AtomicI64>,
 }
 
 pub fn frame(t: u8, payload: &[u8]) -> Vec<u8> {
@@ -98,6 +102,8 @@ pub fn open(d: &Arc<Daemon>, method: &str, p: &Value) -> Result<(Arc<Hosted>, Va
     let tx_exit = tx.clone();
     let d_exit = d.clone();
     let wt_exit = wt.clone();
+    let last_output = Arc::new(AtomicI64::new(0));
+    let printed = last_output.clone();
     let pty = Pty::spawn(
         &PathBuf::from(&sp.exe),
         &sp.args,
@@ -107,6 +113,7 @@ pub fn open(d: &Arc<Daemon>, method: &str, p: &Value) -> Result<(Arc<Hosted>, Va
         sp.rows,
         &wt.replace('/', "_"),
         move |b| {
+            printed.store(now(), Ordering::Relaxed);
             tx_out.send(HostEvent::Data(Arc::new(b.to_vec()))).is_ok()
         },
         move |code| {
@@ -115,7 +122,7 @@ pub fn open(d: &Arc<Daemon>, method: &str, p: &Value) -> Result<(Arc<Hosted>, Va
         },
     )?;
     eprintln!("[{}] hosted {} for {wt} (pid {})", now(), sp.program.as_deref().unwrap_or("?"), pty.pid);
-    let hosted = Arc::new(Hosted { pty: pty.clone(), tx });
+    let hosted = Arc::new(Hosted { pty: pty.clone(), tx, typing: Default::default(), last_output });
     {
         // (a brand-new worktree the scanner hasn't seen yet gets its liveness on the next rescan)
         let mut inner = d.lock();
@@ -219,6 +226,7 @@ pub async fn attach(
         }
         match hdr[0] {
             F_DATA => {
+                hosted.typing.note(&payload);
                 if hosted.pty.size() != size {
                     hosted.pty.resize(size.0, size.1);
                 }
@@ -272,7 +280,7 @@ mod tests {
             tx_out.send(HostEvent::Data(Arc::new(b.to_vec()))).is_ok()
         }, |_| {})
         .unwrap();
-        let hosted = Arc::new(Hosted { pty: pty.clone(), tx });
+        let hosted = Arc::new(Hosted { pty: pty.clone(), tx, typing: Default::default(), last_output: Default::default() });
         let (out, _out_rx) = mpsc::unbounded_channel();
         let (mut a, a_rd) = tokio::io::duplex(4096);
         let (mut b, b_rd) = tokio::io::duplex(4096);

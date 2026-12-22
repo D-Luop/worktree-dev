@@ -238,6 +238,22 @@ in VS Code (with a diff) or with `wtd custom accept <id>`.
 taken the next free one is used; `wtd docs url` prints it. Changing `enabled` or `port` takes a daemon
 restart. Documents under `docs/` are git-ignored in this repo.
 
+**Automation:** what the daemon does by itself. Switch each on or off in *Settings → Automation*, or with
+`wtd automation set <name> on|off`.
+
+| Name | Default | Does |
+|---|---|---|
+| `done-on-merge` | on | Marks a worktree done when its branch's PR is merged. Not if it is working, on hold, or has uncommitted changes or commits the PR doesn't have. Each PR counts once, so `agent wip` afterwards sticks. Needs `gh`. |
+| `resume-after-limit` | **off** | Continues a Claude session a usage limit stopped, a minute or two after the reset. It uses your quota while you may be away. The row says when ("resumes 10:21pm"). Skipped if you typed in the session, it is waiting for an answer, or the account is still at its limit. |
+| `daily-log` | on | Keeps the daily log. |
+| `daily-log-summaries` | **off** | Has Claude (Haiku) sum up each finished day. One repo owner at a time, and only through the login set for that owner (`wtd account review-for`); owners without one are skipped. |
+
+**Daily log:** what got done, by day, repo and task: your commits, PRs opened and merged, worktrees marked
+PR-ready, in review or done, linked tickets, and lines you add. Read it with `wtd daylog`, or as a page
+(`/daylog/` on the docs site, *Daily log* in the panel's … menu). `--owner <owner>` keeps work and personal
+apart; `--owner none` is everything without an owner. It is stored in `.wtd/state/daylog/`. Worktrees inside
+WSL are not read for commits by a Windows daemon.
+
 **Agent messaging:** agents can see the rest of the fleet through the `wtd` MCP server
 (`fleet_list`, `fleet_get`, `fleet_read_file`). They can also *propose* a message to another
 worktree (`fleet_send`). Every message needs two approvals before delivery:
@@ -286,6 +302,8 @@ On Windows: `wtd help`. Each command below also works as a bare name through its
 | `repo ls\|add\|rm\|fetch …` · `add-repo <slug> <url>` | Register and bare-clone repos (`repo add --new <slug>` creates a local-only repo). |
 | `preview <file.html> [label]` | Stage an HTML mockup as a tab in the Changes panel. Markdown needs no command (see the Changes panel above). |
 | `wtd docs new <slug> ["Title"] ["Description"]` · `ls` · `open [<slug>]` · `url [<slug>]` · `serve [port]` | Local documents: create · list · open in the browser (`--no-open` only prints the address) · print the address · serve them without the daemon. |
+| `wtd daylog [today\|yesterday\|<date>\|week] [--owner <owner>] [--json]` · `wtd daylog add "<text>"` | What got done that day · add a line yourself (filed under the worktree you are in, or `--repo <slug>`). |
+| `wtd automation [ls]` · `set <name> on\|off` | What the daemon does by itself. See Automation above. |
 | `wtd preflight [<slug>/<name>]` | Run the repo's PR guardrails in a worktree. A pass is stamped on the commit, which `agent pr` requires. |
 | `wtd identity ls\|set\|rm\|check\|detect\|strict …` | Git identities that must not mix ([above](#separate-git-identities)). |
 | `wtd ticket link\|unlink\|sync\|show …` | Link a worktree to an issue or PR (URL, `owner/repo#N` or `#N`), and refresh `.claude-ticket.md`. `wtd ticket link-branch`, before the first push, creates the branch on GitHub linked to its issue. |

@@ -249,6 +249,11 @@ impl Pty {
         self.resize(cols, rows);
     }
 
+    /// Unknown here: no copy of the screen is kept.
+    pub fn menu_open(&self) -> bool {
+        false
+    }
+
     pub fn size(&self) -> (u16, u16) {
         *self.size.lock().unwrap()
     }

@@ -757,7 +757,7 @@ pub(crate) fn account_list(home: &Path) -> Vec<AccountInfo> {
     v
 }
 
-fn account_dir(home: &Path, provider: &str, name: &str) -> Result<PathBuf> {
+pub(crate) fn account_dir(home: &Path, provider: &str, name: &str) -> Result<PathBuf> {
     Ok(match (provider, name) {
         ("claude", "default") => home.join(".claude"),
         ("codex", "default") => home.join(".codex"),

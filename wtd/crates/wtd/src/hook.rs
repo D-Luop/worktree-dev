@@ -26,6 +26,8 @@ struct HookInput {
     last_assistant_message: Option<String>,
     #[serde(default)]
     error_details: Option<String>,
+    #[serde(default)]
+    notification_type: Option<String>,
 }
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -83,6 +85,8 @@ fn run(args: &[String]) -> anyhow::Result<()> {
             .find_map(|t| crate::limit::parse_reset(t, now, off))
             .unwrap_or(0);
     }
+    // the turn has paused on a question, which looks like any other pause otherwise
+    let asking = word == "stop" && matches!(input.notification_type.as_deref(), Some("permission_prompt" | "elicitation_dialog"));
     let session = input.session_id.take().unwrap_or_default();
 
     let dir: PathBuf = std::env::var("CLAUDE_PROJECT_DIR")
@@ -108,7 +112,7 @@ fn run(args: &[String]) -> anyhow::Result<()> {
     if let Ok(Some(mut c)) = Client::connect() {
         let _ = c.notify(method::HOOK, HookParams {
             dir: wt.root.to_string_lossy().into(),
-            event: word.into(),
+            event: if asking { "ask" } else { word }.into(),
             status: new.status,
             changed,
             resets_at: new.resets_at,

@@ -59,7 +59,7 @@ class SettingsPanel {
 
   async reload(refreshPlatforms) {
     if (!this.panel) return;
-    const [repos, accounts, env, config, custom, update, platforms, platformConfig, installs] = await Promise.all([
+    const [repos, accounts, env, config, custom, update, platforms, platformConfig, installs, automation] = await Promise.all([
       this.wtd(['repo', 'ls']).catch((e) => ({ error: e.message })),
       this.wtd(['account', 'ls']).catch((e) => ({ error: e.message })),
       this.wtd(['env']).catch((e) => ({ error: e.message })),
@@ -69,9 +69,10 @@ class SettingsPanel {
       this.wtd(['platforms'].concat(refreshPlatforms ? ['--refresh'] : [])).catch(() => []),
       this.wtd(['config', 'platform']).catch(() => ({})),
       this.wtd(['migrate', 'scan']).catch((e) => ({ error: e.message })),
+      this.wtd(['automation', 'ls']).catch(() => null),
     ]);
     identities.load(this._ids());
-    this.post({ type: 'data', repos, accounts, env, config, custom, update, platforms, platformConfig, installs, os: process.platform, daemon: this._daemonState(), usage: this._usage() });
+    this.post({ type: 'data', repos, accounts, env, config, custom, update, platforms, platformConfig, installs, automation, os: process.platform, daemon: this._daemonState(), usage: this._usage() });
   }
 
   _ids() { return { wtd: (a) => this.wtd(a), post: (m) => this.post(m), exe: () => this.d.wtdExe() }; }
@@ -213,6 +214,8 @@ class SettingsPanel {
       case 'trayLogon': return run(['tray', '--logon', m.on ? 'on' : 'off']);
       case 'traySpawn': return run(['tray', '--spawn'], null, false);
 
+      case 'autoSet': return run(['automation', 'set', m.name, m.on ? 'on' : 'off']);
+
       // --- updates ---
       case 'updConfig': return run(['update', 'config', m.flag, m.value]);
       case 'updCheck': return run(['update']);
@@ -325,6 +328,7 @@ function settingsHtml() {
     <a data-to="custom"><i class="codicon codicon-extensions"></i>Customizations</a>
     <a data-to="platforms"><i class="codicon codicon-vm"></i>Platforms</a>
     <a data-to="github"><i class="codicon codicon-github"></i>GitHub</a>
+    <a data-to="automation"><i class="codicon codicon-zap"></i>Automation</a>
     <a data-to="daemon"><i class="codicon codicon-server-process"></i>Daemon<span id="navTray"> &amp; tray</span></a>
     <a data-to="updates"><i class="codicon codicon-cloud-download"></i>Updates</a>
   </nav>
@@ -679,6 +683,19 @@ function settingsHtml() {
       + '<div class="help">Only the icon starts — not the daemon. New icons land in the taskbar’s ^ overflow; drag it onto the taskbar to keep it visible.</div></div></div>');
   }
 
+  // ---------- Automation ----------
+  function automationSection(){
+    const s=D.automation;
+    if(!s) return '<div class="empty">Unavailable: this needs a newer wtd.</div>';
+    const row=(key,label,help)=>'<label class="toggle"><input type="checkbox" data-act="autoSet" data-name="'+key+'"'+(s[key]?' checked':'')+'> '+label+'</label><div class="help">'+help+'</div>';
+    return '<div class="card"><div class="body">'
+      + row('doneOnMerge','Mark a worktree done when its PR is merged','Checks GitHub every few minutes. Leaves it alone if it is working or on hold, or has uncommitted changes or newer commits. Nothing is archived or deleted.')
+      + row('resumeAfterLimit','Continue sessions after a usage limit resets','A minute or two after the reset, sends “continue where you left off” to each Claude session the limit stopped. <b>This uses your quota while you may be away.</b> Skipped if you typed in the session, or it is waiting for an answer. The row shows when it will happen.')
+      + row('dailyLog','Keep a daily log','Your commits, PRs, tickets and finished worktrees, per day. Stays on this machine. Open it with <span class="mono">wtd daylog</span> or Daily log in the panel’s … menu.')
+      + row('dailyLogSummaries','Have Claude sum up each finished day','Sends that day’s log to Claude (Haiku), which uses your quota. Only for repo owners with their own login under Defaults → Reviews, and only through that login.')
+      + '</div></div>';
+  }
+
   // ---------- Updates ----------
   function updatesSection(){
     const u=D.update;
@@ -724,6 +741,7 @@ function settingsHtml() {
       + section('migrate','history','Migrate','Bring over the worktrees and history of another install on this machine.', migrateSection())
       + section('platforms','vm','Platforms','Run a worktree on Windows or inside a WSL distro (its own clone in the distro’s filesystem). Pick per session in New Session; set the defaults here.', platformsSection())
       + section('github','github','GitHub','Used to list issues and project items in New Session.', githubSection())
+      + section('automation','zap','Automation','What the daemon does by itself while it runs.', automationSection())
       + section('daemon','server-process',HOST(D)==='Linux'?'Daemon':'Daemon & tray','', daemonSection())
       + section('updates','cloud-download','Updates','', updatesSection());
     document.getElementById('navTray').hidden=HOST(D)==='Linux';
@@ -755,6 +773,7 @@ function settingsHtml() {
     else if(t.dataset.act==='platformSet') send({op:'platformSet', repo:t.dataset.repo||null, value:t.value});
     else if(t.dataset.act==='boardSet'||t.dataset.act==='baseSet'){ delete ui.results['set:'+t.dataset.slug]; send({op:t.dataset.act, key:'set:'+t.dataset.slug, slug:t.dataset.slug, value:t.value.trim()}); }
     else if(t.dataset.act==='reviewFor') send({op:'reviewFor', owner:t.dataset.owner, value:t.value});
+    else if(t.dataset.act==='autoSet') send({op:'autoSet', name:t.dataset.name, on:t.checked});
     else if(t.dataset.act==='trayLogon') send({op:'trayLogon', on:t.checked});
     else if(t.dataset.act==='updAuto') send({op:'updConfig', flag:'--auto', value:t.checked?'on':'off'});
     else if(t.dataset.act==='updChannel') send({op:'updConfig', flag:'--channel', value:t.value});
@@ -782,7 +801,7 @@ function settingsHtml() {
     const n=e.target.closest('[data-to]'); if(n){ document.getElementById(n.dataset.to).scrollIntoView({behavior:'smooth'}); return; }
     const b=e.target.closest('[data-act]'); if(!b||b.disabled) return;
     const a=b.dataset.act, k=b.dataset.k;
-    if(a==='role'||a==='trayLogon'||a==='updAuto'||a==='updChannel'||a==='updLive'||a==='customAddRepo'||a==='customAddPlatform'||a==='customDisable'||a==='platformSet'||a==='boardSet'||a==='baseSet'||a==='reviewFor') return;   // handled on change
+    if(a==='role'||a==='autoSet'||a==='trayLogon'||a==='updAuto'||a==='updChannel'||a==='updLive'||a==='customAddRepo'||a==='customAddPlatform'||a==='customDisable'||a==='platformSet'||a==='boardSet'||a==='baseSet'||a==='reviewFor') return;   // handled on change
     if(a==='toggle'){ ui.open[k]=!ui.open[k]; render(); }
     else if(a==='kind'){ const f=ui.forms[k]; const v=b.dataset.v; const slug=k.slice(5); const r=D.repos.find(x=>x.slug===slug)||{};
       f.issueSource = v==='none'?null:(v==='repo'?{kind:'repo',repo:(f.repo||r.github_detected||''),labels:[],assignee:''}:{kind:'project'});
@@ -826,7 +845,7 @@ function settingsHtml() {
   });
 
   // nav highlight follows scroll
-  function spy(){ const ids=['repos','identities','guardrails','custom','accounts','defaults','migrate','platforms','github','daemon','updates']; let cur=ids[0];
+  function spy(){ const ids=['repos','identities','guardrails','custom','accounts','defaults','migrate','platforms','github','automation','daemon','updates']; let cur=ids[0];
     for(const id of ids){ const s=document.getElementById(id); if(s && s.getBoundingClientRect().top<120) cur=id; }
     document.querySelectorAll('nav a').forEach(a=>a.classList.toggle('on', a.dataset.to===cur)); }
   window.addEventListener('scroll', spy, {passive:true});

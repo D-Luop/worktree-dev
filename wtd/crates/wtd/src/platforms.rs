@@ -96,7 +96,7 @@ fn hints(t: &Tools) -> Vec<String> {
 }
 
 /// Run to completion, killing it after `timeout` (a distro that hangs on boot mustn't hang us).
-fn output_within(mut cmd: Command, timeout: Duration) -> Result<(bool, Vec<u8>)> {
+pub(crate) fn output_within(mut cmd: Command, timeout: Duration) -> Result<(bool, Vec<u8>)> {
     sys::no_window(&mut cmd);
     let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
     let mut stdout = child.stdout.take().unwrap();

@@ -6,6 +6,7 @@
 //!   /                              every document
 //!   /<doc>/…                       its files; a page works without `.html`
 //!   /<doc>/_assets/…               the shared stylesheet and script (built in)
+//!   /daylog/                       the daily log, written on each load (see daylog.rs)
 //!   /<doc>/_api/<coll>             GET the records · PATCH /<id> merges fields · DELETE /<id>
 //!
 //! Records live in `<doc>/data/<coll>.json`, and every change is appended to `<coll>.log.jsonl`.
@@ -24,7 +25,8 @@ use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 
 use crate::{client::Client, paths, review::stamp, settings, sys};
-use http::{Body, Request, Response};
+use http::{Body, Request};
+pub(crate) use http::Response;
 
 mod http;
 
@@ -144,7 +146,7 @@ fn served_at(dev: &Path) -> Option<String> {
 
 fn doc_url(dev: &Path, slug: Option<&str>) -> Result<String> {
     if let Some(s) = slug {
-        if doc_dir(&docs_dir(dev), &s.split('/').collect::<Vec<_>>()).is_none() {
+        if s != "daylog" && doc_dir(&docs_dir(dev), &s.split('/').collect::<Vec<_>>()).is_none() {
             bail!("no document '{s}' (wtd docs ls lists them)");
         }
     }
@@ -282,7 +284,7 @@ fn day(secs: i64) -> String {
     stamp(secs + sys::local_offset(), "%Y-%m-%d")
 }
 
-fn esc(s: &str) -> String {
+pub(crate) fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
 }
 
@@ -305,7 +307,7 @@ fn index_page(root: &Path) -> String {
     format!(
         "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
          <title>Documents</title><link rel=\"stylesheet\" href=\"_/_assets/docsite.css\"></head>\n<body><main>\n\
-         <header><h1>Documents</h1><p class=\"subtitle\">{}</p></header>\n{body}\n</main></body></html>\n",
+         <header><h1>Documents</h1><p class=\"subtitle\">{}</p></header>\n<p><a href=\"daylog/\">Daily log</a>: what got done, day by day</p>\n{body}\n</main></body></html>\n",
         esc(&root.to_string_lossy())
     )
 }
@@ -394,7 +396,7 @@ fn split_path(target: &str) -> Option<(Vec<String>, bool)> {
 }
 
 /// One segment; `None` if it's malformed or hides a separator.
-fn percent_decode(s: &str) -> Option<String> {
+pub(crate) fn percent_decode(s: &str) -> Option<String> {
     let (b, mut out, mut i) = (s.as_bytes(), vec![], 0);
     while i < b.len() {
         if b[i] == b'%' {
@@ -409,7 +411,7 @@ fn percent_decode(s: &str) -> Option<String> {
     String::from_utf8(out).ok().filter(|s| !s.is_empty() && !s.contains(['/', '\0']))
 }
 
-fn percent_encode(s: &str) -> String {
+pub(crate) fn percent_encode(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
@@ -430,6 +432,9 @@ impl Site {
         }
         if r.method != "GET" && r.method != "HEAD" {
             return Response::text(405, "method not allowed").with("Allow", "GET, HEAD");
+        }
+        if segs == ["daylog"] && doc_dir(&root, &segs).is_none() {
+            return if slash { crate::daylog::page(&self.dev, &r.target) } else { Response::text(302, "moved").with("Location", "/daylog/").with("Cache-Control", "no-cache") };
         }
         file(&root, &segs, slash, r)
     }
@@ -737,6 +742,16 @@ mod tests {
             let r = self.0.handle(&req(method, target, &[("Content-Type", "application/json"), ("X-Docsite-User", " Ann ")], b));
             (r.status, serde_json::from_str(&body(r)).unwrap_or(Value::Null))
         }
+    }
+
+    #[test]
+    fn the_daily_log_needs_no_document_but_gives_way_to_one() {
+        let f = fixture("daylog");
+        assert_eq!(header(&f.get("/daylog"), "Location"), Some("/daylog/"));
+        assert!(body(f.get("/daylog/?owner=me")).contains("Nothing recorded"));
+        assert_eq!(f.get("/daylog/_assets/docsite.css").status, 200);
+        create(&f.0.dev.join("docs"), "daylog", "My own", "", "").unwrap();
+        assert!(body(f.get("/daylog/")).contains("My own"));
     }
 
     #[test]

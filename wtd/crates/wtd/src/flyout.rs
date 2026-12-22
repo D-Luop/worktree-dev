@@ -141,7 +141,7 @@ fn status_color(s: Status) -> Rgb {
 
 fn status_word(w: &Worktree) -> String {
     match w.status {
-        Status::Limited => return format!("⚠ {}", crate::limit::label_now(w.limit_resets_at)),
+        Status::Limited => return format!("⚠ {}", crate::limit::label_now(w.limit_resets_at, w.resume_at)),
         Status::Input => "needs you",
         Status::Working => "working",
         Status::Reviewing => "reviewing",
