@@ -934,7 +934,7 @@ mod tests {
 
     #[test]
     fn github_urls() {
-        assert_eq!(github_repo_from_url("https://github.com/D-Luop/luop-software-mono-repo").as_deref(), Some("D-Luop/luop-software-mono-repo"));
+        assert_eq!(github_repo_from_url("https://github.com/youruser/your-app").as_deref(), Some("youruser/your-app"));
         assert_eq!(github_repo_from_url("git@github.com:a/b.git").as_deref(), Some("a/b"));
         assert_eq!(github_repo_from_url("https://gitlab.com/a/b"), None);
         assert_eq!(github_repo_from_url("(local)"), None);

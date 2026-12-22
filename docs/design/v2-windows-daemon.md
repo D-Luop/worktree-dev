@@ -283,8 +283,8 @@ per-repo GitHub links in `.wtd/config.json` (local, git-ignored). Codex *session
   ```jsonc
   // stored per repo in the daemon's settings
   "github": {
-    "repo": "D-Luop/luop-software-mono-repo",
-    "issueSource": { "kind": "repo", "repo": "D-Luop/luop-software-mono-repo", "labels": [], "assignee": "@me" }
+    "repo": "youruser/your-app",
+    "issueSource": { "kind": "repo", "repo": "youruser/your-app", "labels": [], "assignee": "@me" }
     // or
     "issueSource": { "kind": "project", "owner": "D-Luop", "ownerType": "org", "number": 3,
                      "statusField": "Status", "offer": ["Todo", "Ready"], "onStart": "In Progress" }
