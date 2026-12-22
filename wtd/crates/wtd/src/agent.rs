@@ -777,7 +777,8 @@ mod tests {
 
     #[test]
     fn transcript_path() {
-        let p = transcript(Path::new(r"C:\Users\x\.claude"), Path::new(r"D:\dev\worktree-dev\worktrees\luop\feat\a"), "id1");
-        assert!(p.to_string_lossy().ends_with(r"projects\D--dev-worktree-dev-worktrees-luop-feat-a\id1.jsonl"), "{}", p.display());
+        let p = transcript(Path::new("cfg"), Path::new(r"D:\dev\worktree-dev\worktrees\luop\feat\a"), "id1");
+        assert_eq!(p, Path::new("cfg").join("projects").join("D--dev-worktree-dev-worktrees-luop-feat-a").join("id1.jsonl"));
+        assert!(transcript(Path::new("cfg"), Path::new("/home/u/wd/worktrees/app/feat/a.b"), "x").ends_with("projects/-home-u-wd-worktrees-app-feat-a-b/x.jsonl"));
     }
 }

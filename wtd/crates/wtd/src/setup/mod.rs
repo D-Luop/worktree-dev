@@ -13,7 +13,7 @@ use anyhow::{bail, Context, Result};
 use serde_json::Value;
 
 use crate::program::{copy_tree, place_file};
-use crate::{codex, paths, program, repos, settings, tray, win};
+use crate::{codex, paths, program, repos, settings, tray, sys};
 
 const USAGE: &str = "usage: wtd setup [--dev-root <dir>] [--repair] [--uninstall [--keep-data]] [--from <payload dir>] [--yes] [--skip <step,…>]
        wtd setup --wsl <distro> [--skip <step,…>]   wire a WSL distro's Claude/Codex to this wtd.exe (steps wsl-c, wsl-mcp, wsl-a)
@@ -77,10 +77,10 @@ struct Layout {
 
 impl Layout {
     fn exe(&self) -> PathBuf {
-        self.bin.join("wtd.exe")
+        self.bin.join(crate::paths::EXE)
     }
     fn tray(&self) -> PathBuf {
-        self.bin.join("wtd-tray.exe")
+        self.bin.join(crate::paths::TRAY_EXE)
     }
     fn template(&self, name: &str) -> PathBuf {
         self.assets.join("templates").join(name)
@@ -88,7 +88,7 @@ impl Layout {
 }
 
 fn is_payload(dir: &Path) -> bool {
-    dir.join("templates").is_dir() && dir.join("bin").join("wtd.exe").is_file()
+    dir.join("templates").is_dir() && dir.join("bin").join(crate::paths::EXE).is_file()
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {
@@ -204,12 +204,15 @@ fn fwd(p: &Path) -> String {
 
 /// A program on PATH, including `.cmd` launchers (VS Code's `code` is one).
 fn find_on_path(name: &str) -> Option<PathBuf> {
+    if cfg!(unix) {
+        return settings::which(name);
+    }
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path).find_map(|d| ["exe", "cmd", "bat"].iter().map(|x| d.join(format!("{name}.{x}"))).find(|p| p.is_file()))
 }
 
 fn quiet(cmd: &mut Command) -> &mut Command {
-    win::no_window(cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()))
+    sys::no_window(cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()))
 }
 
 fn read_text(p: &Path) -> Option<String> {
@@ -298,7 +301,7 @@ impl Setup {
         if self.layout.exe().is_file() {
             let _ = quiet(Command::new(self.layout.exe()).args(["tray", "--quit"])).status();
         }
-        for exe in ["wtd.exe", "wtd-tray.exe"] {
+        for exe in [crate::paths::EXE, crate::paths::TRAY_EXE] {
             let src = self.exe_dir.join(exe);
             if src.is_file() {
                 place_file(&src, &bin.join(exe))?;
@@ -618,7 +621,7 @@ impl Setup {
             c
         };
         cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        win::spawn_detached(&mut cmd).context("starting the tray")?;
+        sys::spawn_detached(&mut cmd).context("starting the tray")?;
         println!("    tray icon started — the daemon does NOT auto-start: use the tray icon or the fleet panel's Start button");
         Ok(())
     }
@@ -762,16 +765,17 @@ impl Setup {
         if !prog.is_dir() {
             return Ok(());
         }
+        #[cfg(windows)] // a running exe can't be deleted there
         if dunce(&self.exe_dir).zip(dunce(&prog)).is_some_and(|(e, p)| e.to_ascii_lowercase().starts_with(&p.to_ascii_lowercase())) {
             let mut c = Command::new("cmd");
             std::os::windows::process::CommandExt::raw_arg(&mut c, format!("/c ping -n 3 127.0.0.1 >nul & rmdir /s /q \"{}\"", prog.display()));
             c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-            win::spawn_detached(&mut c)?;
+            sys::spawn_detached(&mut c)?;
             println!("    {} will be removed once this exits", prog.display());
-        } else {
-            settings::remove_tree(&prog)?;
-            println!("    removed {}", prog.display());
+            return Ok(());
         }
+        settings::remove_tree(&prog)?;
+        println!("    removed {}", prog.display());
         Ok(())
     }
 }
@@ -803,7 +807,7 @@ fn newest_vsix(dir: &Path) -> Option<(PathBuf, String)> {
 fn installed_extension_version(code: &Path) -> Option<String> {
     let mut c = Command::new(code);
     c.args(["--list-extensions", "--show-versions"]).stdin(Stdio::null()).stderr(Stdio::null());
-    let o = win::no_window(&mut c).output().ok()?;
+    let o = sys::no_window(&mut c).output().ok()?;
     let prefix = format!("{EXTENSION_ID}@");
     String::from_utf8_lossy(&o.stdout).lines().find_map(|l| l.trim().strip_prefix(&prefix).map(String::from))
 }
@@ -828,7 +832,7 @@ mod tests {
         let o = parse(&args("--uninstall --keep-data --yes --skip D,mcp --dev-root /d/x")).unwrap();
         assert!(o.uninstall && o.keep_data && o.yes && !o.repair);
         assert_eq!(o.skip, ["d", "mcp"]);
-        assert_eq!(o.dev_root.unwrap(), PathBuf::from(r"D:\x"));
+        assert_eq!(o.dev_root.unwrap(), paths::normalize("/d/x"));
         assert!(parse(&args("--keep-data")).is_err());
         assert!(parse(&args("--uninstall --repair")).is_err());
         assert!(parse(&args("--from")).is_err());
@@ -864,12 +868,12 @@ mod tests {
         let payload = t.join("payload");
         std::fs::create_dir_all(payload.join("bin")).unwrap();
         std::fs::create_dir_all(payload.join("templates")).unwrap();
-        std::fs::write(payload.join("bin").join("wtd.exe"), "exe").unwrap();
+        std::fs::write(payload.join("bin").join(crate::paths::EXE), "exe").unwrap();
         std::fs::write(payload.join("version.txt"), "1.2.3\n").unwrap();
         let prog = t.join("WorkTreeDev");
         let current = install_payload(&payload, &prog).unwrap();
         assert!(is_payload(&current));
-        assert!(prog.join("versions").join("1.2.3").join("bin").join("wtd.exe").is_file());
+        assert!(prog.join("versions").join("1.2.3").join("bin").join(crate::paths::EXE).is_file());
         // reinstalling over a live exe moves it aside rather than failing
         std::fs::write(payload.join("version.txt"), "1.2.4\n").unwrap();
         let current = install_payload(&payload, &prog).unwrap();

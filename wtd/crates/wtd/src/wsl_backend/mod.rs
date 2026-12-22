@@ -80,7 +80,7 @@ pub use crate::platforms::decode_wsl_output as decode;
 fn wsl(args: &[String]) -> Command {
     let mut c = Command::new(wsl_exe());
     c.args(args).env_remove("WSLENV");
-    crate::win::no_window(&mut c);
+    crate::sys::no_window(&mut c);
     c
 }
 
@@ -109,7 +109,7 @@ fn list(extra: &[&str]) -> Vec<String> {
     args.extend_from_slice(extra);
     let mut c = Command::new(wsl_exe());
     c.args(&args).stdin(Stdio::null()).stderr(Stdio::null());
-    crate::win::no_window(&mut c);
+    crate::sys::no_window(&mut c);
     match c.output() {
         Ok(o) if o.status.success() => crate::platforms::parse_distros(&o.stdout),
         _ => vec![],

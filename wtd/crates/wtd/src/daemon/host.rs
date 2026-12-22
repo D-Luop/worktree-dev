@@ -107,7 +107,7 @@ pub fn open(d: &Arc<Daemon>, method: &str, p: &Value) -> Result<(Arc<Hosted>, Va
         sp.rows,
         &wt.replace('/', "_"),
         move |b| {
-            let _ = tx_out.send(HostEvent::Data(Arc::new(b.to_vec())));
+            tx_out.send(HostEvent::Data(Arc::new(b.to_vec()))).is_ok()
         },
         move |code| {
             let _ = tx_exit.send(HostEvent::Exit(code));
@@ -261,12 +261,12 @@ mod tests {
     // must get the console at its own size, or it renders output laid out for the other's width.
     #[tokio::test(flavor = "multi_thread")]
     async fn input_claims_the_console_for_its_terminal_size() {
-        let cmd = PathBuf::from(std::env::var("ComSpec").unwrap_or_else(|_| r"C:\Windows\System32\cmd.exe".into()));
+        let (cmd, args) = if cfg!(windows) { ("cmd.exe", vec!["/k".to_string()]) } else { ("cat", vec![]) };
         let env: Vec<(String, String)> = std::env::vars().collect();
         let (tx, _) = broadcast::channel(256);
         let tx_out = tx.clone();
-        let pty = Pty::spawn(&cmd, &["/k".into()], &std::env::temp_dir(), &env, 100, 30, "test-claim", move |b| {
-            let _ = tx_out.send(HostEvent::Data(Arc::new(b.to_vec())));
+        let pty = Pty::spawn(&PathBuf::from(cmd), &args, &std::env::temp_dir(), &env, 100, 30, "test-claim", move |b| {
+            tx_out.send(HostEvent::Data(Arc::new(b.to_vec()))).is_ok()
         }, |_| {})
         .unwrap();
         let hosted = Arc::new(Hosted { pty: pty.clone(), tx });

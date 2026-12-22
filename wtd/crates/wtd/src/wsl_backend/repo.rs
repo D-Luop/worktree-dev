@@ -22,7 +22,7 @@ impl Sh {
             Sh::Wsl(d) => {
                 let mut c = Command::new(super::wsl_exe());
                 c.args(super::sh_args(d, None, script, args)).env_remove("WSLENV");
-                crate::win::no_window(&mut c);
+                crate::sys::no_window(&mut c);
                 c
             }
             #[cfg(test)]

@@ -22,7 +22,7 @@ use wtd_core::model::{Account, Metrics, Worktree};
 use wtd_core::protocol::{method, Push, ServerLine};
 use wtd_core::status::Status;
 
-use crate::{client::Client, paths, win};
+use crate::{client::Client, paths, sys};
 
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_STATE: u32 = WM_APP + 2;
@@ -114,7 +114,7 @@ pub fn main(args: &[String]) -> Result<i32> {
         Some("--spawn") => {
             let mut cmd = tray_command();
             cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-            win::spawn_detached(&mut cmd)?;
+            sys::spawn_detached(&mut cmd)?;
             return Ok(0);
         }
         Some("--ensure") => {
@@ -128,7 +128,7 @@ pub fn main(args: &[String]) -> Result<i32> {
         }
         // open the running tray's flyout, as a click on its icon would
         Some("--open") => unsafe {
-            let hwnd = FindWindowW(win::wide(CLASS).as_ptr(), std::ptr::null());
+            let hwnd = FindWindowW(sys::wide(CLASS).as_ptr(), std::ptr::null());
             if !hwnd.is_null() {
                 PostMessageW(hwnd, WM_TRAY, 0, WM_LBUTTONUP as isize);
             }
@@ -148,13 +148,13 @@ pub fn main(args: &[String]) -> Result<i32> {
     unsafe {
         windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         // one tray per user session
-        CreateMutexW(std::ptr::null(), 0, win::wide("Local\\wtd-tray").as_ptr());
+        CreateMutexW(std::ptr::null(), 0, sys::wide("Local\\wtd-tray").as_ptr());
         if GetLastError() == ERROR_ALREADY_EXISTS {
             return Ok(0);
         }
         set_session_state(SessionState::Running);
         let hinst = GetModuleHandleW(std::ptr::null());
-        let class = win::wide(CLASS);
+        let class = sys::wide(CLASS);
         let wc = WNDCLASSW {
             lpfnWndProc: Some(wndproc),
             hInstance: hinst,
@@ -170,7 +170,7 @@ pub fn main(args: &[String]) -> Result<i32> {
             bail!("CreateWindowExW failed");
         }
         let icons = [make_icon(Kind::Stopped), make_icon(Kind::Running), make_icon(Kind::NeedsYou)];
-        let taskbar_created = RegisterWindowMessageW(win::wide("TaskbarCreated").as_ptr());
+        let taskbar_created = RegisterWindowMessageW(sys::wide("TaskbarCreated").as_ptr());
         *TRAY.lock().unwrap() = Some(Tray { hwnd, view: View::default(), icons, taskbar_created });
         notify_icon(NIM_ADD);
 
@@ -338,21 +338,21 @@ unsafe fn notify_icon(op: u32) {
 /// (`IsPromoted = 1`) unless the user already chose. Explorer writes the entry shortly after
 /// `NIM_ADD`; if it never appears (no such setting on this Windows), hint how to pin it by hand.
 fn pin_to_taskbar(hwnd: isize) {
-    if win::reg::exists(WTD_KEY, PROMOTED) {
+    if sys::reg::exists(WTD_KEY, PROMOTED) {
         return;
     }
     let Ok(exe) = std::env::current_exe() else { return };
     for _ in 0..15 {
         std::thread::sleep(Duration::from_secs(1));
         if let Some(key) = notify_settings_entry(&exe.to_string_lossy()) {
-            if should_promote(win::reg::get_dword(&key, "IsPromoted")) {
-                win::reg::set_dword(&key, "IsPromoted", 1);
+            if should_promote(sys::reg::get_dword(&key, "IsPromoted")) {
+                sys::reg::set_dword(&key, "IsPromoted", 1);
             }
-            win::reg::set_dword(WTD_KEY, PROMOTED, 1);
+            sys::reg::set_dword(WTD_KEY, PROMOTED, 1);
             return;
         }
     }
-    if !win::reg::exists(WTD_KEY, HINT_SHOWN) {
+    if !sys::reg::exists(WTD_KEY, HINT_SHOWN) {
         unsafe { PostMessageW(hwnd as HWND, WM_PIN_HINT, 0, 0) };
     }
 }
@@ -363,8 +363,8 @@ fn should_promote(is_promoted: Option<u32>) -> bool {
 }
 
 fn notify_settings_entry(exe: &str) -> Option<String> {
-    win::reg::subkeys(NOTIFY_SETTINGS).into_iter().map(|k| format!(r"{NOTIFY_SETTINGS}\{k}")).find(|key| {
-        win::reg::get_dword(key, "UID") == Some(1) && win::reg::get_sz(key, "ExecutablePath").is_some_and(|p| same_exe(&p, exe))
+    sys::reg::subkeys(NOTIFY_SETTINGS).into_iter().map(|k| format!(r"{NOTIFY_SETTINGS}\{k}")).find(|key| {
+        sys::reg::get_dword(key, "UID") == Some(1) && sys::reg::get_sz(key, "ExecutablePath").is_some_and(|p| same_exe(&p, exe))
     })
 }
 
@@ -379,7 +379,7 @@ fn same_exe(stored: &str, exe: &str) -> bool {
 
 fn show_pin_hint() {
     if balloon("Keep WorkTreeDev on the taskbar", "Drag this icon out of the ^ overflow onto the taskbar, or turn it on under Settings → Personalization → Taskbar → Other system tray icons.") {
-        win::reg::set_dword(WTD_KEY, HINT_SHOWN, 1);
+        sys::reg::set_dword(WTD_KEY, HINT_SHOWN, 1);
     }
 }
 
@@ -429,14 +429,14 @@ pub(crate) fn stop_session(id: &str) {
 
 pub(crate) fn report(r: Result<()>, what: &str) {
     if let Err(e) = r {
-        let text = win::wide(&format!("Couldn't {what}:\n\n{e:#}"));
-        unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), win::wide("WorkTreeDev").as_ptr(), MB_OK | MB_ICONWARNING) };
+        let text = sys::wide(&format!("Couldn't {what}:\n\n{e:#}"));
+        unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), sys::wide("WorkTreeDev").as_ptr(), MB_OK | MB_ICONWARNING) };
     }
 }
 
 fn spawn_hidden(cmd: &mut Command) {
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    let _ = win::no_window(cmd).spawn();
+    let _ = sys::no_window(cmd).spawn();
 }
 
 /// Hosted sessions end with the daemon: ask first when there are any. `owner` keeps the box on top.
@@ -445,10 +445,10 @@ fn confirm_end_sessions(owner: HWND, question: &str) -> bool {
     if hosted == 0 {
         return true;
     }
-    let text = win::wide(&format!(
+    let text = sys::wide(&format!(
         "{hosted} agent session{} running in the daemon and will end.\n\nTheir conversations can be resumed by reopening the worktrees.\n\n{question}",
         if hosted == 1 { " is" } else { "s are" }));
-    let title = win::wide("WorkTreeDev");
+    let title = sys::wide("WorkTreeDev");
     unsafe { MessageBoxW(owner, text.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES }
 }
 
@@ -506,7 +506,7 @@ enum SessionState {
 }
 
 fn session_state() -> Option<SessionState> {
-    match win::reg::get_sz(SESSION_KEY, "Tray")?.as_str() {
+    match sys::reg::get_sz(SESSION_KEY, "Tray")?.as_str() {
         "running" => Some(SessionState::Running),
         "quit" => Some(SessionState::Quit),
         _ => None,
@@ -514,13 +514,13 @@ fn session_state() -> Option<SessionState> {
 }
 
 fn set_session_state(s: SessionState) {
-    if win::reg::create(WTD_KEY, false) && win::reg::create(SESSION_KEY, true) {
-        win::reg::set_sz(SESSION_KEY, "Tray", if s == SessionState::Running { "running" } else { "quit" });
+    if sys::reg::create(WTD_KEY, false) && sys::reg::create(SESSION_KEY, true) {
+        sys::reg::set_sz(SESSION_KEY, "Tray", if s == SessionState::Running { "running" } else { "quit" });
     }
 }
 
 fn tray_alive() -> bool {
-    unsafe { !FindWindowW(win::wide(CLASS).as_ptr(), std::ptr::null()).is_null() }
+    unsafe { !FindWindowW(sys::wide(CLASS).as_ptr(), std::ptr::null()).is_null() }
 }
 
 pub(crate) fn is_running() -> bool {
@@ -530,7 +530,7 @@ pub(crate) fn is_running() -> bool {
 /// Close a running tray (e.g. before replacing wtd.exe).
 pub(crate) fn quit() {
     unsafe {
-        let hwnd = FindWindowW(win::wide(CLASS).as_ptr(), std::ptr::null());
+        let hwnd = FindWindowW(sys::wide(CLASS).as_ptr(), std::ptr::null());
         if !hwnd.is_null() {
             PostMessageW(hwnd, WM_CLOSE, 0, 0);
         }
@@ -552,22 +552,22 @@ pub fn ensure() {
     if should_relaunch(tray_alive(), session_state(), start_at_logon()) {
         let mut cmd = tray_command();
         cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        let _ = win::spawn_detached(&mut cmd);
+        let _ = sys::spawn_detached(&mut cmd);
     }
 }
 
 pub fn start_at_logon() -> bool {
-    win::reg::exists(RUN_KEY, RUN_VALUE)
+    sys::reg::exists(RUN_KEY, RUN_VALUE)
 }
 
 /// The user's choice (⚙ menu, settings, `--logon on|off`). Off is remembered so installs don't undo it.
 pub fn set_start_at_logon(on: bool) {
     if on {
-        win::reg::delete(WTD_KEY, LOGON_OFF);
+        sys::reg::delete(WTD_KEY, LOGON_OFF);
         write_run_entry(&own_bin());
     } else {
-        win::reg::set_dword(WTD_KEY, LOGON_OFF, 1);
-        win::reg::delete(RUN_KEY, RUN_VALUE);
+        sys::reg::set_dword(WTD_KEY, LOGON_OFF, 1);
+        sys::reg::delete(RUN_KEY, RUN_VALUE);
     }
 }
 
@@ -578,14 +578,14 @@ pub fn refresh_start_at_logon() {
 
 /// Same, for the install whose binaries are in `bin` (`wtd setup` may run from elsewhere).
 pub fn refresh_start_at_logon_in(bin: &Path) {
-    if !win::reg::exists(WTD_KEY, LOGON_OFF) {
+    if !sys::reg::exists(WTD_KEY, LOGON_OFF) {
         write_run_entry(bin);
     }
 }
 
 /// Uninstall: drop the Run entry without recording a user choice.
 pub fn remove_start_at_logon() {
-    win::reg::delete(RUN_KEY, RUN_VALUE);
+    sys::reg::delete(RUN_KEY, RUN_VALUE);
 }
 
 fn own_bin() -> PathBuf {
@@ -596,7 +596,7 @@ fn write_run_entry(bin: &Path) {
     // the windowless wtd-tray.exe, so signing in never opens a console window for the tray
     let tray = bin.join("wtd-tray.exe");
     let cmdline = if tray.is_file() { format!("\"{}\"", tray.display()) } else { format!("\"{}\" tray", bin.join("wtd.exe").display()) };
-    win::reg::set_sz(RUN_KEY, RUN_VALUE, &cmdline);
+    sys::reg::set_sz(RUN_KEY, RUN_VALUE, &cmdline);
 }
 
 // --- icon drawing: a 32×32 ring glyph, coloured by state -------------------------------------------

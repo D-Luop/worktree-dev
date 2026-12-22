@@ -111,6 +111,9 @@ fn dirty(wt: &Path) -> Vec<String> {
 
 /// Git for Windows' bash (the preflight commands are written for a POSIX shell); `cmd` as a fallback.
 fn shell() -> (PathBuf, Vec<&'static str>) {
+    if cfg!(unix) {
+        return (PathBuf::from("bash"), vec!["-lc"]);
+    }
     let mut cands: Vec<PathBuf> = vec![];
     if let Some(git) = crate::settings::which("git") {
         // <Git>\cmd\git.exe or <Git>\bin\git.exe → <Git>\bin\bash.exe
@@ -161,7 +164,7 @@ pub fn run_preflight(dev: &Path, r: &paths::WtRef, g: &Value, echo: bool) -> Res
                 println!("\x1b[1m▸ {cmd}\x1b[0m");
                 (c.status().with_context(|| format!("running `{cmd}`"))?, vec![])
             } else {
-                crate::win::no_window(&mut c);
+                crate::sys::no_window(&mut c);
                 let o = c.output().with_context(|| format!("running `{cmd}`"))?;
                 let text = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
                 let all: Vec<String> = text.lines().map(String::from).collect();

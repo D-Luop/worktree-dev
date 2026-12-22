@@ -29,7 +29,10 @@ vt100 = "0.18"
 sha2 = "0.10"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
-[dependencies.windows-sys]
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies.windows-sys]
 version = "0.59"
 features = [
   "Win32_Foundation",

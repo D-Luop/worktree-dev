@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use wtd_core::model::{Worktree, DEV_ID};
 use wtd_core::protocol::method;
 
-use crate::{client::Client, daemon, paths, win};
+use crate::{client::Client, daemon, paths, sys};
 
 const MAX_FILE_BYTES: usize = 256 * 1024;
 const MAX_PLAN_LINES: usize = 200;
@@ -246,7 +246,7 @@ fn git_in(w: &Worktree, args: &[&str]) -> String {
 fn git(dir: &str, args: &[&str]) -> String {
     let mut cmd = Command::new("git");
     cmd.arg("--no-optional-locks").args(args).current_dir(dir).stdin(Stdio::null()).stderr(Stdio::null());
-    win::no_window(&mut cmd)
+    sys::no_window(&mut cmd)
         .output()
         .ok()
         .filter(|o| o.status.success())

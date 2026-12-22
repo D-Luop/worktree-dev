@@ -2426,6 +2426,7 @@ name = "wtd"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "libc",
  "notify",
  "ratatui",
  "serde",

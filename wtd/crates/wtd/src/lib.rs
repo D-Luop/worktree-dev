@@ -7,6 +7,8 @@ pub mod changes;
 pub mod client;
 pub mod codex;
 pub mod custom;
+pub mod console;
+#[cfg(windows)]
 pub mod flyout;
 pub mod flyout_new;
 pub mod daemon;
@@ -15,6 +17,7 @@ pub mod gitx;
 pub mod guard;
 pub mod handoff;
 pub mod hook;
+pub mod ipc;
 pub mod issues;
 pub mod limit;
 pub mod mcp;
@@ -34,10 +37,11 @@ pub mod statusfile;
 pub mod ticket;
 pub mod tools;
 pub mod top;
+#[cfg_attr(unix, path = "tray_unix.rs")]
 pub mod tray;
 pub mod tui;
 pub mod updater;
-pub mod win;
+pub mod sys;
 pub mod wsl_backend;
 pub mod wt;
 

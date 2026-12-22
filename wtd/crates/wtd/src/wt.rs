@@ -158,7 +158,7 @@ fn prune_empty_parents(dev: &Path, from: &Path) {
 /// Close whatever still has its working directory in the worktree (a stray shell, an orphaned terminal
 /// from an editor reload): Windows refuses to move or delete a folder something is "in".
 fn release_folder(wt: &Path) {
-    let killed = crate::win::kill_processes_in(wt);
+    let killed = crate::sys::kill_processes_in(wt);
     if !killed.is_empty() {
         eprintln!("closed {} process(es) still working in {}", killed.len(), wt.display());
         std::thread::sleep(std::time::Duration::from_millis(500));

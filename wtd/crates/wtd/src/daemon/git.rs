@@ -5,7 +5,7 @@ use std::process::{Command, Stdio};
 
 use wtd_core::model::GitState;
 
-use crate::win;
+use crate::sys;
 
 /// `--no-optional-locks`: never take `index.lock` for a background refresh — otherwise our status
 /// check can collide with an agent's own git command ("index.lock exists").
@@ -15,7 +15,7 @@ pub fn status(path: &Path, now: i64) -> Option<GitState> {
         .current_dir(path)
         .stdin(Stdio::null())
         .stderr(Stdio::null());
-    let out = win::no_window(&mut cmd).output().ok()?;
+    let out = sys::no_window(&mut cmd).output().ok()?;
     if !out.status.success() {
         return None;
     }

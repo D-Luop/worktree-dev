@@ -17,7 +17,7 @@ use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::{daemon, paths, win};
+use crate::{daemon, paths, sys};
 
 const ROLES: [&str; 3] = ["dev", "review", "assistant"];
 
@@ -71,7 +71,7 @@ fn git(args: &[&str], cwd: Option<&Path>) -> Command {
     if let Some(d) = cwd {
         c.current_dir(d);
     }
-    win::no_window(&mut c);
+    sys::no_window(&mut c);
     c
 }
 
@@ -478,7 +478,7 @@ fn gh() -> Result<PathBuf> {
 pub(crate) fn gh_json(args: &[&str]) -> Result<Value> {
     let mut c = Command::new(gh()?);
     c.args(args).stdin(Stdio::null());
-    win::no_window(&mut c);
+    sys::no_window(&mut c);
     let o = c.output()?;
     if !o.status.success() {
         let e = String::from_utf8_lossy(&o.stderr).trim().to_string();
@@ -892,7 +892,7 @@ fn register_mcp(dir: &Path) {
     let mut c = Command::new(claude);
     c.args(["mcp", "add", "--scope", "user", "wtd", "--"]).arg(exe).arg("mcp").env("CLAUDE_CONFIG_DIR", dir)
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    let _ = win::no_window(&mut c).status();
+    let _ = sys::no_window(&mut c).status();
 }
 
 // --- environment / GitHub status -------------------------------------------------------------------
@@ -904,7 +904,7 @@ pub fn env_main(_args: &[String]) -> Result<i32> {
         // one call gives both the login (body) and the token's scopes (X-Oauth-Scopes header)
         let mut c = Command::new(gh);
         c.args(["api", "-i", "user"]).stdin(Stdio::null()).stderr(Stdio::null());
-        if let Ok(o) = win::no_window(&mut c).output() {
+        if let Ok(o) = sys::no_window(&mut c).output() {
             if o.status.success() {
                 let text = String::from_utf8_lossy(&o.stdout);
                 let (head, body) = text.split_once("\r\n\r\n").or_else(|| text.split_once("\n\n")).unwrap_or(("", &text));

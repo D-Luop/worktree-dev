@@ -22,11 +22,22 @@ use crate::{paths, statusfile};
 
 /// Local time formatted with a small strftime subset (%Y %m %d %H %M %S).
 pub fn local_stamp(fmt: &str) -> String {
-    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
-    let mut t = unsafe { std::mem::zeroed() };
-    unsafe { GetLocalTime(&mut t) };
-    fmt.replace("%Y", &format!("{:04}", t.wYear)).replace("%m", &format!("{:02}", t.wMonth)).replace("%d", &format!("{:02}", t.wDay))
-        .replace("%H", &format!("{:02}", t.wHour)).replace("%M", &format!("{:02}", t.wMinute)).replace("%S", &format!("{:02}", t.wSecond))
+    stamp(crate::daemon::now() + crate::sys::local_offset(), fmt)
+}
+
+fn stamp(secs: i64, fmt: &str) -> String {
+    let (days, rem) = (secs.div_euclid(86400), secs.rem_euclid(86400));
+    // days since 1970-01-01 → civil date (Howard Hinnant's algorithm)
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (d, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    fmt.replace("%Y", &format!("{y:04}")).replace("%m", &format!("{m:02}")).replace("%d", &format!("{d:02}"))
+        .replace("%H", &format!("{:02}", rem / 3600)).replace("%M", &format!("{:02}", rem % 3600 / 60)).replace("%S", &format!("{:02}", rem % 60))
 }
 
 /// Where the review runs: on Windows, or inside the distro holding a WSL worktree.
@@ -84,7 +95,7 @@ impl Host {
                 let mut c = Command::new(wsl_backend::wsl_exe());
                 c.args(wsl_backend::login_args(distro, Some(&self.path(cwd)), &full));
                 c.env_clear().envs(wsl_backend::session_env(crate::session_env::current(), &vars));
-                crate::win::no_window(&mut c);
+                crate::sys::no_window(&mut c);
                 c
             }
         }
@@ -590,7 +601,7 @@ the file if pass 1 missed nothing material.",
     println!("\n\x1b[1;32m── reports ──\x1b[0m\n  review.md     : {}\n  highlights.md : {}", wtout.join("review.md").display(), wtout.join("highlights.md").display());
     // WTD_REVIEW_NO_OPEN=1: leave the reports on disk (scheduled retries, tests) instead of opening them
     if std::env::var_os("WTD_REVIEW_NO_OPEN").is_none() {
-        let _ = crate::win::no_window(Command::new("cmd").args(["/c", "code"]).arg(wtout.join("review.md")).arg(wtout.join("highlights.md")))
+        let _ = crate::sys::code_command().arg(wtout.join("review.md")).arg(wtout.join("highlights.md"))
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
     }
     Ok(0)
@@ -627,6 +638,12 @@ fn cancel_retry(wt: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stamps_civil_dates() {
+        assert_eq!(stamp(1_709_210_096, "%Y-%m-%d %H:%M:%S"), "2024-02-29 12:34:56");
+        assert_eq!(stamp(0, "%Y%m%d"), "19700101");
+    }
 
     fn wsl() -> Host {
         Host::Wsl { distro: "Ubuntu".into(), wsl_path: "/home/u/dev/worktree-dev/worktrees/r/feat/x".into() }

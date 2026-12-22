@@ -5,6 +5,10 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 use wtd_core::model::DEV_ID;
 
+/// The CLI's file name.
+pub const EXE: &str = if cfg!(windows) { "wtd.exe" } else { "wtd" };
+pub const TRAY_EXE: &str = "wtd-tray.exe";
+
 /// The dev base: the folder holding `.wtd/`, `worktrees/`, `repos/`.
 /// Resolution: `WTD_DEV` env → the exe's own location (`<dev>/.wtd/bin/wtd.exe`) → the pin file that
 /// `install.sh` writes (`~/.config/wtd/dev-root`).
@@ -39,7 +43,8 @@ pub fn program_dir_pin() -> Option<PathBuf> {
     home_dir().ok().map(|h| h.join(".config").join("wtd").join("program-dir"))
 }
 
-/// Where the installed program lives (`%LOCALAPPDATA%\WorkTreeDev`): `WTD_PROGRAM_DIR` env → the
+/// Where the installed program lives (`%LOCALAPPDATA%\WorkTreeDev`, or
+/// `~/.local/share/worktree-dev`): `WTD_PROGRAM_DIR` env → the
 /// `~/.config/wtd/program-dir` pin → the default. It may not exist (a dev-mode install).
 pub fn program_dir() -> PathBuf {
     // unit tests never see this machine's real install
@@ -51,6 +56,9 @@ pub fn program_dir() -> PathBuf {
     }
     if let Some(s) = program_dir_pin().and_then(|p| std::fs::read_to_string(p).ok()).filter(|s| !s.trim().is_empty()) {
         return PathBuf::from(s.trim());
+    }
+    if cfg!(unix) {
+        return home_dir().unwrap_or_default().join(".local").join("share").join("worktree-dev");
     }
     let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
         .or_else(|| home_dir().ok().map(|h| h.join("AppData").join("Local")))
@@ -82,7 +90,7 @@ impl Layout {
     }
 
     pub fn installed(&self) -> bool {
-        self.current.join("bin").join("wtd.exe").is_file()
+        self.current.join("bin").join(EXE).is_file()
     }
 
     /// The dev root is a source checkout and its copies are the ones to use.
@@ -106,9 +114,9 @@ impl Layout {
     /// The `wtd.exe` that hooks, shims and spawned commands should run.
     pub fn wtd_exe(&self) -> PathBuf {
         if !self.dev_mode() && self.installed() {
-            self.current.join("bin").join("wtd.exe")
+            self.current.join("bin").join(EXE)
         } else {
-            sibling_exe("wtd.exe")
+            sibling_exe(EXE)
         }
     }
 }
@@ -136,24 +144,37 @@ pub fn wtd_exe() -> PathBuf {
 }
 /// The windowless tray program, if it's installed.
 pub fn tray_exe() -> Option<PathBuf> {
-    Some(wtd_exe().with_file_name("wtd-tray.exe")).filter(|p| p.is_file())
+    Some(wtd_exe().with_file_name(TRAY_EXE)).filter(|p| p.is_file())
 }
 
 pub fn home_dir() -> Result<PathBuf> {
-    std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).context("no USERPROFILE/HOME")
+    let (first, second) = if cfg!(windows) { ("USERPROFILE", "HOME") } else { ("HOME", "USERPROFILE") };
+    std::env::var_os(first).or_else(|| std::env::var_os(second)).map(PathBuf::from).context("no USERPROFILE/HOME")
 }
 
 pub fn user_name() -> String {
     std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_else(|_| "user".into())
 }
 
-/// The daemon's pipe. `WTD_PIPE` overrides it so a test daemon (with its own `WTD_DEV`) can run
-/// beside the real one without touching it.
+/// The daemon's endpoint: a named pipe, or a socket under `~/.local/state/wtd` (not `$XDG_RUNTIME_DIR`:
+/// hooks, services and `wsl.exe` calls don't all have it, and every one must find the same daemon).
+/// `WTD_PIPE` overrides the name so a test daemon (with its own `WTD_DEV`) can run beside the real one
+/// without touching it.
 pub fn pipe_name() -> String {
-    match std::env::var("WTD_PIPE") {
-        Ok(p) if !p.is_empty() => format!(r"\\.\pipe\{p}"),
-        _ => wtd_core::protocol::pipe_name(&user_name()),
+    let name = std::env::var("WTD_PIPE").ok().filter(|p| !p.is_empty());
+    if cfg!(windows) {
+        return name.map(|p| format!(r"\\.\pipe\{p}")).unwrap_or_else(|| wtd_core::protocol::pipe_name(&user_name()));
     }
+    let dir = home_dir().unwrap_or_default().join(".local").join("state").join("wtd");
+    dir.join(format!("{}.sock", name.as_deref().unwrap_or("wtd"))).to_string_lossy().into()
+}
+
+/// Does a hook command line run our CLI's `hook`? (`…/wtd hook stop`, `"C:/…/wtd.exe" hook stop`)
+pub fn is_wtd_hook(cmd: &str) -> bool {
+    cmd.split_once(" hook ").is_some_and(|(exe, _)| {
+        let exe = exe.trim().trim_matches(['"', '\'']).replace('\\', "/");
+        matches!(exe.rsplit('/').next(), Some("wtd" | "wtd.exe"))
+    })
 }
 
 pub fn state_dir(dev: &Path) -> PathBuf {
@@ -162,6 +183,9 @@ pub fn state_dir(dev: &Path) -> PathBuf {
 
 /// Accept MSYS-style (`/d/dev/x`) and forward-slash paths from Git Bash callers.
 pub fn normalize(p: &str) -> PathBuf {
+    if cfg!(unix) {
+        return PathBuf::from(p);
+    }
     let b = p.as_bytes();
     let s = if b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b'/' {
         format!("{}:{}", (b[1] as char).to_ascii_uppercase(), &p[2..])
@@ -173,11 +197,18 @@ pub fn normalize(p: &str) -> PathBuf {
     PathBuf::from(s.replace('/', "\\"))
 }
 
+/// Same folder? Windows paths compare without case.
 fn eq_ci(a: &Path, b: &Path) -> bool {
+    if cfg!(unix) {
+        return a == b;
+    }
     a.to_string_lossy().trim_end_matches('\\').eq_ignore_ascii_case(b.to_string_lossy().trim_end_matches('\\'))
 }
 
 fn starts_with_ci(p: &Path, base: &Path) -> Option<PathBuf> {
+    if cfg!(unix) {
+        return p.strip_prefix(base).ok().filter(|r| !r.as_os_str().is_empty()).map(PathBuf::from);
+    }
     let ps = p.to_string_lossy().to_string();
     let bs = base.to_string_lossy().trim_end_matches('\\').to_string();
     if ps.len() > bs.len() && ps[..bs.len()].eq_ignore_ascii_case(&bs) && ps.as_bytes()[bs.len()] == b'\\' {
@@ -245,11 +276,22 @@ pub fn worktree_path(dev: &Path, id: &str) -> PathBuf {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     #[test]
     fn msys_paths() {
         assert_eq!(normalize("/d/dev/x/y"), PathBuf::from(r"D:\dev\x\y"));
         assert_eq!(normalize("D:/dev/x"), PathBuf::from(r"D:\dev\x"));
         assert_eq!(normalize(r"D:\dev"), PathBuf::from(r"D:\dev"));
+    }
+
+    #[test]
+    fn recognises_our_hook_commands() {
+        for c in ["/home/u/.local/bin/wtd hook stop", r#""C:/Program Files/W/wtd.exe" hook stop"#, "/mnt/c/x/wtd.exe hook tool", "wtd hook edit"] {
+            assert!(is_wtd_hook(c), "{c}");
+        }
+        for c in ["notify-send hook done", "/x/notwtd hook stop", "/x/wtd mcp", "wt-status.sh stop"] {
+            assert!(!is_wtd_hook(c), "{c}");
+        }
     }
 
     #[test]
@@ -276,7 +318,7 @@ mod tests {
         }
         let current = t.join("WorkTreeDev").join("current");
         if installed {
-            touch(&current.join("bin/wtd.exe"));
+            touch(&current.join("bin").join(EXE));
             touch(&current.join("templates/CLAUDE.md"));
         }
         (t, Layout { dev: Some(dev), current, dev_source })
@@ -288,7 +330,7 @@ mod tests {
         assert!(!l.dev_mode());
         assert_eq!(l.asset("templates/CLAUDE.md"), l.current.join("templates/CLAUDE.md"));
         assert_eq!(l.asset("hooks/missing.sh"), l.current.join("hooks/missing.sh"));
-        assert_eq!(l.wtd_exe(), l.current.join("bin").join("wtd.exe"));
+        assert_eq!(l.wtd_exe(), l.current.join("bin").join(EXE));
         std::fs::remove_dir_all(&t).ok();
     }
 
@@ -298,7 +340,7 @@ mod tests {
         assert!(l.dev_mode());
         let dev = l.dev.clone().unwrap();
         assert_eq!(l.asset("templates/CLAUDE.md"), dev.join(".wtd").join("templates/CLAUDE.md"));
-        assert_eq!(l.wtd_exe(), sibling_exe("wtd.exe"));
+        assert_eq!(l.wtd_exe(), sibling_exe(EXE));
         std::fs::remove_dir_all(&t).ok();
     }
 
@@ -307,7 +349,7 @@ mod tests {
         let (t, l) = layout("devsrc", true, true, true);
         assert!(l.dev_mode());
         assert_eq!(l.asset("templates/CLAUDE.md"), l.dev.clone().unwrap().join(".wtd").join("templates/CLAUDE.md"));
-        assert_eq!(l.wtd_exe(), sibling_exe("wtd.exe"));
+        assert_eq!(l.wtd_exe(), sibling_exe(EXE));
         std::fs::remove_dir_all(&t).ok();
     }
 
@@ -317,7 +359,7 @@ mod tests {
         assert!(!l.dev_mode());
         assert_eq!(l.asset("templates/CLAUDE.md"), l.current.join("templates/CLAUDE.md"));
         assert_eq!(l.asset("templates/dev-only.md"), l.dev.clone().unwrap().join(".wtd").join("templates/dev-only.md"));
-        assert_eq!(l.wtd_exe(), l.current.join("bin").join("wtd.exe"));
+        assert_eq!(l.wtd_exe(), l.current.join("bin").join(EXE));
         std::fs::remove_dir_all(&t).ok();
     }
 
@@ -338,10 +380,12 @@ mod tests {
         let r = resolve_worktree(&t, &wt.join("src")).unwrap();
         assert_eq!(r.id, "luop/feat/x");
         assert!(eq_ci(&r.root, &wt));
+        #[cfg(windows)]
         let up = PathBuf::from(t.to_string_lossy().to_uppercase()).join("worktrees").join("luop").join("feat").join("x");
+        #[cfg(windows)]
         assert_eq!(resolve_worktree(&t, &up).unwrap().id, "luop/feat/x");
         assert_eq!(resolve_worktree(&t, &t).unwrap().id, DEV_ID);
-        assert!(resolve_worktree(&t, Path::new(r"C:\elsewhere")).is_none());
+        assert!(resolve_worktree(&t, &std::env::temp_dir().join("elsewhere")).is_none());
         std::fs::remove_dir_all(&t).ok();
     }
 }

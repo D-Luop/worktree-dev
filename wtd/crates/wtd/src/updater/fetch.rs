@@ -197,7 +197,7 @@ pub fn stage(l: &Layout, m: &Manifest, opts: &Opts, progress: &dyn Fn(u64, u64))
     unzip(&zip, &tmp)?;
     check_payload(&tmp, &v)?;
     if sign::is_signed(&std::env::current_exe()?) {
-        for exe in ["wtd.exe", "wtd-tray.exe"] {
+        for exe in [crate::paths::EXE, crate::paths::TRAY_EXE] {
             let p = tmp.join("bin").join(exe);
             if p.is_file() {
                 sign::verify(&p).with_context(|| format!("{exe} in {v}: this build is signed, the update isn't"))?;
@@ -213,8 +213,8 @@ pub fn stage(l: &Layout, m: &Manifest, opts: &Opts, progress: &dyn Fn(u64, u64))
 }
 
 fn check_payload(dir: &Path, v: &str) -> Result<()> {
-    if !dir.join("bin").join("wtd.exe").is_file() {
-        bail!("payload has no bin\\wtd.exe");
+    if !dir.join("bin").join(crate::paths::EXE).is_file() {
+        bail!("payload has no bin/{}", crate::paths::EXE);
     }
     match read_version(dir) {
         Some(got) if got != v => bail!("payload version.txt says {got}, latest.json says {v}"),
@@ -240,6 +240,7 @@ pub(crate) mod tests {
         let o = zip::write::SimpleFileOptions::default();
         let pre = wrap.map(|w| format!("{w}/")).unwrap_or_default();
         for (name, body) in [
+            ("bin/wtd", format!("wtd {v}")),
             ("bin/wtd.exe", format!("wtd {v}")),
             ("bin/wtd-tray.exe", format!("tray {v}")),
             ("version.txt", format!("{v}\n")),
@@ -307,7 +308,7 @@ pub(crate) mod tests {
         let l = Layout::new(t.join("prog"));
         let m = manifest("1.2.0", file_uri(&zip), sha256_file(&zip).unwrap(), 0);
         let dir = stage(&l, &m, &Opts::default(), &|_, _| {}).unwrap();
-        assert_eq!(std::fs::read_to_string(dir.join("bin").join("wtd.exe")).unwrap(), "wtd 1.2.0");
+        assert_eq!(std::fs::read_to_string(dir.join("bin").join(crate::paths::EXE)).unwrap(), "wtd 1.2.0");
         assert_eq!(read_version(&dir).as_deref(), Some("1.2.0"));
         assert!(dir.join("templates").join("x.md").is_file());
         std::fs::remove_dir_all(&t).ok();
@@ -387,8 +388,8 @@ pub(crate) mod tests {
 
     #[test]
     fn file_urls() {
-        assert_eq!(file_url("file:///D:/x/latest.json"), Some(PathBuf::from(r"D:\x\latest.json")));
-        assert_eq!(file_url("file://D:/x%20y/a.zip"), Some(PathBuf::from(r"D:\x y\a.zip")));
+        assert_eq!(file_url("file:///D:/x/latest.json"), Some(crate::paths::normalize("D:/x/latest.json")));
+        assert_eq!(file_url("file://D:/x%20y/a.zip"), Some(crate::paths::normalize("D:/x y/a.zip")));
         assert_eq!(file_url("https://x"), None);
     }
 }

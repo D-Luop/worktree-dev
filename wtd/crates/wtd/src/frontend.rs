@@ -3,15 +3,13 @@
 //! The default frontend is `frontend` in `.wtd/config.json` (`wtd frontend <name>` sets it); the tray
 //! and other launchers go through here so every entry point opens sessions the same way.
 
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use anyhow::{anyhow, bail, Result};
 use serde_json::Value;
-use windows_sys::Win32::System::Threading::CREATE_NEW_CONSOLE;
 
-use crate::{paths, settings, win};
+use crate::{paths, settings, sys};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Frontend {
@@ -61,9 +59,9 @@ pub fn open(dev: &Path, id: &str, f: Frontend) -> Result<()> {
     match f {
         Frontend::VsCode => {
             // focus the dev-root window first so the URI lands in it, then the extension opens the row
-            let _ = win::no_window(Command::new("cmd").args(["/c", "code"]).arg(dev)).status();
+            let _ = sys::code_command().arg(dev).status();
             let url = format!("vscode://local.claude-status/open?slug={}&name={}", pct(slug), pct(name));
-            win::no_window(Command::new("cmd").args(["/c", "code", "--open-url"]).arg(url)).spawn()?;
+            sys::code_command().arg("--open-url").arg(url).spawn()?;
         }
         Frontend::Zed => {
             let wt = paths::worktree_root(dev, id);
@@ -76,7 +74,7 @@ pub fn open(dev: &Path, id: &str, f: Frontend) -> Result<()> {
             }
             ensure_zed_task(&wt, slug, name)?;
             ensure_zed_key();
-            win::no_window(Command::new(zed).arg(&wt)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+            sys::no_window(Command::new(zed).arg(&wt)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
         }
         // the TUI: roster + this session + its changes; it starts the session if needed
         Frontend::Terminal => console(dev, name, &["tui".into(), id.into()])?,
@@ -87,21 +85,44 @@ pub fn open(dev: &Path, id: &str, f: Frontend) -> Result<()> {
 /// Start the New Session flow in `f`: VS Code's wizard, the TUI's form, or `wtd new` then Zed.
 pub fn new_session(dev: &Path, f: Frontend) -> Result<()> {
     if f == Frontend::VsCode {
-        let _ = win::no_window(Command::new("cmd").args(["/c", "code"]).arg(dev)).status();
-        win::no_window(Command::new("cmd").args(["/c", "code", "--open-url", "vscode://local.claude-status/new"])).spawn()?;
+        let _ = sys::code_command().arg(dev).status();
+        sys::code_command().args(["--open-url", "vscode://local.claude-status/new"]).spawn()?;
         return Ok(());
     }
     let args: Vec<String> = if f == Frontend::Zed { vec!["new".into(), "--in".into(), "zed".into()] } else { vec!["tui".into(), "--new".into()] };
     console(dev, "New session", &args)
 }
 
-/// Run `wtd <args>` in a Windows Terminal tab when present, else a classic console.
+/// Run `wtd <args>` in a new terminal window.
+#[cfg(windows)]
 fn console(dev: &Path, title: &str, args: &[String]) -> Result<()> {
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::System::Threading::CREATE_NEW_CONSOLE;
     let wtd = paths::wtd_exe();
     let tab = Command::new("wt.exe").args(["-w", "0", "nt", "--title", title, "-d"]).arg(dev).arg(&wtd).args(args).spawn();
     if tab.is_err() {
         Command::new(&wtd).args(args).current_dir(dev).creation_flags(CREATE_NEW_CONSOLE).spawn()?;
     }
+    Ok(())
+}
+
+/// Run `wtd <args>` in this terminal when there is one, else in a new window of `$TERMINAL` or
+/// whichever terminal program is installed.
+#[cfg(unix)]
+fn console(dev: &Path, _title: &str, args: &[String]) -> Result<()> {
+    use std::io::IsTerminal;
+    let wtd = paths::wtd_exe();
+    if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+        let st = Command::new(&wtd).args(args).current_dir(dev).status()?;
+        return if st.success() { Ok(()) } else { Err(anyhow!("wtd {} exited with {st}", args.join(" "))) };
+    }
+    let own = std::env::var("TERMINAL").ok().filter(|t| !t.is_empty());
+    let known = ["x-terminal-emulator", "gnome-terminal", "konsole", "kitty", "alacritty", "wezterm", "xterm"];
+    let Some(term) = own.as_deref().into_iter().chain(known).find_map(settings::which) else {
+        bail!("no terminal program found: set $TERMINAL, or run `wtd {}` in a terminal", args.join(" "));
+    };
+    let dash_e = if term.ends_with("gnome-terminal") { "--" } else { "-e" };
+    sys::spawn_detached(Command::new(term).arg(dash_e).arg(&wtd).args(args).current_dir(dev).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()))?;
     Ok(())
 }
 
@@ -143,7 +164,8 @@ pub fn ensure_zed_task(wt: &Path, slug: &str, name: &str) -> Result<()> {
 /// Bind ZED_KEY to the session task in Zed's user keymap, unless it's already bound or the keymap
 /// has comments (JSONC we can't rewrite without losing them).
 fn ensure_zed_key() {
-    let Some(p) = std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("Zed").join("keymap.json")) else { return };
+    let dir = if cfg!(windows) { std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("Zed")) } else { paths::home_dir().ok().map(|h| h.join(".config").join("zed")) };
+    let Some(p) = dir.map(|d| d.join("keymap.json")) else { return };
     let mut map: Vec<Value> = match std::fs::read_to_string(&p) {
         Ok(s) if s.trim().is_empty() => Vec::new(),
         Ok(s) => match serde_json::from_str(&s) {
@@ -163,6 +185,9 @@ fn ensure_zed_key() {
 }
 
 fn zed_exe() -> Option<PathBuf> {
+    if cfg!(unix) {
+        return settings::which("zed").or_else(|| settings::which("zeditor"));
+    }
     let on_path = std::env::var_os("PATH").into_iter().flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
         .flat_map(|d| [d.join("zed.exe"), d.join("zed.cmd")]);
     let installed = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).into_iter()

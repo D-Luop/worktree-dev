@@ -126,6 +126,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn host_paths() {
         assert_eq!(host_path("/home/u/w", Some("Ubuntu")), PathBuf::from(r"\\wsl.localhost\Ubuntu\home\u\w"));

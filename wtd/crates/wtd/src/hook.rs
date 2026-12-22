@@ -2,7 +2,7 @@
 //! `reviewing|reviewed`). Runs on every tool call of every agent, so it does the minimum: read the
 //! hook JSON, apply the status machine to the worktree's files, ping the daemon, exit 0.
 
-use std::io::{IsTerminal, Read, Write};
+use std::io::{IsTerminal, Read};
 use std::path::PathBuf;
 
 use serde::Deserialize;
@@ -112,9 +112,7 @@ fn run(args: &[String]) -> anyhow::Result<()> {
     }
     // Turn ended: ring the terminal bell so VSCode badges the session's tab while it's unfocused.
     if matches!(ev, Event::Stop | Event::Limited { .. }) {
-        if let Ok(mut con) = std::fs::OpenOptions::new().write(true).open("CONOUT$") {
-            let _ = con.write_all(b"\x07");
-        }
+        crate::sys::ring_terminal_bell();
     }
     Ok(())
 }

@@ -3,43 +3,27 @@
 //! A synchronous pipe handle serializes reads and writes, so a caller that both waits for pushes and
 //! sends requests should use two connections (see the tray).
 
-use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
-use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Serialize;
 use serde_json::Value;
 use wtd_core::protocol::{method, Request, ServerLine, PROTOCOL_VERSION};
 
-const ERROR_FILE_NOT_FOUND: i32 = 2;
-const ERROR_PIPE_BUSY: i32 = 231;
+use crate::ipc;
 
 pub struct Client {
-    reader: BufReader<File>,
-    writer: File,
+    reader: BufReader<ipc::Blocking>,
+    writer: ipc::Blocking,
     next_id: u64,
 }
 
 impl Client {
     /// Connect to the running daemon; `Ok(None)` when it isn't running.
     pub fn connect() -> Result<Option<Client>> {
-        let name = crate::paths::pipe_name();
-        let deadline = Instant::now() + Duration::from_secs(2);
-        loop {
-            match OpenOptions::new().read(true).write(true).open(&name) {
-                Ok(f) => {
-                    let writer = f.try_clone()?;
-                    return Ok(Some(Client { reader: BufReader::new(f), writer, next_id: 1 }));
-                }
-                Err(e) if e.raw_os_error() == Some(ERROR_FILE_NOT_FOUND) => return Ok(None),
-                // All instances busy: the daemon re-arms a new instance right after each accept.
-                Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) && Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(e) => return Err(e).context("connecting to the wtd daemon"),
-            }
-        }
+        let Some(s) = ipc::connect_blocking().context("connecting to the wtd daemon")? else { return Ok(None) };
+        let writer = s.try_clone()?;
+        Ok(Some(Client { reader: BufReader::new(s), writer, next_id: 1 }))
     }
 
     pub fn connect_required() -> Result<Client> {

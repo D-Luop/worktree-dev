@@ -3,7 +3,6 @@
 
 use std::num::NonZeroU16;
 use std::sync::mpsc;
-use std::time::Duration;
 
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -12,11 +11,10 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::Widget;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::windows::named_pipe::ClientOptions;
 use wtd_core::protocol::method;
 
 use crate::attach::{frame, F_DATA, F_EXIT, F_RESIZE};
-use crate::paths;
+use crate::ipc;
 
 pub enum Out {
     Data(Vec<u8>),
@@ -95,14 +93,7 @@ impl Session {
 }
 
 async fn pump(params: Value, out: mpsc::Sender<Out>, mut input: tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>) -> anyhow::Result<()> {
-    let name = paths::pipe_name();
-    let pipe = loop {
-        match ClientOptions::new().open(&name) {
-            Ok(p) => break p,
-            Err(e) if e.raw_os_error() == Some(231) => tokio::time::sleep(Duration::from_millis(20)).await,
-            Err(e) => anyhow::bail!("connecting to the daemon: {e}"),
-        }
-    };
+    let pipe = ipc::connect().await.map_err(|e| anyhow::anyhow!("connecting to the daemon: {e}"))?;
     let (r, mut w) = tokio::io::split(pipe);
     let mut rd = BufReader::new(r);
     let mut req = serde_json::to_vec(&json!({ "id": 1, "method": method::SESSION_ATTACH, "params": params }))?;

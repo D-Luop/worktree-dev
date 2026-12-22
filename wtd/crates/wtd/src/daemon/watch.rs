@@ -65,11 +65,11 @@ mod tests {
 
     #[test]
     fn filters_noise() {
-        assert!(relevant(Path::new(r"D:\w\src\app.ts")));
-        assert!(relevant(Path::new(r"D:\w\.claude\plans\active-plan.md")));
-        assert!(!relevant(Path::new(r"D:\w\node_modules\x\index.js")));
-        assert!(!relevant(Path::new(r"D:\w\web\.next\cache\a")));
-        assert!(!relevant(Path::new(r"D:\w\.claude-status")));
-        assert!(!relevant(Path::new(r"D:\w\Target\debug\x.exe")));
+        for ok in ["src/app.ts", ".claude/plans/active-plan.md"] {
+            assert!(relevant(&Path::new("w").join(ok)), "{ok}");
+        }
+        for noise in ["node_modules/x/index.js", "web/.next/cache/a", ".claude-status", "Target/debug/x"] {
+            assert!(!relevant(&Path::new("w").join(noise)), "{noise}");
+        }
     }
 }

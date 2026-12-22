@@ -7,6 +7,8 @@ pub mod git;
 pub mod scan;
 mod host;
 mod messages;
+#[cfg_attr(windows, path = "pty_windows.rs")]
+#[cfg_attr(unix, path = "pty_unix.rs")]
 mod pty;
 mod resources;
 mod store;
@@ -25,12 +27,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use tokio::sync::{broadcast, mpsc, Notify, Semaphore};
 use wtd_core::model::{Account, DiskUsage, GitState, Group, Metrics, Snapshot, Worktree, DEV_ID};
 use wtd_core::protocol::{method, HookParams, Push, Request, Response, ServerLine, SessionParams, PROTOCOL_VERSION};
 
-use crate::{client::Client, paths, win};
+use crate::{client::Client, ipc, paths, sys};
 
 const SCAN_EVERY: Duration = Duration::from_secs(10);
 const USAGE_EVERY: Duration = Duration::from_secs(60);
@@ -72,7 +73,7 @@ fn start() -> Result<i32> {
     let log = OpenOptions::new().create(true).append(true).open(&log_path)?;
     let mut cmd = Command::new(std::env::current_exe()?);
     cmd.args(["daemon", "run"]).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
-    win::spawn_detached(&mut cmd).context("starting the daemon")?;
+    sys::spawn_detached(&mut cmd).context("starting the daemon")?;
     for _ in 0..100 {
         if Client::connect()?.is_some() {
             println!("daemon started");
@@ -270,14 +271,7 @@ impl Daemon {
 }
 
 async fn serve(dev: PathBuf) -> Result<()> {
-    let name = paths::pipe_name();
-    let sa = win::owner_only_security_attributes() as usize;
-    let create = |first: bool| -> std::io::Result<NamedPipeServer> {
-        let mut o = ServerOptions::new();
-        o.first_pipe_instance(first).reject_remote_clients(true);
-        unsafe { o.create_with_security_attributes_raw(&name, sa as *mut std::ffi::c_void) }
-    };
-    let mut server = create(true).context("another wtd daemon is already running")?;
+    let mut listener = ipc::Listener::bind().context("another wtd daemon is already running")?;
 
     let (tx, _) = broadcast::channel(1024);
     let inner = Inner { store: store::Store::load(&dev), ..Default::default() };
@@ -299,9 +293,7 @@ async fn serve(dev: PathBuf) -> Result<()> {
     }
 
     loop {
-        server.connect().await?;
-        let conn = server;
-        server = create(false)?;
+        let conn = listener.accept().await?;
         let d = d.clone();
         tokio::spawn(async move {
             if let Err(e) = handle(d, conn).await {
@@ -317,7 +309,7 @@ fn line(msg: &ServerLine) -> Vec<u8> {
     s
 }
 
-async fn handle(d: Arc<Daemon>, conn: NamedPipeServer) -> Result<()> {
+async fn handle(d: Arc<Daemon>, conn: ipc::ServerStream) -> Result<()> {
     let id = d.next_conn.fetch_add(1, Ordering::Relaxed);
     let (r, mut w) = tokio::io::split(conn);
     let (out, mut out_rx) = mpsc::unbounded_channel::<Vec<u8>>();
@@ -1013,7 +1005,7 @@ fn stop_sessions(d: &Daemon, id: &str) -> u64 {
         n += 1;
     }
     for j in &jobs {
-        if !j.is_empty() && win::terminate_job(j).unwrap_or(false) {
+        if !j.is_empty() && sys::terminate_job(j).unwrap_or(false) {
             n += 1;
         }
     }
@@ -1075,7 +1067,9 @@ async fn jobs_loop(d: Arc<Daemon>) {
             eprintln!("[{}] running scheduled {} {:?}", now(), j.kind, j.args);
             let mut cmd = Command::new(exe);
             cmd.arg(&j.kind).args(&j.args).stdin(Stdio::null()).stdout(log.try_clone().map(Stdio::from).unwrap_or(Stdio::null())).stderr(Stdio::from(log));
-            let _ = win::no_window(&mut cmd).spawn();
+            if let Ok(mut c) = sys::no_window(&mut cmd).spawn() {
+                std::thread::spawn(move || c.wait()); // reap it
+            }
         }
     }
 }
@@ -1101,20 +1095,7 @@ pub fn fmt_local(epoch: i64) -> String {
     format!("{wd} {:02}:{:02}", rem / 3600, (rem % 3600) / 60)
 }
 
-/// Seconds the local clock is ahead of UTC.
-pub fn local_offset() -> i64 {
-    use windows_sys::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime};
-    let (mut l, mut u) = unsafe { (std::mem::zeroed(), std::mem::zeroed()) };
-    unsafe {
-        GetLocalTime(&mut l);
-        GetSystemTime(&mut u);
-    }
-    let secs = |t: &windows_sys::Win32::Foundation::SYSTEMTIME| t.wDay as i64 * 86400 + t.wHour as i64 * 3600 + t.wMinute as i64 * 60;
-    let mut off = secs(&l) - secs(&u);
-    if off > 14 * 3600 { off -= 86400 * ((off + 43200) / 86400); }   // month-boundary wrap
-    if off < -14 * 3600 { off += 86400 * ((-off + 43200) / 86400); }
-    off
-}
+pub use crate::sys::local_offset;
 
 #[cfg(test)]
 mod tests {

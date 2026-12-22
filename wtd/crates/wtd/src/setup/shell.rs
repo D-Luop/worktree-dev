@@ -45,7 +45,7 @@ pub fn msys(p: &Path) -> String {
 }
 
 pub fn shim(exe: &str, sub: &str) -> String {
-    format!("#!/usr/bin/env bash\nw={exe}\n[ -x \"$w\" ] && exec \"$w\" {sub} \"$@\"\necho \"wtd.exe not found at $w: run 'wtd setup --repair' (or reinstall WorkTreeDev)\" >&2; exit 1\n")
+    format!("#!/usr/bin/env bash\nw={exe}\n[ -x \"$w\" ] && exec \"$w\" {sub} \"$@\"\necho \"wtd not found at $w: run 'wtd setup --repair' (or reinstall WorkTreeDev)\" >&2; exit 1\n")
 }
 
 pub fn wtd_shim(exe: &str) -> String {
@@ -53,7 +53,7 @@ pub fn wtd_shim(exe: &str) -> String {
 }
 
 pub fn is_our_shim(text: &str) -> bool {
-    text.starts_with("#!/usr/bin/env bash") && text.contains("wtd.exe")
+    text.starts_with("#!/usr/bin/env bash") && (text.contains("wtd.exe") || text.contains("/wtd\n") || text.contains("/wtd \"$@\""))
 }
 
 pub fn completion_loader(script: &str) -> String {
@@ -117,6 +117,8 @@ mod tests {
         let s = shim("/d/dev/.wtd/bin/wtd.exe", "repo add");
         assert!(s.starts_with("#!/usr/bin/env bash\nw=/d/dev/.wtd/bin/wtd.exe\n[ -x \"$w\" ] && exec \"$w\" repo add \"$@\"\n"));
         assert!(is_our_shim(&s) && is_our_shim(&wtd_shim("/d/x/wtd.exe")));
+        assert!(is_our_shim(&shim("/home/u/wd/.wtd/bin/wtd", "agent")) && is_our_shim(&wtd_shim("/home/u/wd/.wtd/bin/wtd")));
+        assert!(!is_our_shim("#!/usr/bin/env bash\nexec /home/u/dev/.wtd/scripts/agent.sh\n"));
         assert!(!is_our_shim("#!/bin/sh\necho hi\n"));
     }
 

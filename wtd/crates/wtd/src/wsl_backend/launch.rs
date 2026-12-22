@@ -153,7 +153,7 @@ pub fn launch(dev: &Path, distro: &str, o: Opts) -> Result<i32> {
     }
     let env = super::session_env(crate::session_env::current(), &vars);
     let args = super::login_args(distro, Some(&e.wsl_path), &argv);
-    let (cols, rows) = crate::attach::console_size().unwrap_or((120, 30));
+    let (cols, rows) = crate::console::size().unwrap_or((120, 30));
     // wsl.exe's own cwd doesn't matter (--cd sets the Linux one); a local folder avoids a UNC cwd
     let win_cwd = crate::paths::home_dir().unwrap_or_else(|_| dev.to_path_buf());
     let params = json!({

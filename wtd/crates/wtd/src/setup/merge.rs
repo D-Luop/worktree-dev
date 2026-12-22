@@ -55,7 +55,7 @@ pub fn render_hooks(template: &str, dev: &str, hooks_dir: &str, exe: &str) -> Re
 
 fn is_our_command(cmd: &str) -> bool {
     ["wt-status.sh", "plan-nudge.sh", "plan-hint.sh"].iter().any(|s| cmd.contains(s))
-        || (cmd.contains("wtd.exe") && cmd.contains(" hook "))
+        || crate::paths::is_wtd_hook(cmd)
 }
 
 /// A hook entry `{matcher?, hooks: [{command}]}` that runs one of our commands.

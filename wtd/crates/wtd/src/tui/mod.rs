@@ -25,7 +25,7 @@ use wtd_core::status::Status;
 
 use crate::changes::{self, FileDiff, Summary};
 use crate::client::Client;
-use crate::{new, paths, repos, win};
+use crate::{new, paths, repos, sys};
 use session::Session;
 
 const ACCENT: Color = Color::Rgb(0x4a, 0xa3, 0xff);
@@ -266,7 +266,7 @@ impl App {
         self.status = format!("starting {id}…");
         let (tx, dev, slug, name) = (self.bg_tx.clone(), self.dev.clone(), slug.to_string(), name.to_string());
         std::thread::spawn(move || {
-            let out = win::no_window(Command::new(paths::wtd_exe()).args(["agent", &slug, &name]))
+            let out = sys::no_window(Command::new(paths::wtd_exe()).args(["agent", &slug, &name]))
                 .current_dir(&dev).env("WTD_DETACH", "1").stdin(Stdio::null()).output();
             let err = match out {
                 Ok(o) if o.status.success() => None,
@@ -424,7 +424,7 @@ impl App {
             },
             Form::ConfirmStop(id) => {
                 if matches!(k.code, KeyCode::Char('y') | KeyCode::Char('Y')) {
-                    let _ = win::no_window(Command::new(paths::wtd_exe()).args(["stop", &id])).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+                    let _ = sys::no_window(Command::new(paths::wtd_exe()).args(["stop", &id])).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
                     self.status = format!("stopped {id}");
                     if self.session.as_ref().is_some_and(|s| s.id == id) {
                         self.session = None;

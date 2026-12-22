@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use wtd_core::model::Platform;
 use wtd_core::protocol::method;
 
-use crate::win;
+use crate::sys;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -97,7 +97,7 @@ fn hints(t: &Tools) -> Vec<String> {
 
 /// Run to completion, killing it after `timeout` (a distro that hangs on boot mustn't hang us).
 fn output_within(mut cmd: Command, timeout: Duration) -> Result<(bool, Vec<u8>)> {
-    win::no_window(&mut cmd);
+    sys::no_window(&mut cmd);
     let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
     let mut stdout = child.stdout.take().unwrap();
     let reader = std::thread::spawn(move || {
