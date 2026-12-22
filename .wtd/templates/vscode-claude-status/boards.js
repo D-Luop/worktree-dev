@@ -57,7 +57,7 @@ class Boards {
     for (const w of rows) {
       const b = boards[w.slug];
       w.item = b && b.key ? read(path.join(w.path, ITEM_FILE)) : '';
-      if (fs.existsSync(path.join(w.path, REVIEW_FILE))) { w.section = 'pr-reviews'; sections[w.section] = { label: 'PR reviews' }; continue; }
+      if (!w.peer && fs.existsSync(path.join(w.path, REVIEW_FILE))) { w.section = 'pr-reviews'; sections[w.section] = { label: 'PR reviews' }; continue; }
       w.section = b && b.key ? 'project:' + b.key : w.slug;
       const s = sections[w.section] = sections[w.section] || { label: b && b.key ? labels[b.key] : w.slug };
       if (!b) continue;
@@ -85,7 +85,7 @@ class Boards {
 
   // what a worktree could be linked to: not closed, not someone else's, not linked to another worktree
   pickable(items, rows) {
-    const taken = new Set(rows.map((r) => read(path.join(r.path, ITEM_FILE))).filter(Boolean));
+    const taken = new Set(rows.filter((r) => !r.peer).map((r) => read(path.join(r.path, ITEM_FILE))).filter(Boolean));
     return items.filter((i) => !i.item_id || (!taken.has(i.item_id) && !this.closed[i.item_id] && (i.mine || !(i.assignees || []).length)));
   }
 
@@ -159,7 +159,7 @@ class Boards {
   async _refreshPrs(rows) {
     if (!this._due('prs', TTL.prs)) return false;
     const by = {};
-    for (const r of rows.filter((x) => x.branch && !/^wsl:/.test(x.platform || ''))) { const o = await this._origin(r.path); if (o) (by[o.owner] = by[o.owner] || []).push({ r, o }); }
+    for (const r of rows.filter((x) => x.branch && !x.peer && !/^wsl:/.test(x.platform || ''))) { const o = await this._origin(r.path); if (o) (by[o.owner] = by[o.owner] || []).push({ r, o }); }
     const done = await Promise.all(Object.entries(by).map(async ([owner, ws]) => {
       const d = await this._gh(owner, '{' + ws.map(({ r, o }, i) => 'p' + i + ':repository(owner:"' + o.owner + '",name:"' + o.name + '"){pullRequests(headRefName:' + JSON.stringify(r.branch) + ',first:10,orderBy:{field:CREATED_AT,direction:DESC}){nodes{number url state merged}}}').join(' ') + '}');
       let ch = false;

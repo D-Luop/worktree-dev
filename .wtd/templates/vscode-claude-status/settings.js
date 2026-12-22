@@ -32,7 +32,7 @@ class SettingsPanel {
   post(m) { if (this.panel) this.panel.webview.postMessage(m); }
 
   // a daemon push (accounts/daemon state) → keep the page current while it's open
-  onDaemonChange() { if (this.panel) this.post({ type: 'live', daemon: this._daemonState(), usage: this._usage(), update: this.d.daemon && this.d.daemon.update }); }
+  onDaemonChange() { if (this.panel) this.post({ type: 'live', daemon: this._daemonState(), usage: this._usage(), update: this.d.daemon && this.d.daemon.update, peers: this.d.daemon && this.d.daemon.peers }); }
 
   _daemonState() { return { installed: this.d.daemonInstalled(), running: !!(this.d.daemon && this.d.daemon.running) }; }
   _usage() { return (this.d.daemon && this.d.daemon.accounts) || []; }
@@ -65,11 +65,11 @@ class SettingsPanel {
       this.wtd(['repo', 'config']).catch(() => ({})),
       this.wtd(['custom', 'ls']).catch(() => ({})),
       this.wtd(['update', 'status']).catch(() => null),
-      this.wtd(['platforms'].concat(refreshPlatforms ? ['--refresh'] : [])).catch(() => []),
+      this.wtd(['platforms'].concat(refreshPlatforms ? ['--refresh'] : [])).then((l) => l.filter((p) => p.kind !== 'peer')).catch(() => []),
       this.wtd(['config', 'platform']).catch(() => ({})),
       this.wtd(['migrate', 'scan']).catch((e) => ({ error: e.message })),
     ]);
-    this.post({ type: 'data', repos, accounts, env, config, custom, update, platforms, platformConfig, installs, os: process.platform, daemon: this._daemonState(), usage: this._usage() });
+    this.post({ type: 'data', repos, accounts, env, config, custom, update, platforms, platformConfig, installs, peers: (this.d.daemon && this.d.daemon.peers) || [], os: process.platform, daemon: this._daemonState(), usage: this._usage() });
   }
 
   terminal(name, env, command, why) {
@@ -115,6 +115,12 @@ class SettingsPanel {
       case 'boardSet': return run(['board', 'set', m.slug, m.value || '--clear']);
       case 'baseSet': return run(['repo', 'set-base', m.slug, m.value || '--clear']);
       case 'reviewFor': return run(['account', 'review-for', m.owner, m.value || '--clear']);
+
+      // --- peers ---
+      case 'peerDetect': return run(['peer', 'detect'], null, false);
+      case 'peerAdd': return run(['peer', 'add', m.name, '--'].concat(m.command));
+      case 'peerRm': return run(['peer', 'rm', m.name]);
+      case 'peerRetry': return run(['peer', 'retry', m.name], null, false);
 
       // --- worktrees of another install ---
       case 'migratePick': {
@@ -315,6 +321,7 @@ function settingsHtml() {
     <a data-to="guardrails"><i class="codicon codicon-shield"></i>PR guardrails</a>
     <a data-to="custom"><i class="codicon codicon-extensions"></i>Customizations</a>
     <a data-to="platforms"><i class="codicon codicon-vm"></i>Platforms</a>
+    <a data-to="peers"><i class="codicon codicon-remote"></i>Other side</a>
     <a data-to="github"><i class="codicon codicon-github"></i>GitHub</a>
     <a data-to="daemon"><i class="codicon codicon-server-process"></i>Daemon<span id="navTray"> &amp; tray</span></a>
     <a data-to="updates"><i class="codicon codicon-cloud-download"></i>Updates</a>
@@ -641,6 +648,23 @@ function settingsHtml() {
       + '</div></div>';
   }
 
+  // ---------- Peers ----------
+  function peersSection(){
+    const l=D.peers||[], res=ui.results.peers, b=busy('peers'), dis=b?' disabled':'';
+    const STATE={connected:['ok','pass','connected'],connecting:['','loading','connecting…'],offline:['','debug-disconnect','not connected'],unusable:['warn','warning','can’t be used']};
+    const card=p=>{ const s=STATE[p.state]||STATE.offline; return '<div class="card"><div class="hd"><div class="ico">'+ico(p.platform==='windows'?'window':'terminal-linux')+'</div><div class="main"><div class="name">'+esc(p.name)
+      + '<span class="chip '+s[0]+'">'+ico(s[1],p.state==='connecting'?'spin':'')+s[2]+'</span>'+(p.state==='connected'?'<span class="chip">'+p.worktrees+' worktree'+(p.worktrees===1?'':'s')+'</span>':'')+'</div>'
+      + '<div class="sub" title="'+esc((p.command||[]).join(' '))+'">'+(p.detail?esc(p.detail):'<span class="mono">'+esc(p.dev_root||(p.command||[]).join(' '))+'</span>'+(p.version?' · '+esc(p.version):''))+'</div></div><div class="acts">'
+      + (p.state==='connected'?'':'<button class="secondary" data-act="peerRetry" data-n="'+esc(p.name)+'">'+ico('plug')+'Connect</button>')
+      + '<button class="icon danger" title="Remove" data-act="peerRm" data-n="'+esc(p.name)+'"'+dis+'>'+ico('trash')+'</button></div></div></div>'; };
+    const found=(ui.peersFound||[]).filter(f=>!f.added&&!l.some(p=>p.name===f.name));
+    return l.map(card).join('')
+      + found.map((f,i)=>'<div class="card"><div class="hd"><div class="ico">'+ico('search')+'</div><div class="main"><div class="name">'+esc(f.name)+'<span class="chip">found</span></div><div class="sub mono">'+esc(f.command.join(' '))+'</div></div><div class="acts"><button class="primary" data-act="peerAdd" data-i="'+i+'"'+dis+'>'+ico('add')+'Add</button></div></div></div>').join('')
+      + (res?'<div class="note '+(res.ok?'ok':'err')+'"><div>'+res.html+'</div></div>':'')
+      + '<button class="secondary" data-act="peerDetect"'+dis+'>'+ico(b?'loading':'search',b?'spin':'')+'Look for one</button>'
+      + '<div class="help">Its worktrees join the roster with a badge. Only the command shown is run, and nothing listens on the network. Removing it here changes nothing on its side. CPU and memory stay per side.</div>';
+  }
+
   // ---------- GitHub ----------
   function githubSection(){
     const g=D.env.github||{};
@@ -713,6 +737,7 @@ function settingsHtml() {
       + section('defaults','settings','Defaults','Which login each kind of work uses unless you choose otherwise.', defaultsSection())
       + section('migrate','history','Migrate','Bring over the worktrees and history of another install on this machine.', migrateSection())
       + section('platforms','vm','Platforms','Run a worktree on Windows or inside a WSL distro (its own clone in the distro’s filesystem). Pick per session in New Session; set the defaults here.', platformsSection())
+      + section('peers','remote','Other side','A second WorkTreeDev on this machine (Windows from WSL, or a WSL distro from Windows), managed from here too.', peersSection())
       + section('github','github','GitHub','Used to list issues and project items in New Session.', githubSection())
       + section('daemon','server-process',HOST(D)==='Linux'?'Daemon':'Daemon & tray','', daemonSection())
       + section('updates','cloud-download','Updates','', updatesSection());
@@ -805,6 +830,9 @@ function settingsHtml() {
     else if(a==='reposDirPick') send({op:'reposDirPick'});
     else if(a==='reposDirClear') send({op:'reposDirClear'});
     else if(a==='migrateLink'||a==='migrateUnlink'||a==='migratePick'){ ui.busy.migrate=true; delete ui.results.migrate; render(); send({op:a, key:'migrate', dir:b.dataset.dir}); }
+    else if(a==='peerRetry') send({op:'peerRetry', key:'peers', name:b.dataset.n});
+    else if(a==='peerDetect'||a==='peerRm'||a==='peerAdd'){ const f=a==='peerAdd'?(ui.peersFound||[]).filter(f=>!f.added&&!(D.peers||[]).some(p=>p.name===f.name))[+b.dataset.i]:{name:b.dataset.n};
+      ui.busy.peers=true; delete ui.results.peers; render(); send({op:a, key:'peers', name:f.name, command:f.command}); }
     else if(a==='platformsRefresh') send({op:'platformsRefresh'});
     else if(a==='grSave'){ delete ui.results[k]; send({op:'guardSave', key:k, slug:b.dataset.slug, value:grValue(ui.forms[k])}); }
     else if(a==='grReset'){ delete ui.forms[k]; delete ui.results[k]; send({op:'guardSave', key:k, slug:b.dataset.slug, value:null}); }
@@ -816,7 +844,7 @@ function settingsHtml() {
   });
 
   // nav highlight follows scroll
-  function spy(){ const ids=['repos','guardrails','custom','accounts','defaults','migrate','platforms','github','daemon','updates']; let cur=ids[0];
+  function spy(){ const ids=['repos','guardrails','custom','accounts','defaults','migrate','platforms','peers','github','daemon','updates']; let cur=ids[0];
     for(const id of ids){ const s=document.getElementById(id); if(s && s.getBoundingClientRect().top<120) cur=id; }
     document.querySelectorAll('nav a').forEach(a=>a.classList.toggle('on', a.dataset.to===cur)); }
   window.addEventListener('scroll', spy, {passive:true});
@@ -827,7 +855,7 @@ function settingsHtml() {
       // fresh server state for collapsed cards; an open form keeps its unsaved edits across reloads
       Object.keys(ui.forms).forEach(k=>{ if((k.startsWith('repo:') && k!=='repo:+' || k.startsWith('gr:')) && !ui.open[k]) delete ui.forms[k]; });
       render(); }
-    else if(m.type==='live'){ if(D){ D.daemon=m.daemon; D.usage=m.usage; if(m.update) D.update=m.update; render(); } }
+    else if(m.type==='live'){ if(D){ D.daemon=m.daemon; D.usage=m.usage; if(m.peers) D.peers=m.peers; if(m.update) D.update=m.update; render(); } }
     else if(m.type==='log'){ (ui.logs[m.key]=ui.logs[m.key]||[]).push(m.line); if(ui.logs[m.key].length>200) ui.logs[m.key].shift();
       render(); }
     else if(m.type==='done'){
@@ -849,6 +877,10 @@ function settingsHtml() {
         else { ui.fields[k]=(m.result&&m.result.fields)||[]; const s=ui.forms[k].issueSource; if(!s.statusField){ const f=ui.fields[k].find(x=>/status/i.test(x.name))||ui.fields[k][0]; if(f) s.statusField=f.name; } delete ui.results[k]; } }
       else if(m.op==='guardSave'){ ui.results[k]=m.ok?{ok:true,html:'Saved.'}:{ok:false,html:esc(m.error)}; if(m.ok) delete ui.forms[k]; }
       else if(m.op==='customApply'){ ui.busy[k]=false; }
+      else if(k==='peers'){ if(m.op!=='peerRetry') ui.busy.peers=false;
+        if(!m.ok) ui.results.peers={ok:false,html:esc(m.error)};
+        else if(m.op==='peerDetect'){ ui.peersFound=m.result||[]; if(!ui.peersFound.some(f=>!f.added)) ui.results.peers={ok:true,html:ui.peersFound.length?'Nothing new found.':'None found. If it is installed somewhere else, add it in a terminal: <span class="mono">wtd peer add name -- path/to/wtd bridge --start</span>'}; }
+        else if(m.op==='peerAdd'&&m.result&&!m.result.ok) ui.results.peers={ok:false,html:'Added, but it doesn’t answer yet: '+esc(m.result.error)}; }
       else if(k==='migrate'){ ui.busy.migrate=false; const r=m.result||{}, miss=r.missing_repos||[];
         if(!m.ok) ui.results.migrate=m.cancelled?null:{ok:false,html:esc(m.error)};
         else ui.results.migrate={ok:true,html:m.op==='migrateUnlink'?'Undone. Its worktrees are untouched.':'Migrated '+r.active+' active and '+r.archived+' archived worktrees.'+(miss.length?' Add these repos before opening theirs: '+miss.map(esc).join(', ')+'.':'')}; }

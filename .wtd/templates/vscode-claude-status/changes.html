@@ -711,6 +711,7 @@
     if (m.type === 'tests') { if (hideTests === !!m.hide) return; hideTests = !!m.hide; renderSide(); renderDiff(true); }
     else if (m.type === 'clear') {
       list = null; diff = null; previews = []; clearDoc();
+      document.querySelector('#empty div').textContent = m.text || 'Open a session to see its commits and changes here.';
       renderList(); renderTabs(); dvEl.innerHTML = '';
     }
     else if (m.type === 'list') {

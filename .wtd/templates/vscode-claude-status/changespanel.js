@@ -18,6 +18,7 @@ const gp = require('./gitparse.js');
 const { baseRef, revUri } = require('./gitview.js');
 const wsl = require('./wslpath.js');
 const pvs = require('./previews.js');
+const peers = require('./peers.js');
 const { render } = require('./markdown.js');
 
 const WORKING = '~working';
@@ -122,6 +123,8 @@ class ChangesPanel {
     const created = await this.ensure();
     if (same && !created) return;
     const wt = this.dev._wtPath(slug, name);
+    const why = peers.noFiles(this.dev._row(slug, name));
+    if (why) { this.target = null; this._unwatch(); this._post({ type: 'clear', text: why }); return; }   // not the last one's changes
     if (!fs.existsSync(path.join(wt, '.git'))) return;
     this.target = { slug, name, wt }; this.sel = null; this._shown = null;
     this._pvIds = ''; this._pvId = null; this._pvSent = ''; this._pvText = null;
@@ -165,7 +168,7 @@ class ChangesPanel {
   _watchTarget() {
     this._unwatch();
     const t = this.target; if (!t) return;
-    if (wsl.fromUnc(t.wt)) return;   // no change notifications over UNC: the daemon's git pushes refresh it
+    if (wsl.fromUnc(t.wt) || wsl.windowsWorktree(t.wt)) return;   // no change notifications over UNC: the daemon's git pushes refresh it
     try {
       const w = fs.watch(t.wt, { recursive: true }, (ev, file) => {
         if (file && IGNORE.test(String(file))) return;

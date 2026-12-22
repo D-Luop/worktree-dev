@@ -9,6 +9,7 @@ const { ChangesPanel } = require('./changespanel.js');   // the commits/diff vie
 const { SettingsPanel } = require('./settings.js');   // the WorkTreeDev Settings editor tab
 const { ResourcesPanel } = require('./resources.js'); // per-session CPU / memory / disk editor tab
 const { Boards } = require('./boards.js');   // roster sections from GitHub projects
+const peers = require('./peers.js');
 const wsl = require('./wslpath.js');   // WSL worktrees: git and shells through wsl.exe
 
 const STATUS_FILE = '.claude-status';
@@ -218,6 +219,7 @@ class DaemonClient {
     this.accounts = [];
     this.metrics = null;
     this.groups = [];     // user-defined roster groups, in display order
+    this.peers = [];      // other daemons whose worktrees are shown here
     this.messages = [];   // agent messages still in flight (pending approval / queued)
     this.update = null;   // `wtd update status` (installed builds: available / staged / applied)
     this.wantMetrics = false;   // the daemon samples resources only while a client asks for them
@@ -300,6 +302,7 @@ class DaemonClient {
         this.metrics = m.snapshot.metrics || null;
         this.groups = m.snapshot.groups || [];
         this.messages = m.snapshot.messages || [];
+        this.peers = m.snapshot.peers || [];
         this.onChange('fleet'); this.onChange('accounts'); this.onChange('metrics'); this.onChange('messages');
         break;
       case 'upsert': {
@@ -314,6 +317,7 @@ class DaemonClient {
       case 'metrics': this.metrics = m.metrics; this.onChange('metrics'); break;
       case 'groups': this.groups = m.groups || []; this.onChange('fleet'); break;
       case 'messages': this.messages = m.messages || []; this.onChange('messages'); break;
+      case 'peers': this.peers = m.peers || []; this.onChange('peers'); break;
       case 'update': this.update = m.update; this.onChange('update'); break;
       case 'shutdown': break;   // the pipe closes next → 'daemon' change
     }
@@ -366,6 +370,13 @@ class DevSummaryProvider {
     this._asstTerm = null;        // the pinned assistant session's Terminal (focus instead of duplicate)
     this._term = null;            // the pinned plain terminal's Terminal (focus instead of duplicate)
     this._preview = {};           // roster key -> its previews (previews.js scan)
+  }
+  // a click on a worktree whose peer isn't connected
+  _peerAway(name) {
+    const p = (this.daemon.peers || []).find((x) => x.name === name) || {};
+    vscode.window.showInformationMessage(name + ' isn’t connected' + (p.detail ? ': ' + p.detail : '') + '.', 'Connect').then((c) => {
+      if (c) this.daemon.request('peer.retry', { name }).catch(() => {});
+    });
   }
   _row(slug, name) { return this.daemon && this.daemon.wts.get(slug + '/' + name); }
   // a WSL worktree's folder is its \\wsl.localhost view (the daemon sends it as the row's path)
@@ -434,15 +445,16 @@ class DevSummaryProvider {
   // the target, since the source is usually exhausted), and otherwise writes a handoff brief that the
   // relaunched agent starts from.
   switchAccount(slug, name) {
-    const cur = this._bindingAccount(slug, name);
-    wtdRun(['account', 'ls', '--json'], { timeout: 15000 }, (e, so) => {
+    const row = this._row(slug, name), peer = peers.split(slug).peer;   // a peer's session uses the peer's logins
+    const cur = peer ? (row && row.account) || 'default' : this._bindingAccount(slug, name);
+    wtdRun((peer ? ['peer', 'run', peer, '--'] : []).concat(['account', 'ls', '--json']), { timeout: 15000 }, (e, so) => {
       let list = [];
       try { list = JSON.parse(so); } catch {}
       if (e || !Array.isArray(list)) { vscode.window.showErrorMessage('account switch: could not list accounts' + (e ? ': ' + e.message : '')); return; }
       const label = (a) => a.provider === 'codex' ? 'codex:' + a.name : a.name;
-      const best = this._pickSwitchTarget(cur);
+      const best = peer ? null : this._pickSwitchTarget(cur);
       const items = list.filter((a) => a.logged_in && label(a) !== cur).map((a) => {
-        const util = a.provider === 'claude' ? this._utilOf(a.name) : null;
+        const util = a.provider === 'claude' && !peer ? this._utilOf(a.name) : null;
         const sameChat = a.provider === 'claude' && !cur.startsWith('codex:');
         return {
           label: (a.provider === 'codex' ? '$(hubot) ' : '$(sparkle) ') + a.name + (label(a) === best ? '  $(star-full) most headroom' : ''),
@@ -478,7 +490,7 @@ class DevSummaryProvider {
   _relaunch(slug, name, after) {
     const key = this._key(slug, name);
     wtdRun(['agent', 'stop', slug, name], { timeout: 15000 }, () => {
-      const t = this._terms.get(key) || vscode.window.terminals.find((x) => termName(x) === name);
+      const t = this._terms.get(key) || vscode.window.terminals.find((x) => termName(x) === peers.tabName(slug, name));
       if (t) { try { t.dispose(); } catch {} this._terms.delete(key); }
       setTimeout(() => {
         this.openOrFocus(slug, name);
@@ -499,13 +511,15 @@ class DevSummaryProvider {
     // Only reuse a LIVE terminal. After a window reload the tab may be revived but its agent/claude
     // process already exited (exitStatus set) — reusing it would focus a dead tab that never relaunches.
     if (!t || t.exitStatus !== undefined) {
-      t = vscode.window.terminals.find((x) => termName(x) === name && x.exitStatus === undefined);
+      t = vscode.window.terminals.find((x) => termName(x) === peers.tabName(slug, name) && x.exitStatus === undefined);
     }
     if (t && t.exitStatus === undefined) { branch = inMap ? 'reuse-map' : 'reuse-byname'; t.show(); }
     else {
+      const row = this._row(slug, name);
+      if (row && row.unreachable) { this._peerAway(row.peer); return; }
       branch = 'create';
-      disposeDeadTerminals(name);   // reap reload-orphaned dead tabs so they can't be focused instead
-      const nm = name;   // tab = worktree name only (no slug, no status glyph — status shows in the roster)
+      disposeDeadTerminals(peers.tabName(slug, name));   // reap reload-orphaned dead tabs so they can't be focused instead
+      const nm = peers.tabName(slug, name);   // tab = worktree name only (no slug, no status glyph — status shows in the roster)
       t = vscode.window.createTerminal({ name: nm, location: { viewColumn: vscode.ViewColumn.One },
         env: wtdTermEnv(), shellPath: wtdExe(), shellArgs: ['agent', slug, name] });
       t.show();
@@ -670,7 +684,7 @@ class DevSummaryProvider {
     const prompt = 'Start this plan step: ' + title + ' — when it lands, tick it in .claude/plans/active-plan.md.';
     const send = (term) => { term.show(); term.sendText(prompt, true); this._current = term; };
     let t = this._terms.get(key);
-    if (!t || t.exitStatus !== undefined) t = vscode.window.terminals.find((x) => termName(x) === name && x.exitStatus === undefined);
+    if (!t || t.exitStatus !== undefined) t = vscode.window.terminals.find((x) => termName(x) === peers.tabName(slug, name) && x.exitStatus === undefined);
     if (t && t.exitStatus === undefined) { this._terms.set(key, t); send(t); }
     else {
       this.openOrFocus(slug, name);                     // launches `agent <slug> <name>`
@@ -702,7 +716,8 @@ class DevSummaryProvider {
     }
     const it = await vscode.window.showQuickPick(items, { title: 'Ticket · ' + id, placeHolder: 'The agent reads .claude-ticket.md instead of querying GitHub' });
     if (!it) return;
-    const file = info && info.path;
+    const row0 = this._row(slug, name);
+    const file = info && info.path && (row0 && row0.peer ? row0.path && path.join(row0.path, '.claude-ticket.md') : info.path);   // the peer names it its own way
     const openIt = () => file && fs.existsSync(file) && vscode.window.showTextDocument(vscode.Uri.file(file), { viewColumn: vscode.ViewColumn.Two, preview: true });
     if (it.act === 'open') return openIt();
     if (it.act === 'itemOff') { this.boards.setItem(row.path, null); await wtdJson(['ticket', 'unlink', id]).catch(() => {}); return this._postRoster(); }
@@ -758,12 +773,13 @@ class DevSummaryProvider {
       sh = vscode.window.terminals.find((x) => termName(x) === this._shellName(slug, name) && x.exitStatus === undefined);
       if (!sh) {
         // a WSL worktree's shell is a login shell inside its distro, never a Windows one
-        const inWsl = wsl.wslShell(this._row(slug, name));
+        // (and a peer's runs on the peer's side)
+        const row = this._row(slug, name), inWsl = peers.shell(row, IS_WIN);
         const wt = this._wtPath(slug, name);
-        if (!inWsl && !fs.existsSync(wt)) return;
+        if ((row && row.unreachable) || (!inWsl && !fs.existsSync(wt))) return;
         sh = vscode.window.createTerminal(Object.assign({ name: this._shellName(slug, name), location: vscode.TerminalLocation.Panel,
           iconPath: new vscode.ThemeIcon('terminal') },
-          inWsl || { cwd: wt, env: wtdTermEnv(slug), shellPath: bashShell(), shellArgs: ['-l', '-i'] }));
+          inWsl || { cwd: wt, env: row && row.peer ? undefined : wtdTermEnv(slug), shellPath: bashShell(), shellArgs: ['-l', '-i'] }));
       }
       this._shells.set(key, sh);
     }
@@ -801,7 +817,7 @@ class DevSummaryProvider {
     const under = (p) => { if (!p) return false; const a = path.resolve(p).toLowerCase(), b = path.resolve(wt).toLowerCase(); return a === b || a.startsWith(b + path.sep); };
     for (const x of vscode.window.terminals) {
       const n = termName(x);
-      if (n === this._shellName(slug, name) || (!t && n === name && !others.has(x))) kill.add(x);
+      if (n === this._shellName(slug, name) || (!t && n === peers.tabName(slug, name) && !others.has(x))) kill.add(x);
       // any other shell sitting in the folder (e.g. a duplicate revived after a reload) holds it too
       const cwd = (x.shellIntegration && x.shellIntegration.cwd) || (x.creationOptions && x.creationOptions.cwd);
       if (cwd && under(typeof cwd === 'string' ? cwd : cwd.fsPath)) kill.add(x);
@@ -831,8 +847,8 @@ class DevSummaryProvider {
     if (!t || termName(t) === ASST_NAME || termName(t) === TERM_NAME) return null;
     for (const [k, v] of this._terms) if (v === t) return k;
     const n = termName(t);   // a reload-revived tab we didn't create this run: match by name
-    if (this.daemon) for (const w of this.daemon.wts.values()) if (w.slug && w.name === n && w.id !== '_dev') return this._key(w.slug, w.name);
-    for (const k of Object.keys(this._preview)) if (k.split('\x01')[1] === n) return k;
+    if (this.daemon) for (const w of this.daemon.wts.values()) if (w.slug && peers.tabName(w.slug, w.name) === n && w.id !== '_dev') return this._key(w.slug, w.name);
+    for (const k of Object.keys(this._preview)) if (peers.tabName(...k.split('\x01')) === n) return k;
     return null;
   }
 
@@ -860,7 +876,7 @@ class DevSummaryProvider {
       docked = Promise.resolve(this.changes && this.changes.follow(s, n)).catch(() => {}).then(() => mine && this._current === t && this._showShell(s, n, t)).catch(() => {}); }
     for (const [k, v] of this._terms) if (v === t) { this.clearUnread(k); return docked; }
     // also match a reload-revived terminal by name
-    for (const k of Object.keys(this._unread)) { const name = k.split('')[1]; if (this._unread[k] && termName(t) === name) { this.clearUnread(k); return docked; } }
+    for (const k of Object.keys(this._unread)) { if (this._unread[k] && termName(t) === peers.tabName(...k.split('\x01'))) { this.clearUnread(k); return docked; } }
     return docked;
   }
 
@@ -1292,9 +1308,9 @@ class DevSummaryProvider {
     for (const w of this.daemon.wts.values()) {
       if (w.kind === 'dev') continue;   // the assistant has its own pinned row
       const slug = w.slug, name = w.name;
-      rows.push({ id: w.id, path: w.path, group: w.group || null, parent: w.parent || null, slug, name, status: w.status === 'none' ? '' : w.status, dirty: !!(w.git && w.git.dirty), ahead: (w.git && w.git.ahead) || 0,
-                  branch: (w.git && w.git.branch) || '', plan: w.plan_title || '', account: w.account || '', live: !!w.live, kind: w.kind || '', program: w.program || '', platform: w.platform || 'windows', msgPending: pendingFrom[w.id] || 0, limitResetsAt: w.limit_resets_at || 0, ticket: ticketOf(w.path) });
-      if (w.status === 'hold') { try { rows[rows.length - 1].since = Math.floor(fs.statSync(path.join(w.path, '.claude-status')).mtimeMs / 1000); } catch {} }
+      rows.push({ id: w.id, path: w.path || this._wtPath(slug, name), peer: w.peer || '', unreachable: !!w.unreachable, badge: peers.badge(w), group: w.group || null, parent: w.parent || null, slug, name, status: w.status === 'none' ? '' : w.status, dirty: !!(w.git && w.git.dirty), ahead: (w.git && w.git.ahead) || 0,
+                  branch: (w.git && w.git.branch) || '', plan: w.plan_title || '', account: w.account || '', live: !!w.live, kind: w.kind || '', program: w.program || '', platform: w.platform || 'windows', msgPending: pendingFrom[w.id] || 0, limitResetsAt: w.limit_resets_at || 0, ticket: w.peer ? null : ticketOf(w.path) });
+      if (w.status === 'hold' && !w.peer) { try { rows[rows.length - 1].since = Math.floor(fs.statSync(path.join(w.path, '.claude-status')).mtimeMs / 1000); } catch {} }
       if (w.live) live.add(slug + '-' + name);
     }
     return { rows, live };
@@ -1319,9 +1335,10 @@ class DevSummaryProvider {
       if (w.status === 'input' && prev !== undefined && prev !== 'input' && key !== curKey) this._unread[key] = true;
       this._lastStatus[key] = w.status;
       w.unread = !!this._unread[key];
-      w.preview = this._scanPreviews(w.slug, w.name).length > 0;   // 🖼 on the row
+      // a peer's files can be slow to read: its previews are looked up when it's opened
+      w.preview = w.peer ? !!this._preview[key] : this._scanPreviews(w.slug, w.name).length > 0;   // 🖼 on the row
       w.active = live.has(w.slug + '-' + w.name);   // has a live tmux session (vs. closed/inactive)
-      w.current = !!cur && (curKey ? key === curKey : termName(cur) === w.name);   // focused session
+      w.current = !!cur && (curKey ? key === curKey : termName(cur) === peers.tabName(w.slug, w.name));   // focused session
     }
     // pinned assistant row state: live if a terminal named "assistant" exists; selected if it's focused.
     // Unread works exactly like a worktree row: the assistant's status sentinel (in the dev base) flips
@@ -1707,7 +1724,8 @@ class DevSummaryProvider {
   }
 
   function wtRow(w, child){
-    const s=SMAP[w.status]||['','No status','circle-outline','var(--vscode-descriptionForeground)'];
+    const s=w.unreachable ? ['','not connected to '+w.peer+' (as last seen)','debug-disconnect','var(--vscode-descriptionForeground)']
+      : SMAP[w.status]||['','No status','circle-outline','var(--vscode-descriptionForeground)'];
     const g=GLYPH[w.status]||GLYPH.stopped;
     const git=(w.ahead?'<span class="ahead" title="'+w.ahead+' unpushed commit(s)">↑'+w.ahead+'</span>':'')+(w.dirty?'<span class="dirty" title="uncommitted changes">●</span>':'');
     const acctName = (w.account||'').replace(/^codex:/,'');
@@ -1715,7 +1733,7 @@ class DevSummaryProvider {
       : (multiAcct && w.active && w.account && w.account!=='default') ? '<span class="badge" title="Claude account">'+esc(w.account)+'</span>' : '';
     const role = w.kind==='delegate' ? '<span class="badge" title="Delegator for '+esc(w.name)+': keeps its docs and research, and starts worktrees">delegator</span>' : '';
     const distro = (w.platform||'').indexOf('wsl:')===0 ? w.platform.slice(4) : '';
-    const plat = distro ? '<span class="badge" title="Runs in WSL ('+esc(distro)+')">🐧 WSL</span>' : '';
+    const plat = w.badge ? '<span class="badge" title="'+esc(w.badge.tip)+'">'+esc(w.badge.text)+'</span>' : distro ? '<span class="badge" title="Runs in WSL ('+esc(distro)+')">🐧 WSL</span>' : '';
     const lim = w.status==='limited' ? limTxt(w.limitResetsAt) : '';
     const tip = w.slug+'/'+w.name+' — '+s[1]+(lim?' · '+lim:'')+(distro?' · WSL '+distro:'')+(w.active?' · live session':'')+(w.branch?' · '+w.branch:'')+(w.plan?'\\n'+w.plan:'')+'\\nclick to open';
     const drag = groupsData && canEditGroups;
@@ -1723,7 +1741,7 @@ class DevSummaryProvider {
     const tkIco = !tk ? 'link' : tk.kind==='issue' ? (tk.state==='CLOSED'?'issue-closed':'issue-opened') : (tk.state==='MERGED'?'git-merge':'git-pull-request');
     return '<div class="row wt'+(child?' child':'')+(w.active?' live':'')+(w.unread?' unread':'')+(w.current?' current':'')+'" data-id="'+esc(w.id||'')+'" data-slug="'+esc(w.slug)+'" data-name="'+esc(w.name)+'" data-glyph="'+g+'" title="'+esc(tip)+'"'+(drag?' draggable="true"':'')+'>'
       +'<span class="st" style="color:'+s[3]+'">'+ico(s[2])+'</span>'
-      +'<span class="nm">'+esc(w.name)+'</span>'+(groupsData&&w.kind!=='delegate'?'<span class="rb" title="repository">'+esc(w.slug)+'</span>':'')+role+plat+acct
+      +'<span class="nm">'+esc(w.name)+'</span>'+(groupsData&&w.kind!=='delegate'?'<span class="rb" title="repository">'+esc(w.slug.split('@')[0])+'</span>':'')+role+plat+acct
       +(lim?'<span class="badge" style="color:'+s[3]+'" title="'+esc(lim)+'">'+esc(lim.replace(/^limit · /,''))+'</span>':'')
       +(w.msgPending?'<i class="codicon codicon-comment-unresolved msgp" title="'+w.msgPending+' message'+(w.msgPending===1?'':'s')+' from this agent awaiting your approval — click to review"></i>':'')
       +(w.preview?'<i class="codicon codicon-file-media pv" title="Previews: open them in the Changes panel"></i>':'')
@@ -2142,11 +2160,16 @@ async function newSessionWizard(dev) {
         active: (i) => st.repo && i.repo && i.repo.slug === st.repo.slug });
       if (!it) return; if (it === BACK) { st.step = 1; continue; }
       if (it.add) { dev._openSettings && dev._openSettings(); return; }
-      st.plan = !!it.plan; st.repo = it.repo || null; st.item = null; st.platform = null;
+      st.plan = !!it.plan; st.repo = it.repo || null; st.item = null; st.platform = null; st.peer = null;
       if (!st.plan) {
         const p = await pickPlatform(st.repo, platformsP, platformCfgP);
         if (!p) return; if (p === BACK) continue;
-        st.platform = p.id;
+        st.platform = p.id; st.peer = null;
+        if (p.kind === 'peer') {
+          const there = await onPeer(p.peer, st);
+          if (!there) return; if (there === BACK) continue;
+          st.peer = p.peer; st.account = there.account;
+        }
       }
       st.step = st.plan ? 4 : 3; continue;
     }
@@ -2189,7 +2212,7 @@ async function newSessionWizard(dev) {
         selection: st.item || st.plan ? undefined : [proposed.length, proposed.length],
         validate: (x) => {
           const bad = validBranch(x); if (bad) return bad;
-          const id = (st.plan ? 'plan' : st.repo.slug) + '/' + x.trim();
+          const id = (st.plan ? 'plan' : st.repo.slug + (st.peer ? '@' + st.peer : '')) + '/' + x.trim();
           if (dev.daemon && dev.daemon.wts.has(id)) return { message: 'A worktree with this name exists — Enter opens it', severity: vscode.InputBoxValidationSeverity.Warning };
           return null;
         } });
@@ -2219,17 +2242,36 @@ async function pickPlatform(repo, platformsP, cfgP) {
   const source = repo && repo.platform ? 'default for ' + repo.slug : cfg && cfg.default_platform && cfg.default_platform !== 'windows' ? 'global default' : '';
   for (;;) {
     const items = list.map((p) => ({
-      label: (p.kind === 'wsl' ? '$(terminal-linux) ' + p.distro : p.kind === 'linux' ? '$(terminal-linux) Linux' : '$(window) Windows') + (p.ok ? '' : ' $(circle-slash)'),
-      description: [p.id === want && source ? source : '', p.default_user ? 'as ' + p.default_user : '',
-        ['git', 'claude', 'codex'].filter((t) => p.tools && p.tools[t]).join(' · ')].filter(Boolean).join(' · '),
+      label: (p.kind === 'peer' ? '$(remote) ' + p.peer : p.kind === 'wsl' ? '$(terminal-linux) ' + p.distro : p.kind === 'linux' ? '$(terminal-linux) Linux' : '$(window) Windows') + (p.ok ? '' : ' $(circle-slash)'),
+      description: [p.id === want && source ? source : '', p.kind === 'peer' ? 'the other WorkTreeDev' : '', p.default_user ? 'as ' + p.default_user : '',
+        ['git', 'claude', 'codex'].filter((t) => p.kind !== 'peer' && p.tools && p.tools[t]).join(' · ')].filter(Boolean).join(' · '),
       detail: p.ok ? undefined : (p.hints || []).join(' · ') || 'not available',
       p,
     }));
     const it = await wizardPick({ title: 'New Session', step: 2, total: 4, placeholder: 'Run it on which platform?', items, active: (i) => i.p.id === want });
     if (!it || it === BACK) return it;
     if (it.p.ok) return it.p;
-    vscode.window.showWarningMessage(it.p.id + ' isn’t ready: ' + ((it.p.hints || [])[0] || 'not available'));
+    if (it.p.kind === 'peer') wtdRun(['peer', 'retry', it.p.peer]);
+    vscode.window.showWarningMessage((it.p.peer || it.p.id) + ' isn’t ready: ' + ((it.p.hints || [])[0] || 'not available'));
   }
+}
+
+// A session on a peer uses the repos and logins over there. → { account } | BACK | undefined
+async function onPeer(peer, st) {
+  const ask = (...a) => wtdJson(['peer', 'run', peer, '--'].concat(a));
+  let repos, accts;
+  try { [repos, accts] = await Promise.all([ask('repo', 'ls', '--json'), ask('account', 'ls', '--json')]); }
+  catch (e) { vscode.window.showWarningMessage(e.message); return BACK; }
+  if (!repos.some((r) => r.slug === st.repo.slug)) {
+    vscode.window.showWarningMessage(st.repo.slug + ' isn’t set up on ' + peer + ' yet. Add it there (Settings → Repositories), then try again.');
+    return BACK;
+  }
+  const usable = accts.filter((a) => a.logged_in);
+  const same = usable.find((a) => a.provider === st.account.provider && a.name === st.account.name);
+  if (same || usable.length < 2) return { account: same || usable[0] || null };
+  const it = await wizardPick({ title: 'New Session', step: 2, total: 4, placeholder: st.account.name + ' isn’t logged in on ' + peer + '. Which account there?',
+    items: usable.map((a) => ({ label: (a.provider === 'claude' ? '$(sparkle) ' : '$(symbol-misc) ') + a.name, description: [a.email, a.plan].filter(Boolean).join(' · '), a })) });
+  return !it || it === BACK ? it : { account: it.a };
 }
 
 // branches on origin, newest first (for "Existing branch…")
@@ -2249,14 +2291,23 @@ async function pickBranch(dev, slug) {
   return it.branch;
 }
 
+// archived worktrees here and on connected peers
+async function archivedEverywhere(dev) {
+  const up = (dev.daemon.peers || []).filter((p) => p.state === 'connected').map((p) => p.name);
+  const all = await Promise.all([wtdJson(['archive', '--list'])].concat(up.map((n) =>
+    wtdJson(['peer', 'run', n, '--', 'archive', '--list']).then((l) => l.map((a) => ({ slug: a.slug + '@' + n, name: a.name })), () => []))));
+  return all.flat();
+}
+
 async function launchSession(dev, st) {
-  const slug = st.plan ? 'plan' : st.delegate ? 'delegate' : st.repo.slug, name = st.branch;
+  const at = st.peer ? '@' + st.peer : '';   // on a peer: `wtd agent app@windows …` runs it there
+  const slug = (st.plan ? 'plan' : st.delegate ? 'delegate' : st.repo.slug) + at, name = st.branch;
   const id = slug + '/' + name;
   if (dev.daemon && dev.daemon.wts.has(id)) { dev.openOrFocus(slug, name); return; }
   const args = [];
   if (st.account) args.push('--account', st.account.provider === 'codex' ? 'codex:' + st.account.name : st.account.name);
-  if (st.platform) args.push('--platform', st.platform);
-  const onWsl = !!st.platform && st.platform.startsWith('wsl:');
+  if (st.platform && !st.peer) args.push('--platform', st.platform);
+  const onWsl = !!st.peer || (!!st.platform && st.platform.startsWith('wsl:'));
   if (st.item) {
     let detail = null;
     if (st.item.number && st.item.repo) detail = await wtdJson(['issues', 'show', st.item.repo, String(st.item.number)]).catch(() => null);
@@ -2267,7 +2318,7 @@ async function launchSession(dev, st) {
     if (st.item.number && st.item.repo) args.push('--ticket', st.item.repo + '#' + st.item.number);
     if (st.item.item_id) args.push('--project-item', st.item.item_id);
   }
-  const t = vscode.window.createTerminal({ name, location: { viewColumn: vscode.ViewColumn.One }, env: wtdTermEnv(), shellPath: wtdExe(),
+  const t = vscode.window.createTerminal({ name: peers.tabName(slug, name), location: { viewColumn: vscode.ViewColumn.One }, env: wtdTermEnv(), shellPath: wtdExe(),
     shellArgs: ['agent', slug, name].concat(args) });
   dev._terms.set(dev._key(slug, name), t); dev._current = t;
   t.show();
@@ -2280,7 +2331,7 @@ async function launchSession(dev, st) {
     if (t.exitStatus === undefined && dev._current === t) dev._focusSession(t, dev.onTermActive(t));
     if (st.group && dev.daemon && dev.daemon.running) dev.daemon.request('group.assign', { worktree: id, group: st.group }).catch(() => {});
     if (st.item && st.item.item_id) {
-      wtdJson(['issues', 'start', slug, st.item.item_id]).then((r) => { if (r && r.moved) vscode.window.setStatusBarMessage('$(project) Moved the card to ' + r.to, 5000); },
+      wtdJson(['issues', 'start', st.repo.slug, st.item.item_id]).then((r) => { if (r && r.moved) vscode.window.setStatusBarMessage('$(project) Moved the card to ' + r.to, 5000); },
         (e) => vscode.window.showWarningMessage('Couldn’t move the project card: ' + e.message));
     }
   };
@@ -2324,13 +2375,13 @@ function activate(context) {
   let settings = null;
   dev.daemon = new DaemonClient((kind, wt, prev) => {
     // folder colours: refresh just the worktree whose status changed
-    if (kind === 'fleet' && wt && (!prev || prev.status !== wt.status)) provider.refresh(vscode.Uri.file(wt.path));
+    if (kind === 'fleet' && wt && (!prev || prev.status !== wt.status) && wt.path) provider.refresh(vscode.Uri.file(wt.path));
     if (kind === 'fleet' && wt && dev.gitView) dev.gitView.onWorktree(wt, prev);
     if (kind === 'fleet' && wt && dev.changes) dev.changes.onWorktree(wt, prev);
     // after a reload the restored session terminal is active before the fleet is known, so nothing
     // could match it to a worktree then; dock its shell + Changes once the first snapshot lands
     if (kind === 'fleet' && !wt && !dev._dockedOnce && vscode.window.activeTerminal) { dev._dockedOnce = true; dev.onTermActive(vscode.window.activeTerminal); }
-    if (settings && (kind === 'daemon' || kind === 'accounts')) settings.onDaemonChange();
+    if (settings && (kind === 'daemon' || kind === 'accounts' || kind === 'peers')) settings.onDaemonChange();
     if (kind === 'release' && wt) { dev.releaseWorktree(wt).catch(() => {}); return; }
     if (kind === 'messages') { dev._onMessages(); kick('fleet'); }
     if (kind === 'update') { dev._onUpdate(); if (settings) settings.onDaemonChange(); }
@@ -2389,7 +2440,7 @@ function activate(context) {
   // ctrl+v in a focused session → image-aware paste (see DevSummaryProvider.smartPaste)
   context.subscriptions.push(vscode.commands.registerCommand('claudeStatus.smartPaste', () => dev.smartPaste()));
   context.subscriptions.push(vscode.commands.registerCommand('claudeStatus.reopenArchived', async () => {
-    const it = await vscode.window.showQuickPick(wtdJson(['archive', '--list']).then((l) => l.map((a) => ({ label: a.name, description: a.slug, a }))),
+    const it = await vscode.window.showQuickPick(archivedEverywhere(dev).then((l) => l.map((a) => ({ label: a.name, description: a.slug, a }))),
       { title: 'Reopen an archived worktree', placeHolder: 'Its branch, notes and conversation come back', matchOnDescription: true });
     if (it) dev.openOrFocus(it.a.slug, it.a.name);
   }));
