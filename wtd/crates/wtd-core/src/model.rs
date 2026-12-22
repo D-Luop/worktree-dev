@@ -22,19 +22,32 @@ pub enum WorktreeKind {
     Dev,
 }
 
-/// Where a worktree's files and processes live. Serialized as `windows` or `wsl:<distro>`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+/// Where a worktree's files and processes live. Serialized as `windows`, `linux` or `wsl:<distro>`.
+/// A daemon calls its own machine `windows` / `linux`; `wsl:<distro>` is how a Windows daemon names
+/// the worktrees of a distro (whose own daemon calls them `linux`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Platform {
-    #[default]
     Windows,
+    Linux,
     Wsl(String),
 }
 
+impl Default for Platform {
+    fn default() -> Self {
+        Platform::host()
+    }
+}
+
 impl Platform {
+    /// The machine this build runs on.
+    pub const fn host() -> Platform {
+        if cfg!(windows) { Platform::Windows } else { Platform::Linux }
+    }
+
     pub fn distro(&self) -> Option<&str> {
         match self {
             Platform::Wsl(d) => Some(d),
-            Platform::Windows => None,
+            _ => None,
         }
     }
 
@@ -47,6 +60,7 @@ impl std::fmt::Display for Platform {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Platform::Windows => f.write_str("windows"),
+            Platform::Linux => f.write_str("linux"),
             Platform::Wsl(d) => write!(f, "wsl:{d}"),
         }
     }
@@ -59,6 +73,9 @@ impl std::str::FromStr for Platform {
         let s = s.trim();
         if s.eq_ignore_ascii_case("windows") {
             return Ok(Platform::Windows);
+        }
+        if s.eq_ignore_ascii_case("linux") {
+            return Ok(Platform::Linux);
         }
         match s.split_once(':') {
             Some((k, d)) if k.eq_ignore_ascii_case("wsl") && valid_distro(d) => Ok(Platform::Wsl(d.to_string())),
@@ -364,10 +381,10 @@ mod tests {
         assert_eq!("Windows".parse::<Platform>().unwrap(), Platform::Windows);
         assert_eq!("wsl:Ubuntu-24.04".parse::<Platform>().unwrap(), Platform::Wsl("Ubuntu-24.04".into()));
         assert_eq!(" WSL:Debian ".parse::<Platform>().unwrap(), Platform::Wsl("Debian".into()));
-        for bad in ["", "wsl", "wsl:", "wsl:a b", "wsl:x;rm", "linux", "mac"] {
+        for bad in ["", "wsl", "wsl:", "wsl:a b", "wsl:x;rm", "mac"] {
             assert!(bad.parse::<Platform>().is_err(), "{bad} should be rejected");
         }
-        for s in ["windows", "wsl:Ubuntu"] {
+        for s in ["windows", "linux", "wsl:Ubuntu"] {
             assert_eq!(s.parse::<Platform>().unwrap().to_string(), s);
         }
     }
@@ -384,12 +401,12 @@ mod tests {
             "plan_title": null, "last_activity": 0
         }))
         .unwrap();
-        assert_eq!(w.platform, Platform::Windows);
+        assert_eq!(w.platform, Platform::host());
         assert_eq!(w.wsl_path, None);
         let v = serde_json::to_value(Worktree { platform: Platform::Wsl("Ubuntu".into()), wsl_path: Some("/home/u/x".into()), ..Default::default() }).unwrap();
         assert_eq!(v["platform"], "wsl:Ubuntu");
         assert_eq!(v["wsl_path"], "/home/u/x");
-        assert_eq!(serde_json::to_value(Worktree::default()).unwrap()["platform"], "windows");
+        assert_eq!(serde_json::to_value(Worktree::default()).unwrap()["platform"], Platform::host().to_string());
     }
 
     #[test]

@@ -18,6 +18,7 @@ pub mod guard;
 pub mod handoff;
 pub mod hook;
 pub mod ipc;
+pub mod isolated;
 pub mod issues;
 pub mod limit;
 pub mod mcp;

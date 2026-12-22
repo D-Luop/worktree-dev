@@ -19,7 +19,26 @@ dev root. Each repo is stored once as a bare clone.
 | Platform | How it runs | Setup |
 |---|---|---|
 | **Windows** (primary) | `wtd.exe` is a background daemon plus CLI. Sessions are hosted in pseudo-consoles, so they survive VS Code reloads. The VS Code extension talks to the daemon over a named pipe. | [README-windows.md](README-windows.md) |
-| Linux / WSL / macOS | The original bash tooling: one tmux session per worktree, with diff and commit panes. The Windows panel features below aren't there yet; a Rust sibling of the daemon is planned. | `make install` |
+| Linux / WSL / macOS | The original bash tooling: one tmux session per worktree, with diff and commit panes. | `make install` |
+| Linux / WSL, **preview** | The same daemon, CLI and panel as Windows, built natively. So far only as a side-by-side install; not tried on macOS. | [below](#side-by-side-install) |
+
+### Side-by-side install
+
+An isolated install keeps everything in one folder, so it can run next to another worktree-dev without
+either noticing: its own daemon, its own VS Code extension, its own commands. It writes nothing to
+`~/.local/bin`, `~/.claude/settings.json` or your shell profile. Sessions get its hooks in place of your
+global ones; your other Claude settings still apply.
+
+```sh
+cargo build --release --manifest-path wtd/Cargo.toml
+wtd/target/release/wtd setup --isolated next --dev-root ~/wtd-next   # again to update it
+code --install-extension ~/wtd-next/worktree-dev-next.vsix
+code -n ~/wtd-next
+```
+
+The panel (*Dev workflow summary (next)*) only appears in windows opened on that folder. In a shell, its
+commands are in `~/wtd-next/.wtd/commands`. To remove it, run `~/wtd-next/.wtd/commands/wtd daemon stop`,
+`code --uninstall-extension local.claude-status-next`, and delete the folder.
 
 The command names are the same on both: `agent`, `archive`, `review`, `ask`, `account`, `ref`, and
 so on. On Windows each one is a `wtd.exe` subcommand (`wtd agent …`), with `~/.local/bin` shims so

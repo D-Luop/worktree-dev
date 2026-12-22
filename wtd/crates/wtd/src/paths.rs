@@ -83,9 +83,10 @@ impl Layout {
 
     pub fn with_dev(dev: Option<PathBuf>) -> Self {
         Layout {
+            // an isolated install runs its own copies, never the installed program's
+            dev_source: std::env::var("WTD_DEV_SOURCE").is_ok_and(|v| v == "1") || dev.as_deref().and_then(crate::isolated::name).is_some(),
             dev,
             current: program_dir().join("current"),
-            dev_source: std::env::var("WTD_DEV_SOURCE").is_ok_and(|v| v == "1"),
         }
     }
 
@@ -159,9 +160,10 @@ pub fn user_name() -> String {
 /// The daemon's endpoint: a named pipe, or a socket under `~/.local/state/wtd` (not `$XDG_RUNTIME_DIR`:
 /// hooks, services and `wsl.exe` calls don't all have it, and every one must find the same daemon).
 /// `WTD_PIPE` overrides the name so a test daemon (with its own `WTD_DEV`) can run beside the real one
-/// without touching it.
+/// without touching it; an isolated install has its own name (see [`crate::isolated`]).
 pub fn pipe_name() -> String {
-    let name = std::env::var("WTD_PIPE").ok().filter(|p| !p.is_empty());
+    let isolated = || Some(format!("wtd-{}", crate::isolated::name(&dev_root().ok()?)?));
+    let name = std::env::var("WTD_PIPE").ok().filter(|p| !p.is_empty()).or_else(isolated);
     if cfg!(windows) {
         return name.map(|p| format!(r"\\.\pipe\{p}")).unwrap_or_else(|| wtd_core::protocol::pipe_name(&user_name()));
     }

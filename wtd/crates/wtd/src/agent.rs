@@ -408,9 +408,15 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
     let started_from = delegator_of(dev, std::env::var("WTD_WORKTREE").ok().as_deref(), &std::env::current_dir()?);
     let id = format!("{slug}/{name}");
     let platform = platforms::choose(platforms::existing_platform(dev, &id), platform, &id, || platforms::resolve_for(dev, &slug, None))?;
+    if platform != Platform::host() && !platform.is_wsl() {
+        bail!("this machine is '{}', not '{platform}'", Platform::host());
+    }
     if let Platform::Wsl(distro) = &platform {
+        if cfg!(unix) {
+            bail!("already on Linux: drop --platform {platform}");
+        }
         if paths::repo_less(&slug) {
-            bail!("planning agents and delegators run on Windows (drop --platform {platform})");
+            bail!("planning agents and delegators run on this machine (drop --platform {platform})");
         }
         let o = wsl_backend::launch::Opts {
             slug, name, from, account, issue, ticket, launch_agent, pmode, detach, prompt, parent, ref_tokens, started_from,
@@ -578,7 +584,10 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
     std::env::set_var("WTD_SESSION", &session);
     std::env::set_var("WTD_WORKTREE", &id);
     // custom tools (.wtd/custom/tools, …/repos/<slug>/tools) on the session's PATH
-    let tools = crate::custom::tool_dirs(dev, &slug);
+    let mut tools = crate::custom::tool_dirs(dev, &slug);
+    if crate::isolated::name(dev).is_some() {
+        tools.push(crate::isolated::commands_dir(dev));
+    }
     if !tools.is_empty() {
         let cur = std::env::var_os("PATH").unwrap_or_default();
         let joined = std::env::join_paths(tools.iter().cloned().chain(std::env::split_paths(&cur)))?;
@@ -603,7 +612,9 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
         v
     } else {
         let cfg = acct.claude_dir.clone().unwrap_or(paths::home_dir()?.join(".claude"));
-        let mut v = vec!["claude".to_string(), "--permission-mode".into(), pmode];
+        let mut v = vec!["claude".to_string()];
+        v.extend(crate::isolated::claude_args(dev, &cfg)?);
+        v.extend(["--permission-mode".to_string(), pmode]);
         if fresh {
             let id = uuid4();
             wt::write_state(dev, "session-ids", &key, &id)?;
@@ -716,7 +727,9 @@ pub fn assistant_main(args: &[String]) -> Result<i32> {
     std::env::set_var("WTD_SESSION", "assistant");
     std::env::set_var("WTD_WORKTREE", wtd_core::model::DEV_ID);
     let mut hargs = vec!["--kind".to_string(), "assistant".into(), "--account".into(), account.clone().unwrap_or_else(|| "default".into()), "--".into(),
-        "claude".into(), "--permission-mode".into(), pmode, "--append-system-prompt".into(), ASSISTANT_PROMPT.into()];
+        "claude".into()];
+    hargs.extend(crate::isolated::claude_args(&dev, &cfg)?);
+    hargs.extend(["--permission-mode".to_string(), pmode, "--append-system-prompt".into(), ASSISTANT_PROMPT.into()]);
     hargs.extend(claude_session_args(&dev, "assistant", &dev, &cfg)?);
     crate::attach::host_main(&hargs)
 }

@@ -1,8 +1,8 @@
 //! `wtd setup`: install, repair or uninstall WorkTreeDev for this user — everything
 //! `.wtd/scripts/install.sh` did, without bash, jq or cargo. Steps keep install.sh's letters.
 
-mod merge;
-mod shell;
+pub(crate) mod merge;
+pub(crate) mod shell;
 mod wsl;
 
 use std::io::{BufRead, Write};
@@ -16,6 +16,7 @@ use crate::program::{copy_tree, place_file};
 use crate::{codex, paths, program, repos, settings, tray, sys};
 
 const USAGE: &str = "usage: wtd setup [--dev-root <dir>] [--repair] [--uninstall [--keep-data]] [--from <payload dir>] [--yes] [--skip <step,…>]
+       wtd setup --isolated <name> --dev-root <dir>   a side-by-side install that touches nothing outside <dir>
        wtd setup --wsl <distro> [--skip <step,…>]   wire a WSL distro's Claude/Codex to this wtd.exe (steps wsl-c, wsl-mcp, wsl-a)
   steps: a (shims, PATH, completion)  a2 (binaries)  b (dependency check)  c (Claude status hooks)
          d (VS Code extension)  d2 (VS Code user settings)  e (statusline)  f (attribution)
@@ -34,6 +35,7 @@ struct Opts {
     yes: bool,
     skip: Vec<String>,
     wsl: Option<String>,
+    isolated: Option<String>,
 }
 
 fn parse(args: &[String]) -> Result<Opts> {
@@ -45,6 +47,7 @@ fn parse(args: &[String]) -> Result<Opts> {
             "--dev-root" => o.dev_root = Some(paths::normalize(&val("--dev-root")?)),
             "--from" => o.from = Some(paths::normalize(&val("--from")?)),
             "--wsl" => o.wsl = Some(val("--wsl")?),
+            "--isolated" => o.isolated = Some(val("--isolated")?),
             "--skip" => o.skip.extend(val("--skip")?.split(',').map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty())),
             "--repair" => o.repair = true,
             "--uninstall" => o.uninstall = true,
@@ -59,6 +62,9 @@ fn parse(args: &[String]) -> Result<Opts> {
     }
     if o.wsl.is_some() && (o.uninstall || o.from.is_some()) {
         bail!("--wsl can't be combined with --uninstall or --from");
+    }
+    if o.isolated.is_some() && (o.uninstall || o.from.is_some() || o.wsl.is_some() || o.dev_root.is_none()) {
+        bail!("--isolated needs --dev-root <dir>, and can't be combined with --uninstall, --from or --wsl");
     }
     if o.uninstall && (o.repair || o.from.is_some()) {
         bail!("--uninstall can't be combined with --repair or --from");
@@ -122,10 +128,24 @@ pub fn main(args: &[String]) -> Result<i32> {
     };
     let exe = std::env::current_exe()?;
     let exe_dir = exe.parent().context("exe has no folder")?.to_path_buf();
-    let layout = resolve_layout(&opts, &dev, &exe_dir)?;
+    let isolated = opts.isolated.clone().or_else(|| crate::isolated::name(&dev));
+    if let Some(name) = &isolated {
+        if opts.uninstall {
+            bail!("{} is an isolated install: stop its daemon (`wtd daemon stop`) and delete the folder", dev.display());
+        }
+        let src = crate::isolated::source().context("--isolated copies its program files from a checkout: run the wtd built in one")?;
+        std::fs::create_dir_all(dev.join(".wtd").parent().unwrap())?;
+        crate::isolated::create(&src, &dev, name)?;
+    }
+    let layout = match &isolated {
+        Some(_) => Layout { bin: dev.join(".wtd").join("bin"), assets: dev.join(".wtd"), dev_mode: true },
+        None => resolve_layout(&opts, &dev, &exe_dir)?,
+    };
     let mut s = Setup { opts, home, dev, layout, exe_dir, failed: vec![] };
     if let Some(distro) = s.opts.wsl.clone() {
         s.wsl(&distro)?;
+    } else if let Some(name) = isolated {
+        s.install_isolated(&name)?;
     } else if s.opts.uninstall {
         s.uninstall()?;
     } else {
@@ -228,6 +248,17 @@ fn write_text(p: &Path, text: &str) -> Result<()> {
     std::fs::rename(&tmp, p).with_context(|| format!("writing {}", p.display()))
 }
 
+/// [`write_text`] for a script that must be runnable.
+fn write_program(p: &Path, text: &str) -> Result<()> {
+    write_text(p, text)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(())
+}
+
 impl Setup {
     fn skipped(&self, step: &str) -> bool {
         self.opts.skip.iter().any(|s| s == step)
@@ -281,6 +312,46 @@ impl Setup {
         Ok(())
     }
 
+    /// Everything inside the dev root; nothing under the home folder is written.
+    fn install_isolated(&mut self, name: &str) -> Result<()> {
+        println!("==> isolated install '{name}': everything stays in {}", self.dev.display());
+        std::fs::create_dir_all(paths::state_dir(&self.dev).join("sessions"))?;
+        for d in ["repos", "worktrees", "refs"] {
+            std::fs::create_dir_all(self.dev.join(d))?;
+        }
+        self.step("a2", "binaries", Self::binaries);
+        self.step("a", "commands", |s| {
+            let dir = crate::isolated::commands_dir(&s.dev);
+            let exe = shell::msys(&s.layout.exe());
+            for (n, sub) in shell::SHIMS {
+                write_program(&dir.join(n), &shell::shim(&exe, sub))?;
+            }
+            write_program(&dir.join("wtd"), &shell::wtd_shim(&exe))?;
+            println!("    {} commands in {}", shell::SHIMS.len() + 1, dir.display());
+            Ok(())
+        });
+        self.step("b", "dependency check", |s| {
+            s.deps();
+            Ok(())
+        });
+        self.step("d", "VS Code extension", |s| {
+            let out = s.dev.join(format!("worktree-dev-{name}.vsix"));
+            let build = s.layout.template("vscode-claude-status").join("build-vsix.py");
+            let ok = ["python3", "python", "py"].iter().filter_map(|p| find_on_path(p)).any(|py| {
+                quiet(Command::new(py).arg(&build).args(["--instance", name, "--out"]).arg(&out)).status().is_ok_and(|s| s.success())
+            });
+            if !ok {
+                bail!("{} failed (it needs python 3 and node)", build.display());
+            }
+            println!("    built {} — it only shows up in windows opened on {}", out.display(), s.dev.display());
+            println!("    install it with: code --install-extension \"{}\"", out.display());
+            Ok(())
+        });
+        self.step("i", "commit-msg / pre-push hooks + git perf config on registered repos", Self::repo_hooks);
+        self.step("j", "dev-root VS Code settings", Self::dev_root_vscode);
+        Ok(())
+    }
+
     // --- A2: binaries ----------------------------------------------------------------------------------
 
     /// Dev mode: a fresh build (the exe running this) is copied into `<dev>/.wtd/bin`. Live sessions,
@@ -298,7 +369,7 @@ impl Setup {
             return Ok(());
         }
         std::fs::create_dir_all(&bin)?;
-        if self.layout.exe().is_file() {
+        if self.layout.exe().is_file() && crate::isolated::name(&self.dev).is_none() {
             let _ = quiet(Command::new(self.layout.exe()).args(["tray", "--quit"])).status();
         }
         for exe in [crate::paths::EXE, crate::paths::TRAY_EXE] {
@@ -322,9 +393,9 @@ impl Setup {
         std::fs::create_dir_all(&bin)?;
         let exe = shell::msys(&self.layout.exe());
         for (name, sub) in shell::SHIMS {
-            write_text(&bin.join(name), &shell::shim(&exe, sub))?;
+            write_program(&bin.join(name), &shell::shim(&exe, sub))?;
         }
-        write_text(&bin.join("wtd"), &shell::wtd_shim(&exe))?;
+        write_program(&bin.join("wtd"), &shell::wtd_shim(&exe))?;
         println!("    shimmed {} commands in {} -> {}", shell::SHIMS.len() + 1, bin.display(), self.layout.exe().display());
 
         let bashrc = self.home.join(".bashrc");
@@ -365,14 +436,23 @@ impl Setup {
 
     fn deps(&mut self) {
         let mut missing = vec![];
-        for (name, hint, required) in [
+        let windows = [
             ("git", "winget install Git.Git", true),
             ("code", "winget install Microsoft.VisualStudioCode", true),
             ("claude", "irm https://claude.ai/install.ps1 | iex   (PowerShell)", true),
             ("jq", "winget install jqlang.jq   (the statusline uses it)", false),
             ("node", "winget install OpenJS.NodeJS.LTS", false),
             ("delta", "winget install dandavison.delta   (nicer diffs)", false),
-        ] {
+        ];
+        let linux = [
+            ("git", "sudo apt install -y git", true),
+            ("code", "run this from a VS Code terminal", true),
+            ("claude", "curl -fsSL https://claude.ai/install.sh | bash", true),
+            ("jq", "sudo apt install -y jq   (the statusline uses it)", false),
+            ("node", "https://nodejs.org", false),
+            ("delta", "https://github.com/dandavison/delta   (nicer diffs)", false),
+        ];
+        for (name, hint, required) in if cfg!(windows) { windows } else { linux } {
             match (find_on_path(name), required) {
                 (Some(_), _) => println!("    ok: {name}"),
                 (None, true) => {

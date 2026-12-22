@@ -141,6 +141,9 @@ pub fn running_cached() -> Vec<String> {
 /// The distro a `wtd.exe` started through WSL interop was called from: `WSL_DISTRO_NAME` (forwarded
 /// by the WSLENV our sessions set), else the `\\wsl.localhost\<distro>\…` cwd interop gives us.
 pub fn caller_distro() -> Option<String> {
+    if cfg!(unix) {
+        return None; // the distro's own wtd: its paths are already right
+    }
     std::env::var("WSL_DISTRO_NAME")
         .ok()
         .filter(|d| !d.is_empty())

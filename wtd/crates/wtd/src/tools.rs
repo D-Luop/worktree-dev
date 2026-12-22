@@ -27,7 +27,9 @@ pub fn ask_main(args: &[String]) -> Result<i32> {
     );
     let claude = crate::run::command_for("claude");
     let mut c = Command::new(&claude.0);
-    c.args(&claude.1).current_dir(dev.join(".wtd").join("expert"));
+    let cfg = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).map_or_else(|| paths::home_dir().map(|h| h.join(".claude")), Ok)?;
+    c.args(&claude.1).args(crate::isolated::claude_args(&dev, &cfg)?);
+    c.current_dir(dev.join(".wtd").join("expert"));
     let question = args[1..].join(" ");
     if question.trim().is_empty() {
         c.arg(format!("{base}\n\nAsk me anything about this repo — I'll ground every answer in it."));

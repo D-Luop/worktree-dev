@@ -54,6 +54,9 @@ fn run(args: &[String]) -> anyhow::Result<()> {
             input = serde_json::from_str(&buf).unwrap_or_default();
         }
     }
+    if word == "session-start" {
+        return crate::isolated::session_start(&paths::dev_root()?);
+    }
     // Claude: tool_input.file_path. Codex edits through apply_patch: the path is inside the patch.
     let mut path = input
         .tool_input

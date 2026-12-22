@@ -30,7 +30,8 @@ fn agent() -> ureq::Agent {
 }
 
 fn file_url(url: &str) -> Option<PathBuf> {
-    let rest = url.strip_prefix("file:///").or_else(|| url.strip_prefix("file://"))?;
+    let drive_slash = if cfg!(windows) { "file:///" } else { "file://" }; // file:///D:/x, file:///home/x
+    let rest = url.strip_prefix(drive_slash).or_else(|| url.strip_prefix("file://"))?;
     Some(crate::paths::normalize(&rest.replace("%20", " ")))
 }
 
@@ -255,7 +256,7 @@ pub(crate) mod tests {
     }
 
     pub fn file_uri(p: &Path) -> String {
-        format!("file:///{}", p.to_string_lossy().replace('\\', "/"))
+        format!("file:///{}", p.to_string_lossy().replace('\\', "/").trim_start_matches('/'))
     }
 
     fn manifest(v: &str, url: String, sha: String, size: u64) -> Manifest {
@@ -388,8 +389,12 @@ pub(crate) mod tests {
 
     #[test]
     fn file_urls() {
-        assert_eq!(file_url("file:///D:/x/latest.json"), Some(crate::paths::normalize("D:/x/latest.json")));
-        assert_eq!(file_url("file://D:/x%20y/a.zip"), Some(crate::paths::normalize("D:/x y/a.zip")));
+        if cfg!(windows) {
+            assert_eq!(file_url("file:///D:/x/latest.json"), Some(PathBuf::from(r"D:\x\latest.json")));
+            assert_eq!(file_url("file://D:/x%20y/a.zip"), Some(PathBuf::from(r"D:\x y\a.zip")));
+        } else {
+            assert_eq!(file_url("file:///home/x%20y/a.zip"), Some(PathBuf::from("/home/x y/a.zip")));
+        }
         assert_eq!(file_url("https://x"), None);
     }
 }

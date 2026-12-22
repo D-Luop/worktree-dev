@@ -14,7 +14,7 @@ const HOME = os.homedir();
 const RATE_FILE = path.join(HOME, '.claude', 'rate-limits.json');   // statusline-written fallback
 const CREDS = path.join(HOME, '.claude', '.credentials.json');      // OAuth token for the live fetch
 const CLAUDE_JSON = path.join(HOME, '.claude.json');                // account email
-const TESTS_FLAG = path.join(HOME, '.config', 'wtd', 'exclude-tests');  // present = exclude test files from diffs
+let TESTS_FLAG = path.join(HOME, '.config', 'wtd', 'exclude-tests');  // present = exclude test files from diffs
 // The dev root (the dir holding .wtd/ + worktrees/ + repos/) is normally ~/dev, but the tree is
 // RELOCATABLE — install.sh renders __DEV__ into the hooks for wherever it actually lives. This
 // extension ships as a prebuilt .vsix, so it can't be render-substituted; instead it discovers the
@@ -25,7 +25,12 @@ let WTD = path.join(DEV, '.wtd');
 
 // A dir is a worktree-dev base iff it contains a .wtd/ dir.
 const DEV_ROOT_PIN = path.join(HOME, '.config', 'wtd', 'dev-root');  // install-written absolute path
-function isDevRoot(d) { try { return !!d && fs.existsSync(path.join(d, '.wtd')); } catch { return false; } }
+// A side-by-side install (`wtd setup --isolated <name>`): <dev>/.wtd/isolated holds its name. Its
+// extension is built with that name as `wtdInstance` and only works in windows opened on that dev root;
+// the regular extension never picks an isolated root up.
+const INSTANCE = require('./package.json').wtdInstance || '';
+function isolatedName(d) { try { return fs.readFileSync(path.join(d, '.wtd', 'isolated'), 'utf8').trim(); } catch { return ''; } }
+function isDevRoot(d) { try { return !!d && fs.existsSync(path.join(d, '.wtd')) && isolatedName(d) === INSTANCE; } catch { return false; } }
 
 // Resolve the dev base. The tree is relocatable and the shipped .vsix can't be render-substituted,
 // so we find it at runtime, most-authoritative first:
@@ -35,8 +40,8 @@ function isDevRoot(d) { try { return !!d && fs.existsSync(path.join(d, '.wtd'));
 //      immediate CHILDREN (opened on the base's parent, e.g. D:\Projects\Dev);
 //   4. the canonical ~/dev.
 function resolveDevRoot() {
-  if (isDevRoot(process.env.WTD_DEV)) return process.env.WTD_DEV;
-  try { const p = fs.readFileSync(DEV_ROOT_PIN, 'utf8').trim(); if (isDevRoot(p)) return p; } catch {}
+  if (!INSTANCE && isDevRoot(process.env.WTD_DEV)) return process.env.WTD_DEV;
+  if (!INSTANCE) try { const p = fs.readFileSync(DEV_ROOT_PIN, 'utf8').trim(); if (isDevRoot(p)) return p; } catch {}
   for (const start of (vscode.workspace.workspaceFolders || []).map((f) => f.uri.fsPath)) {
     let d = start;
     for (let i = 0; i < 8; i++) {                       // climb toward the filesystem root
@@ -50,14 +55,19 @@ function resolveDevRoot() {
         if (e.isDirectory() && isDevRoot(path.join(start, e.name))) return path.join(start, e.name);
     } catch {}
   }
-  return path.join(HOME, 'dev');
+  return INSTANCE ? null : path.join(HOME, 'dev');
 }
 
 // (re)compute DEV/WTD from the current workspace
+// false: this window isn't on the isolated install this extension belongs to
 function refreshDevRoot() {
-  DEV = resolveDevRoot();
+  const dev = resolveDevRoot();
+  if (!dev) return false;
+  DEV = dev;
   WTD = path.join(DEV, '.wtd');
   WTD_EXE = null;
+  if (INSTANCE) TESTS_FLAG = path.join(WTD, 'state', 'exclude-tests');
+  return true;
 }
 const IS_WIN = process.platform === 'win32';
 const PASTE_IMAGE_EXTS = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'];
@@ -153,7 +163,7 @@ function wtdTermEnv(slug) {
   // your own tools (.wtd/custom/tools, and the repo's) come first, like in the session itself
   const custom = [path.join(WTD, 'custom', 'tools')].concat(slug ? [path.join(WTD, 'custom', 'repos', slug, 'tools')] : [])
     .filter((d) => { try { return fs.statSync(d).isDirectory(); } catch { return false; } });
-  return { [pk]: custom.concat([LOCAL_BIN, process.env[pk] || '']).join(path.delimiter) };
+  return { [pk]: custom.concat([INSTANCE ? path.join(WTD, 'commands') : LOCAL_BIN, process.env[pk] || '']).join(path.delimiter) };
 }
 
 // --- wtd daemon (v2) -------------------------------------------------------------------------------
@@ -165,11 +175,12 @@ const net = require('net');
 // checkout without one (or with WTD_DEV_SOURCE=1) runs <dev>/.wtd/bin/wtd.exe — the dev mode of paths.rs.
 const PROGRAM_DIR_PIN = path.join(HOME, '.config', 'wtd', 'program-dir');
 let WTD_EXE = null;   // resolved once per dev root (see refreshDevRoot)
-function programExe(dir) { return dir ? path.join(dir, 'current', 'bin', 'wtd.exe') : null; }
+const EXE = IS_WIN ? 'wtd.exe' : 'wtd';
+function programExe(dir) { return dir ? path.join(dir, 'current', 'bin', EXE) : null; }
 function resolveWtdExe() {
   const has = (p) => { try { return !!p && fs.existsSync(p); } catch { return false; } };
-  const devExe = path.join(WTD, 'bin', 'wtd.exe');
-  if (process.env.WTD_DEV_SOURCE === '1' && has(devExe)) return devExe;
+  const devExe = path.join(WTD, 'bin', EXE);
+  if ((INSTANCE || process.env.WTD_DEV_SOURCE === '1') && has(devExe)) return devExe;
   const pinned = [process.env.WTD_PROGRAM_DIR];
   try { pinned.push(fs.readFileSync(PROGRAM_DIR_PIN, 'utf8').trim()); } catch {}
   for (const d of pinned) if (has(programExe(d))) return programExe(d);
@@ -179,7 +190,7 @@ function resolveWtdExe() {
       if (has(programExe(v.program_dir))) return programExe(v.program_dir);
     } catch {}
   }
-  const def = programExe(process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'WorkTreeDev'));
+  const def = programExe(IS_WIN ? process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'WorkTreeDev') : path.join(HOME, '.local', 'share', 'worktree-dev'));
   return has(def) ? def : devExe;
 }
 function wtdExe() { return WTD_EXE || (WTD_EXE = resolveWtdExe()); }
@@ -188,9 +199,11 @@ function wtdRun(args, opts, cb) {
   try { return cp.execFile(wtdExe(), args, Object.assign({ windowsHide: true }, opts || {}), cb || (() => {})); }
   catch (e) { (cb || (() => {}))(e, '', ''); }
 }
-function daemonInstalled() { try { return IS_WIN && fs.existsSync(wtdExe()); } catch { return false; } }
-function pipePath() {
-  if (process.env.WTD_PIPE) return '\\\\.\\pipe\\' + process.env.WTD_PIPE;   // a test daemon (see paths.rs)
+function daemonInstalled() { try { return fs.existsSync(wtdExe()); } catch { return false; } }
+function pipePath() {   // mirrors paths::pipe_name
+  const name = process.env.WTD_PIPE || (INSTANCE && 'wtd-' + INSTANCE);
+  if (!IS_WIN) return path.join(HOME, '.local', 'state', 'wtd', (name || 'wtd') + '.sock');
+  if (name) return '\\\\.\\pipe\\' + name;   // a test daemon (see paths.rs)
   const u = (process.env.USERNAME || process.env.USER || 'user').replace(/[^A-Za-z0-9_-]/g, '_');
   return '\\\\.\\pipe\\wtd-' + u;
 }
@@ -2097,12 +2110,12 @@ async function newSessionWizard(dev) {
 // distros are marked ⊘ with their hints and refused on pick.
 async function pickPlatform(repo, platformsP, cfgP) {
   const [list, cfg] = await Promise.all([platformsP, cfgP]);
-  const want = (repo && repo.platform) || (cfg && cfg.default_platform) || 'windows';
+  const want = (repo && repo.platform) || (cfg && cfg.default_platform) || (IS_WIN ? 'windows' : 'linux');
   if (!list || list.length < 2) return { id: null };   // `agent` resolves the default itself
   const source = repo && repo.platform ? 'default for ' + repo.slug : cfg && cfg.default_platform && cfg.default_platform !== 'windows' ? 'global default' : '';
   for (;;) {
     const items = list.map((p) => ({
-      label: (p.kind === 'wsl' ? '$(terminal-linux) ' + p.distro : '$(window) Windows') + (p.ok ? '' : ' $(circle-slash)'),
+      label: (p.kind === 'wsl' ? '$(terminal-linux) ' + p.distro : p.kind === 'linux' ? '$(terminal-linux) Linux' : '$(window) Windows') + (p.ok ? '' : ' $(circle-slash)'),
       description: [p.id === want && source ? source : '', p.default_user ? 'as ' + p.default_user : '',
         ['git', 'claude', 'codex'].filter((t) => p.tools && p.tools[t]).join(' · ')].filter(Boolean).join(' · '),
       detail: p.ok ? undefined : (p.hints || []).join(' · ') || 'not available',
@@ -2138,7 +2151,7 @@ async function launchSession(dev, st) {
   const args = [];
   if (st.account) args.push('--account', st.account.provider === 'codex' ? 'codex:' + st.account.name : st.account.name);
   if (st.platform) args.push('--platform', st.platform);
-  const onWsl = !!st.platform && st.platform !== 'windows';
+  const onWsl = !!st.platform && st.platform.startsWith('wsl:');
   if (st.item) {
     let detail = null;
     if (st.item.number && st.item.repo) detail = await wtdJson(['issues', 'show', st.item.repo, String(st.item.number)]).catch(() => null);
@@ -2170,7 +2183,10 @@ async function launchSession(dev, st) {
 }
 
 function activate(context) {
-  refreshDevRoot();   // resolve the real dev base (the tree is relocatable) before anything scans it
+  // resolve the real dev base (the tree is relocatable) before anything scans it
+  const mine = refreshDevRoot();
+  if (INSTANCE) vscode.commands.executeCommand('setContext', 'claudeStatus.active', mine);
+  if (!mine) return;
   initTerminalNames(context);
 
   const provider = new ClaudeStatusProvider();
@@ -2283,7 +2299,7 @@ function activate(context) {
       wcfg.update('colorCustomizations', next, scope).then(undefined, () => {});
     };
     if (peacock && vscode.workspace.workspaceFolders) set(vscode.ConfigurationTarget.Workspace, ins.workspaceValue, peacock);
-    else if (!(ins.globalValue || {})['editorGroup.border']) set(vscode.ConfigurationTarget.Global, ins.globalValue, '#6e7681');
+    else if (!INSTANCE && !(ins.globalValue || {})['editorGroup.border']) set(vscode.ConfigurationTarget.Global, ins.globalValue, '#6e7681');
   };
   syncDividers();
   context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((e) => { if (e.affectsConfiguration('peacock.color')) syncDividers(); }));

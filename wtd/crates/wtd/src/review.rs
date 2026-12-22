@@ -40,10 +40,10 @@ fn stamp(secs: i64, fmt: &str) -> String {
         .replace("%H", &format!("{:02}", rem / 3600)).replace("%M", &format!("{:02}", rem % 3600 / 60)).replace("%S", &format!("{:02}", rem % 60))
 }
 
-/// Where the review runs: on Windows, or inside the distro holding a WSL worktree.
+/// Where the review runs: on this machine, or inside the distro holding a WSL worktree.
 #[derive(Debug, Clone, PartialEq)]
 enum Host {
-    Windows,
+    Local,
     Wsl { distro: String, wsl_path: String },
 }
 
@@ -52,7 +52,7 @@ impl Host {
     /// `D:\x` → `/mnt/d/x`.
     fn path(&self, p: &Path) -> String {
         match self {
-            Host::Windows => s(p),
+            Host::Local => s(p),
             Host::Wsl { .. } => {
                 let w = s(p);
                 wsl_backend::path::from_unc(&w).map(|(_, l)| l).or_else(|| wsl_backend::path::to_mnt(p)).unwrap_or(w)
@@ -62,7 +62,7 @@ impl Host {
 
     fn git(&self, wt: &Path, args: &[&str]) -> String {
         match self {
-            Host::Windows => {
+            Host::Local => {
                 let mut a = vec!["-C", wt.to_str().unwrap_or(".")];
                 a.extend_from_slice(args);
                 gitx::out(&a).unwrap_or_default()
@@ -78,10 +78,14 @@ impl Host {
     /// login of that side).
     fn claude(&self, argv: &[String], cwd: &Path, config_dir: Option<&str>) -> Command {
         match self {
-            Host::Windows => {
+            Host::Local => {
                 let (exe, prefix) = crate::run::command_for("claude");
                 let mut c = Command::new(exe);
-                c.args(&prefix).args(argv).current_dir(cwd);
+                let isolated = paths::dev_root().and_then(|dev| {
+                    let cfg = config_dir.map(PathBuf::from).map_or_else(|| paths::home_dir().map(|h| h.join(".claude")), Ok)?;
+                    crate::isolated::claude_args(&dev, &cfg)
+                });
+                c.args(&prefix).args(isolated.unwrap_or_default()).args(argv).current_dir(cwd);
                 match config_dir {
                     Some(d) => c.env("CLAUDE_CONFIG_DIR", d),
                     None => c.env_remove("CLAUDE_CONFIG_DIR"),
@@ -331,7 +335,7 @@ pub fn main(args: &[String]) -> Result<i32> {
     let id = format!("{slug}/{name}");
     let (host, wt) = match wsl_backend::find(&dev, &id) {
         Some(e) => (Host::Wsl { distro: e.distro.clone(), wsl_path: e.wsl_path.clone() }, e.unc()),
-        None => (Host::Windows, paths::worktree_path(&dev, &id)),
+        None => (Host::Local, paths::worktree_path(&dev, &id)),
     };
     if !wt.is_dir() {
         bail!("no worktree at {} (create one with: agent {slug} {name})", wt.display());
@@ -344,7 +348,7 @@ pub fn main(args: &[String]) -> Result<i32> {
     // the reviewer's CLAUDE_CONFIG_DIR as it sees it (None: that side's default login), its Windows
     // view (for the usage-limit reset), and where reference checkouts live
     let (config_dir, usage_dir, refs_root) = match &host {
-        Host::Windows => {
+        Host::Local => {
             let d = racc.as_ref().map(|a| home.join(".claude-accounts").join(a));
             if let (Some(a), Some(d)) = (&racc, &d) {
                 if !d.is_dir() {
@@ -366,7 +370,7 @@ pub fn main(args: &[String]) -> Result<i32> {
 
     // base: --base, else --main → the default branch, else the upstream, else the default branch
     let (default_br, has_origin) = match &host {
-        Host::Windows => {
+        Host::Local => {
             let bare = gitx::require_repo(&dev, &slug)?;
             let _ = gitx::ok(&["-C", &s(&bare), "fetch", "--quiet", "origin"]);
             (gitx::default_branch(&bare), gitx::has_origin(&bare))
@@ -441,7 +445,7 @@ pub fn main(args: &[String]) -> Result<i32> {
     for t in &refs {
         let (rs, rb) = gitx::parse_ref_token(&dev, t);
         let checkout = match &host {
-            Host::Windows => gitx::ensure_ref(&dev, &rs, &rb).map(|p| s(&p)),
+            Host::Local => gitx::ensure_ref(&dev, &rs, &rb).map(|p| s(&p)),
             Host::Wsl { distro, .. } => wsl_backend::ensure_ref(&dev, distro, &rs, Some(&rb)).map(|(_, p)| p),
         };
         match checkout {
@@ -654,7 +658,7 @@ mod tests {
         let unc = wsl_backend::path::unc("Ubuntu", "/home/u/dev/worktree-dev/worktrees/r/feat/x");
         assert_eq!(wsl().path(&unc), "/home/u/dev/worktree-dev/worktrees/r/feat/x");
         assert_eq!(wsl().path(Path::new(r"D:\dev\worktree-dev\.wtd\reviews\.scratch\in")), "/mnt/d/dev/worktree-dev/.wtd/reviews/.scratch/in");
-        assert_eq!(Host::Windows.path(Path::new(r"D:\dev\x")), s(Path::new(r"D:\dev\x")));
+        assert_eq!(Host::Local.path(Path::new(r"D:\dev\x")), s(Path::new(r"D:\dev\x")));
     }
 
     #[test]
