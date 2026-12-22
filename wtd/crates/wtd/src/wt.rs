@@ -45,6 +45,7 @@ pub fn forget_worktree_state(dev: &Path, slug: &str, name: &str) {
     forget_state(dev, "session-ids", &key);
     forget_state(dev, "session-ids", &format!("{key}.codex"));
     forget_state(dev, "session-accounts", &key);
+    forget_state(dev, "identity-ok", &key);
     forget_state(dev, "status", &format!("{slug}__{}", name.replace('/', "__")));
     let pv = name.split('/').fold(state(dev, "previews").join(slug), |p, c| p.join(c));
     let _ = crate::settings::remove_tree(&pv);

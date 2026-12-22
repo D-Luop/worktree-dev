@@ -123,7 +123,7 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
     z.writestr("[Content_Types].xml", CONTENT_TYPES)
     z.writestr("extension.vsixmanifest", MANIFEST)
     z.writestr("extension/package.json", renamed(json.dumps(pkg, indent=2, ensure_ascii=False)) + "\n")
-    for f in ("extension.js", "gitview.js", "gitparse.js", "changespanel.js", "changes.html", "markdown.js", "previews.js", "settings.js", "resources.js", "wslpath.js", "boards.js", "termlog.js", "README.md", "LICENSE"):
+    for f in ("extension.js", "gitview.js", "gitparse.js", "changespanel.js", "changes.html", "markdown.js", "previews.js", "settings.js", "identities.js", "resources.js", "wslpath.js", "boards.js", "termlog.js", "README.md", "LICENSE"):
         z.writestr(f"extension/{f}", renamed(open(os.path.join(HERE, f), encoding="utf-8").read()))
     # bundled codicons (toolbar / row icons) + their licenses
     for f in sorted(os.listdir(os.path.join(HERE, "media"))):

@@ -57,6 +57,34 @@ are taken over where you haven't set your own. **Undo** forgets the folder and t
 `config.json` → `ghConfigDirs: { "<owner>": "~/.config/gh-other" }` runs `gh` for that owner's repos and
 boards with that login's `GH_CONFIG_DIR`, in the sidebar, the CLI and the sessions themselves.
 
+### Separate git identities
+
+For two git identities on one computer, say personal and work, that must never mix. Off until you add one, in
+**Settings → Identities** or:
+
+```sh
+wtd identity detect              # proposes them from your git and gh setup; --apply saves
+wtd identity set personal --email me@home.example --owner my-login --owner bitbucket.org/my-team
+wtd identity check               # what every repo would commit and push as, and what is wrong
+```
+
+An owner is a login or organization, optionally with its host (`bitbucket.org/my-team`), one repo
+(`my-login/that-one`), or a whole host. A repo belongs to the identity that owns its `origin`. Then:
+
+- **Commit:** refused unless author and committer are that identity. An amended or cherry-picked commit may keep
+  someone else as its author, but not your other identity.
+- **Push:** refused to another identity's owner, by the address git really pushes to, and when a new commit or tag
+  carries another identity's email. Other people's commits pass.
+- **Sessions** use the identity's email, and its `--ssh-key`, `--gh-config-dir` and `--claude-account` if set. Another
+  Claude account asks once per worktree; with nobody to ask it is refused, unless you pass `--any-account`.
+  `ghConfigDirs` and `reviewAccounts` win over the identity's.
+- **An owner no identity has:** a note. `wtd identity strict on` refuses instead.
+
+Every refusal prints the command that fixes it. The checks are git hooks in your repos. A clone shared with another
+install, or with hooks of its own, isn't changed: there they run inside sessions only, before the repo's own hooks, and need
+git 2.31. The shell under a session isn't one of those. `git push --no-verify` skips the push check, `rebase` picks
+are only checked for the committer until the push, and worktrees that Windows opens inside WSL aren't checked.
+
 ## What you get (Windows)
 
 **The fleet panel** (Explorer → *Dev workflow summary*) is a session list modelled on the Claude
@@ -131,6 +159,7 @@ changes and commits:
 - add, clone or remove repos, or point at a **repos folder** (below)
 - link each repo to GitHub and choose its issue source, either **repo issues** or a **Project (v2)
   board**
+- keep **git identities** apart ([above](#separate-git-identities))
 - set **PR guardrails**, for every repo or per repo (below)
 - manage your **customizations** (below)
 - log Claude and Codex accounts in and out
@@ -258,6 +287,7 @@ On Windows: `wtd help`. Each command below also works as a bare name through its
 | `preview <file.html> [label]` | Stage an HTML mockup as a tab in the Changes panel. Markdown needs no command (see the Changes panel above). |
 | `wtd docs new <slug> ["Title"] ["Description"]` · `ls` · `open [<slug>]` · `url [<slug>]` · `serve [port]` | Local documents: create · list · open in the browser (`--no-open` only prints the address) · print the address · serve them without the daemon. |
 | `wtd preflight [<slug>/<name>]` | Run the repo's PR guardrails in a worktree. A pass is stamped on the commit, which `agent pr` requires. |
+| `wtd identity ls\|set\|rm\|check\|detect\|strict …` | Git identities that must not mix ([above](#separate-git-identities)). |
 | `wtd ticket link\|unlink\|sync\|show …` | Link a worktree to an issue or PR (URL, `owner/repo#N` or `#N`), and refresh `.claude-ticket.md`. `wtd ticket link-branch`, before the first push, creates the branch on GitHub linked to its issue. |
 | `wtd custom ls\|effective <slug>\|new <kind> <name>\|disable\|enable <kind>/<name>\|apply …` · `wtd custom proposals\|accept\|reject <id>` | Presets: list layers, see what a repo gets, create a skill/agent/command/rule, disable an item, re-apply to open worktrees (layer flags `--repo <slug>`, `--platform <os>`) · review agents' proposals. |
 | `wtd repo set-dir <folder>\|--clear` · `wtd repo set-guardrails <slug>\|* <json>` | The repos folder, and guardrails for one repo or the defaults (`*`). |

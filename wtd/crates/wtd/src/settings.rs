@@ -29,7 +29,7 @@ pub(crate) fn out(v: Value) -> Result<i32> {
 }
 
 /// Print rows as an aligned table (for a person at a terminal; scripts get JSON).
-fn table(head: &[&str], rows: Vec<Vec<String>>) -> Result<i32> {
+pub(crate) fn table(head: &[&str], rows: Vec<Vec<String>>) -> Result<i32> {
     let mut w: Vec<usize> = head.iter().map(|h| h.len()).collect();
     for r in &rows {
         for (i, c) in r.iter().enumerate() {
@@ -56,7 +56,7 @@ fn table(head: &[&str], rows: Vec<Vec<String>>) -> Result<i32> {
     Ok(0)
 }
 
-fn human(a: &[&str]) -> bool {
+pub(crate) fn human(a: &[&str]) -> bool {
     use std::io::IsTerminal;
     !a.contains(&"--json") && std::io::stdout().is_terminal()
 }
@@ -492,8 +492,13 @@ fn gh() -> Result<PathBuf> {
 }
 
 /// The gh login for a GitHub owner's repos and boards (`config.json` → `ghConfigDirs`: owner → a
-/// GH_CONFIG_DIR), for people whose personal and work accounts must not mix. None: gh's default login.
+/// GH_CONFIG_DIR, else the login of the identity that owns it), for people whose personal and work
+/// accounts must not mix. None: gh's default login.
 pub(crate) fn gh_config_dir(dev: &Path, owner: &str) -> Option<PathBuf> {
+    explicit_gh_dir(dev, owner).or_else(|| crate::identity::of_url(dev, &format!("https://github.com/{owner}/_"))?.gh_dir())
+}
+
+pub(crate) fn explicit_gh_dir(dev: &Path, owner: &str) -> Option<PathBuf> {
     let cfg = load_config(dev);
     let (_, v) = cfg.get("ghConfigDirs")?.as_object()?.iter().find(|(k, _)| k.eq_ignore_ascii_case(owner))?;
     let v = v.as_str()?;
@@ -633,19 +638,23 @@ pub(crate) fn url_owner(url: &str) -> Option<&str> {
 }
 
 /// The Claude login a review of `slug` runs under when none is given: the one set for the repo's owner
-/// (`config.json` → `reviewAccounts`), else the `review` role. Once any owner is set, a repo without a
+/// (`config.json` → `reviewAccounts`), else its identity's, else the `review` role. Once any owner is set, a repo without a
 /// recognizable owner uses the default login: its code never goes to an account by accident.
 pub(crate) fn review_account(dev: &Path, home: &Path, slug: &str) -> Option<String> {
     let cfg = load_config(dev);
     let rules = cfg.get("reviewAccounts").and_then(Value::as_object).filter(|m| !m.is_empty());
     let role = || read_roles(home).get("review").and_then(|r| r.strip_prefix("claude:")).map(String::from);
-    let Some(rules) = rules else { return role() };
     let url = crate::repos::find(dev, slug).map(|r| r.url).unwrap_or_default();
-    let Some(owner) = url_owner(&url) else { return None };
-    match rules.iter().find(|(k, _)| k.eq_ignore_ascii_case(owner)) {
-        Some((_, v)) => v.as_str().map(String::from),
-        None => role(),
+    let owner = url_owner(&url);
+    if let Some((_, v)) = rules.and_then(|r| r.iter().find(|(k, _)| owner.is_some_and(|o| k.eq_ignore_ascii_case(o)))) {
+        return v.as_str().map(String::from);
     }
+    if let Some(me) = crate::identity::of_url(dev, &url) {
+        // never the role's login when that is another identity's
+        let ids = crate::identity::load(dev).unwrap_or_default();
+        return me.claude_account.clone().or_else(|| role().filter(|r| crate::identity::session::wrong_account(&ids, &me, r).is_none()));
+    }
+    if rules.is_some() && owner.is_none() { None } else { role() }
 }
 
 fn write_roles(home: &Path, roles: &BTreeMap<String, String>) -> Result<()> {
@@ -1068,6 +1077,17 @@ mod tests {
         assert_eq!(review_account(&t, &t, "mine").as_deref(), Some("default"));
         assert_eq!(review_account(&t, &t, "theirs").as_deref(), Some("acme"));
         assert_eq!(review_account(&t, &t, "local"), None, "unknown owner: the default login");
+        // an identity stands in where no rule is set, and keeps the role's login out when it is another's
+        let ids = json!([{ "name": "home", "email": "a@a.test", "owners": ["me"], "ghConfigDir": "/gh/home" },
+            { "name": "job", "email": "b@b.test", "owners": ["github.com/acme"], "claudeAccount": "acme" }]);
+        save_config(&t, &json!({ "identities": ids })).unwrap();
+        assert_eq!(review_account(&t, &t, "mine"), None);
+        assert_eq!(review_account(&t, &t, "theirs").as_deref(), Some("acme"));
+        assert_eq!(gh_config_dir(&t, "ME").as_deref(), Some(Path::new("/gh/home")));
+        assert_eq!(gh_config_dir(&t, "acme"), None);
+        save_config(&t, &json!({ "identities": ids, "reviewAccounts": { "me": "x" }, "ghConfigDirs": { "me": "/gh/x" } })).unwrap();
+        assert_eq!(review_account(&t, &t, "mine").as_deref(), Some("x"), "an explicit rule wins");
+        assert_eq!(gh_config_dir(&t, "me").as_deref(), Some(Path::new("/gh/x")));
         std::fs::remove_dir_all(&t).ok();
     }
 
