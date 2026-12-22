@@ -149,7 +149,9 @@ pub fn fetch_dir(dir: &Path) -> Option<Account> {
 }
 
 fn fetch(token: &str) -> Option<(Limit, Limit)> {
-    let body = ureq::get("https://api.anthropic.com/api/oauth/usage")
+    // a test daemon (own pipe) can be pointed at a stand-in
+    let test = std::env::var_os("WTD_PIPE").and_then(|_| std::env::var("WTD_USAGE_URL").ok());
+    let body = ureq::get(test.as_deref().unwrap_or("https://api.anthropic.com/api/oauth/usage"))
         .set("Authorization", &format!("Bearer {token}"))
         .set("anthropic-beta", "oauth-2025-04-20")
         .set("Content-Type", "application/json")

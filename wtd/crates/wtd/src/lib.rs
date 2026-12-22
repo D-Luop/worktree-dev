@@ -3,6 +3,7 @@
 
 pub mod agent;
 pub mod attach;
+pub mod automation;
 pub mod boards;
 pub mod changes;
 pub mod client;
@@ -13,6 +14,7 @@ pub mod console;
 pub mod flyout;
 pub mod flyout_new;
 pub mod daemon;
+pub mod daylog;
 pub mod docs;
 pub mod frontend;
 pub mod gitx;
@@ -73,6 +75,9 @@ Worktrees & sessions (also on PATH as plain `agent`, `archive`, … via ~/.local
   wtd ref add|sync|rm|ls …           read-only reference checkouts for agents
   wtd preview <file.html> [label]    stage an HTML mockup as a Changes-panel tab
   wtd docs new|ls|open|url|serve …   documents, proposals and trackers on a local site (<dev>/docs)
+  wtd daylog [today|yesterday|<date>|week] [--owner o] [--json]
+                                     what got done, per day, repo and task (also a page of the docs site)
+  wtd daylog add <text>              add a line of your own
   wtd preflight [<slug>/<name>]      run the repo's PR guardrails here (agent pr requires a pass)
   wtd ticket link|unlink|sync|show … the linked GitHub issue/PR, written to .claude-ticket.md
   wtd custom ls|effective|new|disable|apply|proposals …
@@ -97,6 +102,8 @@ Fleet & daemon
   wtd platforms [--refresh]          where worktrees can run: windows + WSL distros and their tools (JSON)
   wtd config platform [--repo <slug>] [windows|wsl:<distro>|--clear]
                                      the default platform for new worktrees (global, or one repo's)
+  wtd automation [ls] | set <name> on|off
+                                     what wtd does by itself: done on merge, resume after a limit, …
   wtd open <slug/name> [--in vscode|zed|terminal]
                                      show a worktree's session (default: `wtd frontend`)
   wtd frontend [vscode|zed|terminal] show or set the default frontend
@@ -178,6 +185,8 @@ fn dispatch(cmd: &str, rest: &[String]) -> Result<i32> {
         "ask" => tools::ask_main(rest),
         "preview" => tools::preview_main(rest),
         "docs" => docs::main(rest),
+        "daylog" => daylog::main(rest),
+        "automation" => automation::main(rest),
         "tokens" => tools::tokens_main(rest),
         "ship" => tools::ship_main(rest),
         "update" => updater::cli::main(rest),

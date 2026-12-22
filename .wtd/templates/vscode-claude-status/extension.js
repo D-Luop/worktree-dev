@@ -1007,6 +1007,7 @@ class DevSummaryProvider {
       { label: '$(device-camera) Add image to focused session', description: 'clipboard screenshot or a file', run: () => this.pasteImage() },
       { label: '$(file-media) Open plan / previews', description: 'of the focused worktree', run: () => this.previewFocused() },
       { label: '$(book) Docs', description: 'open or create a local document', run: () => docsOpen() },
+      { label: '$(calendar) Daily log', description: 'what got done, day by day', run: () => daylogOpen() },
       { label: '$(beaker) Test files in diffs: ' + (testsExcluded ? 'excluded' : 'included'), description: 'click to ' + (testsExcluded ? 'include' : 'exclude'),
         run: () => this._onMsg && this._onMsg({ cmd: 'toggleTests' }) },
       { label: (muted ? '$(bell-slash)' : '$(bell)') + ' Turn-end sound: ' + (muted ? 'off' : 'on'), description: 'click to ' + (muted ? 'enable' : 'mute'), run: () => this.toggleBell() },
@@ -1293,7 +1294,7 @@ class DevSummaryProvider {
       if (w.kind === 'dev') continue;   // the assistant has its own pinned row
       const slug = w.slug, name = w.name;
       rows.push({ id: w.id, path: w.path, group: w.group || null, parent: w.parent || null, slug, name, status: w.status === 'none' ? '' : w.status, dirty: !!(w.git && w.git.dirty), ahead: (w.git && w.git.ahead) || 0,
-                  branch: (w.git && w.git.branch) || '', plan: w.plan_title || '', account: w.account || '', live: !!w.live, kind: w.kind || '', program: w.program || '', platform: w.platform || 'windows', msgPending: pendingFrom[w.id] || 0, limitResetsAt: w.limit_resets_at || 0, ticket: ticketOf(w.path) });
+                  branch: (w.git && w.git.branch) || '', plan: w.plan_title || '', account: w.account || '', live: !!w.live, kind: w.kind || '', program: w.program || '', platform: w.platform || 'windows', msgPending: pendingFrom[w.id] || 0, limitResetsAt: w.limit_resets_at || 0, resumeAt: w.resume_at || 0, ticket: ticketOf(w.path) });
       if (w.status === 'hold') { try { rows[rows.length - 1].since = Math.floor(fs.statSync(path.join(w.path, '.claude-status')).mtimeMs / 1000); } catch {} }
       if (w.live) live.add(slug + '-' + name);
     }
@@ -1633,7 +1634,8 @@ class DevSummaryProvider {
   function esc(s){ return String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
   function col(p){ return p>=90?'var(--vscode-charts-red,#e5534b)':p>=70?'var(--vscode-charts-yellow,#d2a000)':'var(--vscode-charts-green,#3fb950)'; }
   function rel(ts){ if(!ts) return ''; const s=ts-Math.floor(Date.now()/1000); if(s<=0) return 'resetting'; const h=Math.floor(s/3600),m=Math.floor((s%3600)/60); return h>0?(h+'h'+m+'m'):(m+'m'); }
-  function limTxt(ts){ if(!ts) return 'limit'; const s=ts-Math.floor(Date.now()/1000); if(s<=0) return 'limit · reset passed';
+  function limTxt(ts,resume){ if(resume) return 'limit · resumes '+(resume>Date.now()/1000?limTxt(resume).replace(/^limit · resets /,''):'soon');
+    if(!ts) return 'limit'; const s=ts-Math.floor(Date.now()/1000); if(s<=0) return 'limit · reset passed';
     const d=new Date(ts*1000); return 'limit · resets '+(s>86400?d.toLocaleDateString([],{weekday:'short'})+' ':'')+d.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}); }
   function ago(ts){ if(!ts) return 0; return Math.max(0, Math.floor(Date.now()/1000)-ts); }
   function agoTxt(s){ const m=Math.floor(s/60); return m>=60?(Math.floor(m/60)+'h'+(m%60)+'m'):(m>0?(m+'m'):(s+'s')); }
@@ -1716,7 +1718,7 @@ class DevSummaryProvider {
     const role = w.kind==='delegate' ? '<span class="badge" title="Delegator for '+esc(w.name)+': keeps its docs and research, and starts worktrees">delegator</span>' : '';
     const distro = (w.platform||'').indexOf('wsl:')===0 ? w.platform.slice(4) : '';
     const plat = distro ? '<span class="badge" title="Runs in WSL ('+esc(distro)+')">🐧 WSL</span>' : '';
-    const lim = w.status==='limited' ? limTxt(w.limitResetsAt) : '';
+    const lim = w.status==='limited' ? limTxt(w.limitResetsAt,w.resumeAt) : '';
     const tip = w.slug+'/'+w.name+' — '+s[1]+(lim?' · '+lim:'')+(distro?' · WSL '+distro:'')+(w.active?' · live session':'')+(w.branch?' · '+w.branch:'')+(w.plan?'\\n'+w.plan:'')+'\\nclick to open';
     const drag = groupsData && canEditGroups;
     const tk = w.ticket;
@@ -1988,6 +1990,9 @@ async function docsOpen() {
     const it = await vscode.window.showQuickPick(items, { title: 'Open a document', placeHolder: 'Opens in the browser', matchOnDescription: true, matchOnDetail: true });
     if (it) it.d ? docsShow(it.d.url) : await docsNew();
   } catch (e) { vscode.window.showErrorMessage('Docs: ' + e.message); }
+}
+function daylogOpen() {
+  wtdRun(['docs', 'url', 'daylog'], {}, (e, so) => docsShow(e ? '' : so.trim()));
 }
 async function docsNew() {
   const title = ((await vscode.window.showInputBox({ title: 'New document (1/2)', prompt: 'Title' })) || '').trim();

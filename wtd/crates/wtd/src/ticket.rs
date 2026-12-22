@@ -67,6 +67,7 @@ pub fn parse_spec(dev: &Path, slug: &str, spec: &str) -> Result<(String, u64)> {
 }
 
 pub fn link(dev: &Path, id: &str, repo: &str, number: u64) -> Result<()> {
+    crate::daylog::ticket(dev, id, repo, number);
     wt::write_state(dev, "tickets", &key(id), &json!({ "repo": repo, "number": number }).to_string())
 }
 

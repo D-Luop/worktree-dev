@@ -12,7 +12,7 @@ use wtd_core::model::{Message, MessageState};
 use wtd_core::protocol::Push;
 use wtd_core::status::Status;
 
-use super::{now, Daemon, Inner};
+use super::{now, pty::Pty, resume, Daemon, Inner};
 
 const MAX_BODY: usize = 32 * 1024;
 /// Open (pending) requests one sender may have at a time.
@@ -152,6 +152,7 @@ pub fn deliver_next(d: &Arc<Daemon>, to: &str) {
         m.state = MessageState::Delivered;
         m.delivered_at = now();
         let msg = m.clone();
+        resume::disarm(&mut inner, to);
         // mark the target busy right away so a second queued message waits for the next turn end
         if let Some(mut w) = inner.worktrees.get(to).cloned() {
             w.status = Status::Working;
@@ -165,6 +166,11 @@ pub fn deliver_next(d: &Arc<Daemon>, to: &str) {
         msg.id, msg.from, msg.from, msg.body
     );
     eprintln!("[{}] delivering message #{} → {}", now(), msg.id, msg.to);
+    type_prompt(pty, text);
+}
+
+/// Type a prompt into a session and send it.
+pub(super) fn type_prompt(pty: Arc<Pty>, text: String) {
     // bracketed paste keeps multi-line text as one prompt; Enter separately, once the paste has landed
     std::thread::spawn(move || {
         let mut paste = b"\x1b[200~".to_vec();

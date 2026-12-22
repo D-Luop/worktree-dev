@@ -112,6 +112,8 @@ pub mod method {
     // --- scheduled jobs (Phase 4: e.g. a review retried after a usage-limit reset) ---
     /// `{kind, args, at, key}` → `{id}`: run `wtd <kind> <args…>` at unix time `at` (one per kind+key).
     pub const JOB_SCHEDULE: &str = "job.schedule";
+    /// `{}` → `{}`: the `automation` switches changed: re-read them, and check for merged PRs now.
+    pub const AUTOMATION_REFRESH: &str = "automation.refresh";
     /// `{kind, key}` → `{}`: drop a scheduled job.
     pub const JOB_CANCEL: &str = "job.cancel";
 

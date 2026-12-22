@@ -127,6 +127,9 @@ pub struct Worktree {
     /// While `limited`: unix seconds the usage limit resets (0 = unknown).
     #[serde(default)]
     pub limit_resets_at: i64,
+    /// While `limited`: unix seconds the daemon will continue the session (0 = it won't).
+    #[serde(default)]
+    pub resume_at: i64,
     /// A `wtd run` session is attached (an agent process is alive).
     pub live: bool,
     /// Claude account the live session runs under (`default` = ~/.claude).
