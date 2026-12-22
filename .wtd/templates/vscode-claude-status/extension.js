@@ -731,26 +731,20 @@ class DevSummaryProvider {
       })));
   }
 
-  // ---- editor-area layout: [Claude chat 80% / shell 20%] | Changes panel ----
+  // ---- layout: Claude chat | Changes panel in the editor area, the worktree's shell in the bottom panel ----
   _shellOn() { return vscode.workspace.getConfiguration('claudeStatus').get('sessionShell', true); }
-  // ViewColumns in grid order: top-left = 1, bottom-left = 2, right = 2 or 3
-  _cols() {
-    const shell = this._shellOn(), panel = !!(this.changes && this.changes.enabled());
-    return { chat: 1, shell: shell ? 2 : null, panel: panel ? (shell ? 3 : 2) : null };
-  }
+  _cols() { return { chat: 1, panel: this.changes && this.changes.enabled() ? 2 : null }; }
+  // two columns, dropping an empty one left by an earlier layout; columns you filled yourself stay
   ensureLayout() {
-    const c = this._cols();
-    const want = 1 + (c.shell ? 1 : 0) + (c.panel ? 1 : 0);
-    if (want === 1 || vscode.window.tabGroups.all.length === want) return Promise.resolve();
+    const groups = vscode.window.tabGroups.all;
+    if (!this._cols().panel || groups.length === 2 || (groups.length > 2 && groups.every((g) => g.tabs.length))) return Promise.resolve();
     if (this._layingOut) return this._layingOut;
-    const left = c.shell ? { size: 0.5, groups: [{ size: 0.8 }, { size: 0.2 }] } : { size: 0.5 };
-    const layout = c.panel ? { orientation: 0, groups: [left, { size: 0.5 }] } : { orientation: 1, groups: [{ size: 0.8 }, { size: 0.2 }] };
-    this._layingOut = Promise.resolve(vscode.commands.executeCommand('vscode.setEditorLayout', layout)).catch(() => {}).then(() => {
-      this._layingOut = null;
-      // existing groups are re-used in grid order, so a panel from a 2-column layout lands bottom-left
-      const p = this.changes && this.changes.panel;
-      if (p && c.panel && p.viewColumn !== c.panel) p.reveal(c.panel, true);
-    });
+    const go = async () => {
+      if (groups.length < 2) return vscode.commands.executeCommand('vscode.setEditorLayout', { orientation: 0, groups: [{ size: 0.5 }, { size: 0.5 }] });
+      await vscode.window.tabGroups.close(groups.filter((g) => !g.tabs.length), true);
+      if (vscode.window.tabGroups.all.length === 2) await vscode.commands.executeCommand('workbench.action.evenEditorWidths');
+    };
+    this._layingOut = go().catch(() => {}).then(() => { this._layingOut = null; });
     return this._layingOut;
   }
   _shellName(slug, name) { return 'sh · ' + slug + '/' + name; }
@@ -761,15 +755,13 @@ class DevSummaryProvider {
     if (m) { const k = this._key(m[1], m[2]); if (!this._shells.has(k) && t.exitStatus === undefined) this._shells.set(k, t); return k; }
     return null;
   }
-  // show (creating on first use) the worktree's plain shell under its Claude session
+  // show (creating on first use) the worktree's plain shell in the bottom panel
   async _showShell(slug, name, session) {
     if (!this._shellOn()) return;
     const key = this._key(slug, name);
     let sh = this._shells.get(key);
     if (sh && sh.exitStatus !== undefined) { this._shells.delete(key); sh = null; }
     if (sh && this._shownShell === key) return;   // already the one showing
-    await this.ensureLayout();
-    const col = this._cols().shell;
     if (!sh) {
       sh = vscode.window.terminals.find((x) => termName(x) === this._shellName(slug, name) && x.exitStatus === undefined);
       if (!sh) {
@@ -777,7 +769,7 @@ class DevSummaryProvider {
         const inWsl = wsl.wslShell(this._row(slug, name));
         const wt = this._wtPath(slug, name);
         if (!inWsl && !fs.existsSync(wt)) return;
-        sh = vscode.window.createTerminal(Object.assign({ name: this._shellName(slug, name), location: { viewColumn: col, preserveFocus: true },
+        sh = vscode.window.createTerminal(Object.assign({ name: this._shellName(slug, name), location: vscode.TerminalLocation.Panel,
           iconPath: new vscode.ThemeIcon('terminal') },
           inWsl || { cwd: wt, env: wtdTermEnv(slug), shellPath: bashShell(), shellArgs: ['-l', '-i'] }));
       }

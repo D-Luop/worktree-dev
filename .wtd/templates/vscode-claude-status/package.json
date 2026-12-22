@@ -324,7 +324,7 @@
         "claudeStatus.sessionShell": {
           "type": "boolean",
           "default": true,
-          "description": "Give each session a plain shell terminal in its worktree, in the bottom 20% of the left column under the Claude chat."
+          "description": "Give each session a plain shell terminal in its worktree, in VS Code's bottom panel."
         }
       }
     }

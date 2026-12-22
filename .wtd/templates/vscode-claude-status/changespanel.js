@@ -2,8 +2,8 @@
 // is the left half). It follows the focused session and shows that worktree's branch commits plus
 // uncommitted changes, with a live, VSCode-styled diff (inline or side-by-side, word-level highlights).
 //
-// Layout contract (extension.js ensureLayout): the left column is the session's Claude chat (top 80%)
-// over a plain shell in the worktree (bottom 20%); this panel is the right column, at an even 50/50.
+// Layout contract (extension.js ensureLayout): the left column is the session's Claude chat, this
+// panel is the right column, at an even 50/50. The worktree's plain shell is in VS Code's bottom panel.
 // Closing the panel only hides it until the next session is focused — it's meant to be always there
 // (setting: claudeStatus.changesPanel). Live: one recursive fs.watch on the shown worktree (debounced) plus the
 // daemon's git-state pushes for commits.
@@ -69,7 +69,7 @@ class ChangesPanel {
     }));
   }
   enabled() { return vscode.workspace.getConfiguration('claudeStatus').get('changesPanel', true); }
-  // the right-hand column (2, or 3 when the bottom-left shell group exists)
+  // the right-hand column
   _col() { return (this.dev._cols && this.dev._cols().panel) || vscode.ViewColumn.Two; }
 
   // ---- docking ----
@@ -84,7 +84,7 @@ class ChangesPanel {
     if (!this.enabled()) return false;
     if (this.dev.ensureLayout) await this.dev.ensureLayout(); else if (vscode.window.tabGroups.all.length !== 2) await this._evenLayout();
     if (this.panel) {
-      if (!this.panel.visible || this.panel.viewColumn !== this._col()) this.panel.reveal(this._col(), true);
+      if (!this.panel.visible || (this.panel.viewColumn !== this._col() && vscode.window.tabGroups.all.length <= 2)) this.panel.reveal(this._col(), true);
       return false;
     }
     const media = vscode.Uri.joinPath(this.context.extensionUri, 'media');

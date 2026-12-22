@@ -107,9 +107,8 @@ worktree, rendered and refreshed as they change:
 If you close the panel, it comes back the next time you focus a session. To turn it off, set
 `claudeStatus.changesPanel` to `false`.
 
-**Each session also gets a shell.** A plain terminal opened in the worktree sits in the bottom 20% of
-the left column, under the Claude chat. Switching sessions brings that session's shell along with
-it. To turn it off, set `claudeStatus.sessionShell` to `false`.
+**Each session also gets a shell.** A plain terminal opened in the worktree sits in VS Code's bottom
+panel. Switching sessions brings that session's shell along with it. To turn it off, set `claudeStatus.sessionShell` to `false`.
 
 **Archiving or deleting a worktree releases it first.** Its session and shell terminals close, along
 with any editors or diffs open on its files, so nothing holds the folder (on Windows, an open handle
