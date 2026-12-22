@@ -174,6 +174,8 @@ struct Daemon {
     metrics_wake: Notify,
     /// Rescan disk usage now.
     disk_wake: Notify,
+    /// Where the docs site is served, if it is.
+    docs_port: Option<u16>,
 }
 
 impl Daemon {
@@ -275,7 +277,7 @@ async fn serve(dev: PathBuf) -> Result<()> {
 
     let (tx, _) = broadcast::channel(1024);
     let inner = Inner { store: store::Store::load(&dev), ..Default::default() };
-    let d = Arc::new(Daemon { dev: dev.clone(), inner: Mutex::new(inner), tx, next_conn: AtomicU64::new(1), watchers: Mutex::new(HashMap::new()), updates: Default::default(), platforms: Default::default(), metrics_wake: Notify::new(), disk_wake: Notify::new() });
+    let d = Arc::new(Daemon { dev: dev.clone(), inner: Mutex::new(inner), tx, next_conn: AtomicU64::new(1), watchers: Mutex::new(HashMap::new()), updates: Default::default(), platforms: Default::default(), metrics_wake: Notify::new(), disk_wake: Notify::new(), docs_port: crate::docs::start(&dev).await });
     eprintln!("[{}] wtd daemon {} up: pid {}, dev {}", now(), env!("CARGO_PKG_VERSION"), std::process::id(), dev.display());
 
     rescan(&d).await;
@@ -461,6 +463,7 @@ async fn dispatch(d: &Arc<Daemon>, conn: u64, req: &Request, out: &mpsc::Unbound
             "version": env!("CARGO_PKG_VERSION"),
             "dev_root": d.dev.to_string_lossy(),
             "pid": std::process::id(),
+            "docs": d.docs_port.map(|p| json!({ "url": crate::docs::base_url(p) })),
         })),
         method::HOOK => {
             let h: HookParams = serde_json::from_value(p.clone())?;

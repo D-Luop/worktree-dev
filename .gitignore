@@ -26,6 +26,10 @@ rate-limits.json
 # Don't commit a private repo registry — keep your slugs/URLs local.
 # (The committed repos.tsv is an example with placeholders.)
 
+# Your own documents (`wtd docs`) live beside the engine's design notes.
+/docs/*
+!/docs/design/
+
 # Secrets — never commit.
 *.secret
 *.env

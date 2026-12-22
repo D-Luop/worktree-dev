@@ -244,7 +244,8 @@ pub fn ship_main(args: &[String]) -> Result<i32> {
             || n.ends_with(".bak") || n == ".env" || n.ends_with(".env") || n == "config.json" && s.contains("/.wtd/")
             || (n.ends_with(".vsix") && Some(&n) != newest_vsix.as_ref())
     };
-    for part in [".wtd", "wtd", ".vscode", "docs"] {
+    // docs/ also holds the user's own documents (`wtd docs`): only the design notes are ours
+    for part in [".wtd", "wtd", ".vscode", "docs/design"] {
         if dev.join(part).is_dir() {
             copy_filtered(&dev.join(part), &stage.join(part), &skip)?;
         }

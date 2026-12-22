@@ -76,6 +76,18 @@
         "icon": "$(pulse)"
       },
       {
+        "command": "claudeStatus.docsOpen",
+        "title": "Docs: Open…",
+        "category": "WorkTreeDev",
+        "icon": "$(book)"
+      },
+      {
+        "command": "claudeStatus.docsNew",
+        "title": "Docs: New…",
+        "category": "WorkTreeDev",
+        "icon": "$(new-file)"
+      },
+      {
         "command": "claudeStatus.openSettings",
         "title": "Open Settings",
         "category": "WorkTreeDev",

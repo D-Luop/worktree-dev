@@ -70,7 +70,7 @@ pub enum ServerLine {
 }
 
 pub mod method {
-    /// `{client, protocol}` → `{protocol, version, dev_root, pid}`.
+    /// `{client, protocol}` → `{protocol, version, dev_root, pid, docs: {url} | null}`.
     pub const HELLO: &str = "hello";
     /// `{metrics?: bool}` → `{}` then pushes on this connection.
     pub const SUBSCRIBE: &str = "subscribe";

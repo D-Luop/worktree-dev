@@ -1021,6 +1021,7 @@ class DevSummaryProvider {
       { label: '$(hubot) Open assistant', description: 'fleet-management session', run: () => this.openOrFocusAssistant() },
       { label: '$(device-camera) Add image to focused session', description: 'clipboard screenshot or a file', run: () => this.pasteImage() },
       { label: '$(file-media) Open design preview', description: 'of the focused worktree', run: () => this.previewFocused() },
+      { label: '$(book) Docs', description: 'open or create a local document', run: () => docsOpen() },
       { label: '$(beaker) Test files in diffs: ' + (testsExcluded ? 'excluded' : 'included'), description: 'click to ' + (testsExcluded ? 'include' : 'exclude'),
         run: () => this._onMsg && this._onMsg({ cmd: 'toggleTests' }) },
       { label: (muted ? '$(bell-slash)' : '$(bell)') + ' Turn-end sound: ' + (muted ? 'off' : 'on'), description: 'click to ' + (muted ? 'enable' : 'mute'), run: () => this.toggleBell() },
@@ -1990,6 +1991,33 @@ function wtdJson(args) {
   });
 }
 
+// the local docs site (`wtd docs`), served by the daemon and shown in the browser
+function docsShow(url) {
+  if (url) vscode.env.openExternal(vscode.Uri.parse(url));
+  else vscode.window.showWarningMessage("Docs aren't being served. Start (or restart) the daemon from the fleet panel.");
+}
+async function docsOpen() {
+  try {
+    const items = wtdJson(['docs', 'ls', '--json']).then((l) => l.map((d) => ({ label: '$(book) ' + d.title, description: d.slug, detail: d.description, d }))
+      .concat({ label: '$(add) New document…', alwaysShow: true }));
+    const it = await vscode.window.showQuickPick(items, { title: 'Open a document', placeHolder: 'Opens in the browser', matchOnDescription: true, matchOnDetail: true });
+    if (it) it.d ? docsShow(it.d.url) : await docsNew();
+  } catch (e) { vscode.window.showErrorMessage('Docs: ' + e.message); }
+}
+async function docsNew() {
+  const title = ((await vscode.window.showInputBox({ title: 'New document (1/2)', prompt: 'Title' })) || '').trim();
+  if (!title) return;
+  const slug = await vscode.window.showInputBox({ title: 'New document (2/2)', prompt: 'Folder name and address: lowercase letters, digits, - and _ (or group/name)',
+    value: title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 64),
+    validateInput: (v) => (/^[a-z0-9][a-z0-9_-]{0,63}(\/[a-z0-9][a-z0-9_-]{0,63})?$/.test(v) ? null : 'Use lowercase letters, digits, - and _') });
+  if (!slug) return;
+  try {
+    const d = await wtdJson(['docs', 'new', '--json', slug, title.replace(/^-+/, '')]);
+    await vscode.window.showTextDocument(vscode.Uri.file(d.path));
+    docsShow(d.url);
+  } catch (e) { vscode.window.showErrorMessage('Docs: ' + e.message); }
+}
+
 // what a worktree's .claude-ticket.md is about, from the header `wtd ticket sync` writes → {kind,n,title,state} | null
 const _tickets = new Map();
 function ticketOf(wtPath) {
@@ -2347,6 +2375,8 @@ function activate(context) {
   reg('claudeStatus.newSession', () => dev.newAgent());
   reg('claudeStatus.openSettings', () => dev._openSettings());
   reg('claudeStatus.openAssistant', () => dev.openOrFocusAssistant());
+  reg('claudeStatus.docsOpen', () => docsOpen());
+  reg('claudeStatus.docsNew', () => docsNew());
   reg('claudeStatus.openTerminal', () => dev.openOrFocusTerminal());
   reg('claudeStatus.reviewMessages', () => dev.reviewMessages());
   dev.msgBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 1000);
