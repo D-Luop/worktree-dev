@@ -9,6 +9,7 @@ const { ChangesPanel } = require('./changespanel.js');   // the commits/diff vie
 const { SettingsPanel } = require('./settings.js');   // the WorkTreeDev Settings editor tab
 const { ResourcesPanel } = require('./resources.js'); // per-session CPU / memory / disk editor tab
 const { Boards } = require('./boards.js');   // roster sections from GitHub projects
+const termlog = require('./termlog.js');   // the session shell, recorded for `wtd term`
 const wsl = require('./wslpath.js');   // WSL worktrees: git and shells through wsl.exe
 
 const STATUS_FILE = '.claude-status';
@@ -309,6 +310,7 @@ class DaemonClient {
         break;
       }
       case 'remove': this.wts.delete(m.id); this.onChange('fleet'); break;
+      case 'started': this.onChange('started', m); break;
       case 'release': this.onChange('release', this.wts.get(m.id) || { id: m.id }); break;
       case 'accounts': this.accounts = m.accounts || []; this.onChange('accounts'); break;
       case 'metrics': this.metrics = m.metrics; this.onChange('metrics'); break;
@@ -746,6 +748,19 @@ class DevSummaryProvider {
     const m = /^sh · ([^/]+)\/(.+)$/.exec(termName(t));   // a reload-revived shell
     if (m) { const k = this._key(m[1], m[2]); if (!this._shells.has(k) && t.exitStatus === undefined) this._shells.set(k, t); return k; }
     return null;
+  }
+  // where a session shell's commands are recorded for `wtd term` (null: not one of ours, or turned off)
+  _shellLog(t) {
+    const k = this._shellKey(t);
+    if (!k || !vscode.workspace.getConfiguration('claudeStatus').get('shellLog', true)) return null;
+    const i = k.indexOf('\x01'), wt = this._wtPath(k.slice(0, i), k.slice(i + 1));
+    return fs.existsSync(wt) ? path.join(wt, '.claude', 'term.log') : null;
+  }
+  // a session started another worktree in the background: its row is live; offer to open it
+  onStarted({ id, by }) {
+    const i = id.indexOf('/');
+    vscode.window.showInformationMessage((by === '_dev' ? 'An agent' : by) + ' started ' + id + ' in the background.', 'Open')
+      .then((c) => { if (c === 'Open') this.openOrFocus(id.slice(0, i), id.slice(i + 1)); });
   }
   // show (creating on first use) the worktree's plain shell in the bottom panel
   async _showShell(slug, name, session) {
@@ -2332,6 +2347,7 @@ function activate(context) {
     if (kind === 'fleet' && !wt && !dev._dockedOnce && vscode.window.activeTerminal) { dev._dockedOnce = true; dev.onTermActive(vscode.window.activeTerminal); }
     if (settings && (kind === 'daemon' || kind === 'accounts')) settings.onDaemonChange();
     if (kind === 'release' && wt) { dev.releaseWorktree(wt).catch(() => {}); return; }
+    if (kind === 'started' && wt) { dev.onStarted(wt); return; }
     if (kind === 'messages') { dev._onMessages(); kick('fleet'); }
     if (kind === 'update') { dev._onUpdate(); if (settings) settings.onDaemonChange(); }
     kick(kind);
@@ -2472,6 +2488,7 @@ function activate(context) {
   // the dev base is derived from the open folders — re-resolve it (and repaint) if they change
   context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => { refreshDevRoot(); dev._postRoster(); }));
   // keep the roster's terminal map + unread flags in sync with the actual terminals
+  context.subscriptions.push(termlog.watch(vscode, (t) => dev._shellLog(t)));
   context.subscriptions.push(vscode.window.onDidCloseTerminal((t) => dev.onTermClosed(t)));
   context.subscriptions.push(vscode.window.onDidChangeActiveTerminal((t) => dev.onTermActive(t)));
   // Status changes arrive through ONE central folder the status hook mirrors into: $WTD/state/status/<key>
