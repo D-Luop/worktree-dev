@@ -87,7 +87,11 @@ class SettingsPanel {
     const done = (ok, extra) => this.post(Object.assign({ type: 'done', op: m.op, key: m.key, ok }, extra || {}));
     const run = async (args, onLine, after) => {
       try { const r = await this.wtd(args, onLine); done(true, { result: r }); if (after !== false) this.reload(); return r; }
-      catch (e) { done(false, { error: e.message }); return null; }
+      catch (e) {
+        done(false, { error: e.message });
+        if (!m.key) vscode.window.showErrorMessage('Settings: ' + e.message);   // no card to show it on
+        return null;
+      }
     };
     switch (m.op) {
       case 'ready': case 'reload': return this.reload();
@@ -312,7 +316,7 @@ function settingsHtml() {
     <a data-to="custom"><i class="codicon codicon-extensions"></i>Customizations</a>
     <a data-to="platforms"><i class="codicon codicon-vm"></i>Platforms</a>
     <a data-to="github"><i class="codicon codicon-github"></i>GitHub</a>
-    <a data-to="daemon"><i class="codicon codicon-server-process"></i>Daemon &amp; tray</a>
+    <a data-to="daemon"><i class="codicon codicon-server-process"></i>Daemon<span id="navTray"> &amp; tray</span></a>
     <a data-to="updates"><i class="codicon codicon-cloud-download"></i>Updates</a>
   </nav>
   <main id="main"><div class="empty"><i class="codicon codicon-loading spin"></i> Loading…</div></main>
@@ -653,17 +657,17 @@ function settingsHtml() {
   // ---------- Daemon & tray ----------
   function daemonSection(){
     const d=D.daemon||{};
-    if(!d.installed) return '<div class="note warn">'+ico('warning')+'<div>wtd.exe isn’t installed — run the WorkTreeDev installer, or <span class="mono">install.sh</span> from a checkout (needs Rust).</div></div>';
+    if(!d.installed) return '<div class="note warn">'+ico('warning')+'<div>wtd isn’t installed — run the WorkTreeDev installer, or <span class="mono">install.sh</span> from a checkout (needs Rust).</div></div>';
     return '<div class="card"><div class="hd"><div class="ico">'+ico('server-process')+'</div><div class="main"><div class="name">Daemon'
       + (d.running?'<span class="chip ok">'+ico('circle-filled')+'running</span>':'<span class="chip">'+ico('circle-outline')+'stopped</span>')+'</div>'
-      + '<div class="sub">Live status, git state, usage and metrics. It never starts by itself; sessions keep running when it stops.</div></div><div class="acts">'
+      + '<div class="sub">Live status, git state, usage and metrics. It never starts by itself. Stopping it ends the sessions it hosts; they resume when you reopen them.</div></div><div class="acts">'
       + (d.running?'<button class="secondary" data-act="daemon" data-v="0">'+ico('debug-stop')+'Stop</button>':'<button class="primary" data-act="daemon" data-v="1">'+ico('play')+'Start</button>')
       + '</div></div></div>'
-      + '<div class="card"><div class="hd"><div class="ico">'+ico('pulse')+'</div><div class="main"><div class="name">Tray icon</div>'
+      + (HOST(D)==='Linux'?'':'<div class="card"><div class="hd"><div class="ico">'+ico('pulse')+'</div><div class="main"><div class="name">Tray icon</div>'
       + '<div class="sub">Start/stop the daemon and jump to this window from the notification area.</div></div><div class="acts">'
       + '<button class="secondary" data-act="traySpawn">'+ico('eye')+'Show icon</button></div></div>'
       + '<div class="body"><label class="toggle"><input type="checkbox" data-act="trayLogon"'+(D.env.tray_logon?' checked':'')+'> Start the tray icon when I sign in to Windows</label>'
-      + '<div class="help">Only the icon starts — not the daemon. New icons land in the taskbar’s ^ overflow; drag it onto the taskbar to keep it visible.</div></div></div>';
+      + '<div class="help">Only the icon starts — not the daemon. New icons land in the taskbar’s ^ overflow; drag it onto the taskbar to keep it visible.</div></div></div>');
   }
 
   // ---------- Updates ----------
@@ -710,8 +714,9 @@ function settingsHtml() {
       + section('migrate','history','Migrate','Bring over the worktrees and history of another install on this machine.', migrateSection())
       + section('platforms','vm','Platforms','Run a worktree on Windows or inside a WSL distro (its own clone in the distro’s filesystem). Pick per session in New Session; set the defaults here.', platformsSection())
       + section('github','github','GitHub','Used to list issues and project items in New Session.', githubSection())
-      + section('daemon','server-process','Daemon & tray','', daemonSection())
+      + section('daemon','server-process',HOST(D)==='Linux'?'Daemon':'Daemon & tray','', daemonSection())
       + section('updates','cloud-download','Updates','', updatesSection());
+    document.getElementById('navTray').hidden=HOST(D)==='Linux';
     document.scrollingElement.scrollTop=scroll;
     if(focusId){ const el=document.getElementById(focusId); if(el){ el.focus(); if(el.setSelectionRange) el.setSelectionRange(el.value.length, el.value.length); } }
     spy();
@@ -739,7 +744,7 @@ function settingsHtml() {
     if(t.dataset.act==='role') send({op:'roleSet', role:t.dataset.role, target:t.value});
     else if(t.dataset.act==='platformSet') send({op:'platformSet', repo:t.dataset.repo||null, value:t.value});
     else if(t.dataset.act==='boardSet'||t.dataset.act==='baseSet'){ delete ui.results['set:'+t.dataset.slug]; send({op:t.dataset.act, key:'set:'+t.dataset.slug, slug:t.dataset.slug, value:t.value.trim()}); }
-    else if(t.dataset.act==='reviewFor') send({op:'reviewFor', key:'reviewFor', owner:t.dataset.owner, value:t.value});
+    else if(t.dataset.act==='reviewFor') send({op:'reviewFor', owner:t.dataset.owner, value:t.value});
     else if(t.dataset.act==='trayLogon') send({op:'trayLogon', on:t.checked});
     else if(t.dataset.act==='updAuto') send({op:'updConfig', flag:'--auto', value:t.checked?'on':'off'});
     else if(t.dataset.act==='updChannel') send({op:'updConfig', flag:'--channel', value:t.value});
