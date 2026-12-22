@@ -29,7 +29,8 @@ the exact next action, open questions, decisions made and why, gotchas found, an
 uncommitted state. A hook reminds you if you edit source with no plan, or go many edits without
 touching it.
 
-(Double-click the `view_active_plan` button in the commit pane to render the plan in the diff pane.)
+The user reads the plan rendered, in the **Plan** tab of the Changes panel, and may tick its checkboxes
+there: re-read the file before editing it, and keep it plain markdown, short enough to scan.
 
 When the work is ready to open a **pull request**, invoke the **`/pr`** skill — it marks the worktree
 **PR-ready** (light-blue 🔹 via `agent pr`; sorts just below working, above done — sticky, auto-reverts
@@ -91,13 +92,12 @@ In the worktree-dev repo: the claude-status VS Code extension's `.vsix` is built
 `install.sh`. Don't bump its `package.json` version or commit a `.vsix`; to try a change, run
 `python .wtd/templates/vscode-claude-status/build-vsix.py` and install the result.
 
-## Showing the user a design (HTML preview)
+## Showing the user something (previews)
 
-When you build something **visual** the user should look at (a page/component/theme mockup, a
-before/after, a diagram), don't just hand over a file path — **stage it for the roster preview panel**:
-write a **self-contained** `.html` (inline CSS, `data:`-URI images, inline JS — it renders sandboxed
-with no network), then run **`preview <file.html>`** from the worktree. A 🖼 appears on this worktree's
-roster row; the user clicks it to open the mockup editor-side. Re-run to refresh. (Or invoke `/preview`.)
+For content the user will read or copy out (a ticket body, a PR comment, a summary, notes), write it as
+markdown to **`.claude/previews/<name>.md`**. Each file is a tab in the Changes panel, rendered, with a Copy
+button for the source. No command to run; edit the file to update it. Use HTML only when the user asks for a
+**visual mockup**. Details: `/preview`.
 
 ## Other worktrees (the fleet)
 

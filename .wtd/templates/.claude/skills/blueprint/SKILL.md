@@ -3,8 +3,8 @@ name: blueprint
 description: >
   Interactive planning workflow. Researches the codebase and docs, interviews the user one question
   at a time, then writes a sequential, commit-sized implementation plan to
-  .claude/plans/active-plan.md. Use when the user wants to create a plan, plan a task, scope a
-  feature, start a new task, or invokes /blueprint.
+  .claude/plans/active-plan.md, shown live in the Changes panel's Plan tab. Use when the user wants to
+  create a plan, plan a task, scope a feature, start a new task, or invokes /blueprint.
 allowed-tools: Read, Grep, Glob, Bash, Edit, Write
 ---
 
@@ -65,5 +65,16 @@ Write `.claude/plans/active-plan.md` using `references/plan-template.md`. Rules:
     needed it must come from / be added to the shared/common package — never duplicated in a domain
     module.
 
-After writing the file, tell the user the plan is ready at `.claude/plans/active-plan.md` and ask
-them to review before execution begins.
+- **Write it to be scanned.** The user reads this file rendered, in the Plan tab of the Changes panel:
+  - plain markdown, no HTML and no second copy of the plan anywhere;
+  - every step is a top-level `- [ ]` item with a **bold, imperative title that makes sense on its own**
+    (the tab's Start button sends just the item's text to this session), details as short sub-bullets;
+  - code as `path/to/file.ext:12`, which becomes a link.
+
+After writing the file, tell the user the plan is ready in the Plan tab (`.claude/plans/active-plan.md`)
+and ask them to review before execution begins.
+
+## Keeping it current
+Whenever you finish a step, before handing back: tick its box, add the Progress Log line, overwrite
+Handoff, and add, split or reword steps if the scope moved. The tab follows the file. The user can tick
+boxes there too, so re-read the file before editing it.

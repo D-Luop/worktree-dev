@@ -282,6 +282,15 @@ fn copy_missing(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Take back the `/plan` skill older versions put in worktrees: it kept a second, HTML copy of the plan.
+/// Someone's own skill of that name stays.
+pub(crate) fn retire_plan_skill(wt: &Path) {
+    let dir = wt.join(".claude").join("skills").join("plan");
+    if std::fs::read_to_string(dir.join("SKILL.md")).is_ok_and(|t| t.contains("cp .claude/skills/plan/references/plan.html")) {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 pub(crate) fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
     for e in std::fs::read_dir(from)?.flatten() {
@@ -542,11 +551,8 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
     } else if skills.is_dir() {
         let _ = copy_dir(&skills, &wtp.join(".claude").join("skills"));
     }
-    // every worktree gets a 'plan' preview tab (placeholder until the agent writes one)
-    let pvplan = name.split('/').fold(dev.join(".wtd").join("state").join("previews").join(&slug), |p, c| p.join(c)).join("plan.html");
-    if !pvplan.exists() {
-        std::fs::create_dir_all(pvplan.parent().unwrap())?;
-        let _ = std::fs::copy(paths::asset_in(dev, "templates/plan-placeholder.html"), &pvplan);
+    if !linked {
+        retire_plan_skill(&wtp);
     }
     // your own skills / CLAUDE.md additions / hooks (.wtd/custom), global and for this repo
     match if linked { Ok(vec![]) } else { crate::custom::apply(dev, &slug, &wtp, created) } {
@@ -795,6 +801,20 @@ pub fn assistant_main(args: &[String]) -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retires_only_the_shipped_plan_skill() {
+        let t = std::env::temp_dir().join(format!("wtd-retire-{}", std::process::id()));
+        let dir = t.join(".claude/skills/plan");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), "my own planning skill").unwrap();
+        retire_plan_skill(&t);
+        assert!(dir.is_dir());
+        std::fs::write(dir.join("SKILL.md"), "```\ncp .claude/skills/plan/references/plan.html .claude/plans/active-plan.html\n```").unwrap();
+        retire_plan_skill(&t);
+        assert!(!dir.exists());
+        std::fs::remove_dir_all(&t).ok();
+    }
 
     #[test]
     fn uuid_shape() {

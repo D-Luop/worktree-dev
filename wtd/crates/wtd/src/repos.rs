@@ -192,9 +192,9 @@ pub fn prepare(dev: &Path, repo: &Repo) -> Result<()> {
 /// Files every worktree keeps out of git.
 pub const WORKTREE_LOCAL: &[&str] =
     &["CLAUDE.md", "pr-notes.md", ".claude-status", ".claude-status.resume", ".claude-status.limit", ".claude-session", ".claude-account", ".codex-session", ".codex-account", ".claude-base", ".claude-board", ".claude-project-item", ".claude-pr-review", ".claude/issue.md", ".claude/skills/", ".claude-ticket.md",
-      // ours too: the session's plans and the hooks we merge. info/exclude only hides UNTRACKED files, so a
+      // ours too: the session's plans and previews, and the hooks we merge. info/exclude only hides UNTRACKED files, so a
       // repo that commits its own .claude/settings.json still sees its changes.
-      ".claude/plans/", ".claude/settings.json", ".claude/settings.local.json", ".zed/tasks.json"];
+      ".claude/plans/", ".claude/previews/", ".claude/settings.json", ".claude/settings.local.json", ".zed/tasks.json"];
 
 fn install_hook(p: &Path, body: &str) -> Result<()> {
     match std::fs::read_to_string(p) {

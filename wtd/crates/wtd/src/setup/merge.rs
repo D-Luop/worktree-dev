@@ -53,6 +53,7 @@ pub fn render_hooks(template: &str, dev: &str, hooks_dir: &str, exe: &str) -> Re
     Ok(v)
 }
 
+/// `plan-hint.sh` no longer ships; it stays listed so an upgrade takes it out of the settings.
 fn is_our_command(cmd: &str) -> bool {
     ["wt-status.sh", "plan-nudge.sh", "plan-hint.sh"].iter().any(|s| cmd.contains(s))
         || crate::paths::is_wtd_hook(cmd)
@@ -249,11 +250,11 @@ mod tests {
         let r = rendered();
         assert_eq!(r.pointer("/hooks/Stop/0/hooks/0/command").unwrap(), "D:/dev/worktree-dev/.wtd/bin/wtd.exe hook stop");
         assert_eq!(r.pointer("/hooks/StopFailure/0/hooks/0/command").unwrap(), "D:/dev/worktree-dev/.wtd/bin/wtd.exe hook limited");
-        assert_eq!(r.pointer("/hooks/PostToolUse/0/hooks/0/command").unwrap(), "D:/dev/worktree-dev/.wtd/hooks/plan-hint.sh");
+        assert_eq!(r.pointer("/hooks/PreToolUse/2/hooks/0/command").unwrap(), "D:/dev/worktree-dev/.wtd/hooks/plan-nudge.sh");
         assert!(!r.to_string().contains("__"));
         let spaced = render_hooks(TEMPLATE, "C:/a", r"C:\Program Files\W\hooks", r"C:\Program Files\W\bin\wtd.exe").unwrap();
         assert_eq!(spaced.pointer("/hooks/Stop/0/hooks/0/command").unwrap(), "\"C:/Program Files/W/bin/wtd.exe\" hook stop");
-        assert_eq!(spaced.pointer("/hooks/PostToolUse/0/hooks/0/command").unwrap(), "C:/Program Files/W/hooks/plan-hint.sh");
+        assert_eq!(spaced.pointer("/hooks/PreToolUse/2/hooks/0/command").unwrap(), "C:/Program Files/W/hooks/plan-nudge.sh");
     }
 
     #[test]
@@ -264,6 +265,17 @@ mod tests {
         // key order of the user's file is kept
         let keys: Vec<&String> = v.as_object().unwrap().keys().collect();
         assert_eq!(keys[..3], ["model", "hooks", "permissions"]);
+    }
+
+    #[test]
+    fn upgrade_drops_the_retired_plan_hint_hook() {
+        let hint = |cmd: &str| json!({ "matcher": "Edit", "hooks": [{ "type": "command", "command": cmd }] });
+        let mut v = json!({ "hooks": { "PostToolUse": [hint("D:/dev/worktree-dev/.wtd/hooks/plan-hint.sh")] } });
+        install(&mut v);
+        assert!(v.pointer("/hooks/PostToolUse").is_none(), "{v}");
+        let mut v = json!({ "hooks": { "PostToolUse": [hint("~/bin/mine"), hint("/x/.wtd/hooks/plan-hint.sh")] } });
+        install(&mut v);
+        assert_eq!(v["hooks"]["PostToolUse"], json!([hint("~/bin/mine")]));
     }
 
     #[test]
