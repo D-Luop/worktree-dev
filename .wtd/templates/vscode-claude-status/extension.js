@@ -511,6 +511,7 @@ class DevSummaryProvider {
       t.show();
     }
     this._terms.set(key, t);
+    this._shownShell = null;   // a click on the row also brings back a closed bottom panel
     this._focusSession(t, this.onTermActive(t));   // select it + dock its shell and Changes (no event fires if it was already active)
     this.clearUnread(key);
     _dbg(`  -> branch=${branch} tname=${JSON.stringify(t && t.name)} exit=${t && t.exitStatus}`);
@@ -775,10 +776,23 @@ class DevSummaryProvider {
       }
       this._shells.set(key, sh);
     }
-    sh.show(true);
     this._shownShell = key;
+    if (!await this._toPanel(sh)) sh.show(true);
     // showing a terminal makes it the active one; hand that back to the session (focus never moved)
     if (session && session.exitStatus === undefined) session.show(true);
+  }
+  // VS Code brings a shell back where it was: one from an older layout is a tab in the editor area. Move it,
+  // keeping what runs in it. The command acts on the active editor terminal, so make sure that's the shell.
+  async _toPanel(sh) {
+    const tab = () => vscode.window.tabGroups.all.flatMap((g) => g.tabs).find((t) => t.input instanceof vscode.TabInputTerminal && t.label === sh.name);
+    if (!tab()) return false;
+    sh.show(false);
+    for (let i = 0; i < 20; i++) {
+      await new Promise((res) => setTimeout(res, 100));
+      const t = tab();
+      if (t && t.isActive && t.group.isActive) { await vscode.commands.executeCommand('workbench.action.terminal.moveToTerminalPanel'); return true; }
+    }
+    return false;
   }
   // Close everything that holds a worktree's folder open — its session + shell terminals, editors and
   // diffs on its files, the Changes panel's watch — before it's archived or deleted. On Windows any of
