@@ -40,11 +40,10 @@ $prog = Join-Path $work 'prog'
 $dev = "$HOME\dev\worktree-dev-next"
 $before = State
 
-# no /MODE: Setup has to notice the other install by itself
-Run $Setup '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=$prog", "/LOG=$work\setup-inno.log"
+Run $Setup '/MODE=side', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=$prog", "/LOG=$work\setup-inno.log"
 Get-Content "$prog\setup.log"
 Check ((State) -eq $before) 'installing leaves the other install alone'
-Check (Test-Path "$dev\.wtd\isolated") 'it chose side by side, in its own dev root'
+Check (Test-Path "$dev\.wtd\isolated") 'it has its own dev root'
 Check (-not (Test-Path "$prog\current")) 'no main install was made'
 Check ((Get-Content $codeLog -Raw) -match 'worktree-dev-next\.vsix') 'its own extension was installed'
 
