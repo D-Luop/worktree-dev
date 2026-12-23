@@ -44,8 +44,8 @@ if printf '%s' "$word" | grep -qi 'view_branch_diff'; then
   exit 0
 fi
 
-# "view_plan" token (printed by the plan-hint hook after an agent writes a plan) -> render the
-# worktree's active plan markdown NICELY (md-render.py) in the diff pane; q returns to the live diff.
+# "view_active_plan" button (commit-pane footer) -> render the worktree's active plan markdown NICELY
+# (md-render.py) in the diff pane; q returns to the live diff.
 # "view_review_status" token (commit-pane footer, during a live review) -> return the diff pane to its
 # LIVE tail: during review that shows the reviewer's progress spinner; on completion, the findings.
 if printf '%s' "$word" | grep -qi 'view_review_status'; then

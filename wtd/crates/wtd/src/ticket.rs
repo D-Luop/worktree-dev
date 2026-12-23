@@ -9,6 +9,7 @@
 //!   wtd ticket unlink <slug>/<name>
 //!   wtd ticket sync [<slug>/<name> | --all]
 //!   wtd ticket show <slug>/<name>               → { link, path, exists }
+//!   wtd ticket link-branch                      (see pr.rs)
 
 use std::path::Path;
 
@@ -27,7 +28,18 @@ fn key(id: &str) -> String {
 
 /// `{repo: "owner/name", number}` for a worktree, if linked.
 pub fn link_of(dev: &Path, id: &str) -> Option<Value> {
-    wt::read_state(dev, "tickets", &key(id)).and_then(|t| serde_json::from_str(&t).ok())
+    if let Some(l) = wt::read_state(dev, "tickets", &key(id)).and_then(|t| serde_json::from_str(&t).ok()) {
+        return Some(l);
+    }
+    // a linked install's worktree: its ticket file says what it was linked to there
+    let f = Some(paths::worktree_path(dev, id).join(FILE)).filter(|_| crate::linked::is_linked(dev, id))?;
+    let (repo, n) = linked_url(&std::fs::read_to_string(f).ok()?).and_then(|u| parse_spec(dev, "", u).ok())?;
+    let _ = link(dev, id, &repo, n);
+    Some(json!({ "repo": repo, "number": n }))
+}
+
+fn linked_url(md: &str) -> Option<&str> {
+    md.lines().take(12).find_map(|l| l.trim().strip_prefix("Link: "))
 }
 
 /// `https://github.com/o/n/issues/12`, `…/pull/12`, `o/n#12`, `#12` / `12` (the repo's own GitHub).
@@ -56,6 +68,7 @@ pub fn parse_spec(dev: &Path, slug: &str, spec: &str) -> Result<(String, u64)> {
 }
 
 pub fn link(dev: &Path, id: &str, repo: &str, number: u64) -> Result<()> {
+    crate::daylog::ticket(dev, id, repo, number);
     wt::write_state(dev, "tickets", &key(id), &json!({ "repo": repo, "number": number }).to_string())
 }
 
@@ -302,7 +315,8 @@ pub fn main(args: &[String]) -> Result<i32> {
             out(json!({ "link": link_of(&dev, &id), "path": p.to_string_lossy(), "exists": p.is_file() }))?;
             Ok(0)
         }
-        _ => bail!("usage: wtd ticket link <slug>/<name> <url|owner/repo#N|#N> | unlink <slug>/<name> | sync [<slug>/<name>|--all] | show [<slug>/<name>]"),
+        ["link-branch"] => crate::pr::link_branch(&dev, &here()?),
+        _ => bail!("usage: wtd ticket link <slug>/<name> <url|owner/repo#N|#N> | unlink <slug>/<name> | sync [<slug>/<name>|--all] | show [<slug>/<name>] | link-branch"),
     }
 }
 

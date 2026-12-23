@@ -10,6 +10,9 @@
       { "matcher": "*", "hooks": [ { "type": "command", "command": "D:/dev/worktree-dev/.wtd/bin/wtd.exe hook tool" } ] },
       { "matcher": "Edit|Write|MultiEdit", "hooks": [ { "type": "command", "command": "/d/dev/worktree-dev/.wtd/hooks/plan-nudge.sh" } ] }
     ],
+    "PostToolUse": [
+      { "matcher": "Edit|Write|MultiEdit", "hooks": [ { "type": "command", "command": "/d/dev/worktree-dev/.wtd/hooks/plan-hint.sh" } ] }
+    ],
     "SubagentStop": [
       { "hooks": [ { "type": "command", "command": "echo sub" } ] }
     ],

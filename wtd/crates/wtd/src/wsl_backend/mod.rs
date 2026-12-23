@@ -15,7 +15,10 @@ use serde::{Deserialize, Serialize};
 
 /// Vars a WSL session gets from Windows (Linux values, no path translation). `WSL_DISTRO_NAME` is
 /// never set on the Windows side; listing it carries it back out to `wtd.exe hook` through interop.
-pub const SESSION_VARS: [&str; 5] = ["WTD_SESSION", "WTD_WORKTREE", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "WSL_DISTRO_NAME"];
+pub const SESSION_VARS: [&str; 7] = [
+    "WTD_SESSION", "WTD_WORKTREE", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "WSL_DISTRO_NAME",
+    crate::session_env::SUBAGENT_VARS[0], crate::session_env::SUBAGENT_VARS[1],
+];
 
 pub fn wsl_exe() -> PathBuf {
     std::env::var_os("SystemRoot")
@@ -80,7 +83,7 @@ pub use crate::platforms::decode_wsl_output as decode;
 fn wsl(args: &[String]) -> Command {
     let mut c = Command::new(wsl_exe());
     c.args(args).env_remove("WSLENV");
-    crate::win::no_window(&mut c);
+    crate::sys::no_window(&mut c);
     c
 }
 
@@ -109,7 +112,7 @@ fn list(extra: &[&str]) -> Vec<String> {
     args.extend_from_slice(extra);
     let mut c = Command::new(wsl_exe());
     c.args(&args).stdin(Stdio::null()).stderr(Stdio::null());
-    crate::win::no_window(&mut c);
+    crate::sys::no_window(&mut c);
     match c.output() {
         Ok(o) if o.status.success() => crate::platforms::parse_distros(&o.stdout),
         _ => vec![],
@@ -141,6 +144,9 @@ pub fn running_cached() -> Vec<String> {
 /// The distro a `wtd.exe` started through WSL interop was called from: `WSL_DISTRO_NAME` (forwarded
 /// by the WSLENV our sessions set), else the `\\wsl.localhost\<distro>\…` cwd interop gives us.
 pub fn caller_distro() -> Option<String> {
+    if cfg!(unix) {
+        return None; // the distro's own wtd: its paths are already right
+    }
     std::env::var("WSL_DISTRO_NAME")
         .ok()
         .filter(|d| !d.is_empty())
@@ -387,7 +393,7 @@ mod tests {
         let base = sv(&["PATH", "SystemRoot", "WSLENV", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CONFIG_DIR", "CLAUDECODE"]).into_iter().map(|k| (k, "win".to_string())).collect();
         let env = session_env(base, &[("WTD_WORKTREE", "r/feat/x".into()), ("CLAUDE_CONFIG_DIR", "/home/u/.claude-accounts/a".into()), ("NOT_ALLOWED", "x".into())]);
         let get = |k: &str| env.iter().filter(|(n, _)| n == k).map(|(_, v)| v.as_str()).collect::<Vec<_>>();
-        assert_eq!(get("WSLENV"), ["WTD_SESSION:WTD_WORKTREE:CLAUDE_CONFIG_DIR:CODEX_HOME:WSL_DISTRO_NAME"]);
+        assert_eq!(get("WSLENV"), ["WTD_SESSION:WTD_WORKTREE:CLAUDE_CONFIG_DIR:CODEX_HOME:WSL_DISTRO_NAME:CLAUDE_CODE_SUBAGENT_MODEL:CLAUDE_CODE_SUBAGENT_MODEL_FORCE"]);
         assert_eq!(get("CLAUDE_CONFIG_DIR"), ["/home/u/.claude-accounts/a"], "the Windows value never reaches the distro");
         assert_eq!(get("WTD_WORKTREE"), ["r/feat/x"]);
         assert!(get("CLAUDE_CODE_CHILD_SESSION").is_empty() && get("CLAUDECODE").is_empty() && get("NOT_ALLOWED").is_empty());

@@ -285,7 +285,7 @@ fi
 
 # The reserved 'plan' slug is a REPO-LESS planning agent: a standalone git-init folder under
 # worktrees/plan/<name> (no bare repo, no branch tracking) for scoping a brand-new application before
-# it has a repo. Everything else below (skills, plan preview, session) is shared with real worktrees.
+# it has a repo. Everything else below (skills, session) is shared with real worktrees.
 is_plan=0; [ "$repo" = plan ] && is_plan=1
 
 # repo must be registered + cloned (planning agents skip this — they have no bare repo)
@@ -403,7 +403,7 @@ if [ ! -d "$wt" ]; then
   if [ "$is_plan" = 1 ]; then exclude="$wt/.git/info/exclude"; else exclude="$bare/info/exclude"; fi
   mkdir -p "$(dirname "$exclude")"; [ -f "$exclude" ] || : > "$exclude"
   if [ -f "$exclude" ]; then
-    for ign in CLAUDE.md pr-notes.md .claude-status .claude-status.resume .claude-status.limit .claude/issue.md .claude/skills/; do
+    for ign in CLAUDE.md pr-notes.md .claude-status .claude-status.resume .claude-status.limit .claude/issue.md .claude/skills/ .claude/plans/ .claude/previews/; do
       grep -qxF "$ign" "$exclude" && continue
       [ -s "$exclude" ] && [ -n "$(tail -c1 "$exclude")" ] && printf '\n' >> "$exclude"
       printf '%s\n' "$ign" >> "$exclude"
@@ -415,19 +415,13 @@ fi
 # propagate to existing worktrees on re-open. Skills are template-managed, not per-worktree edits.
 mkdir -p "$wt/.claude/skills"
 cp -r "$WTA/templates/.claude/skills/." "$wt/.claude/skills/" 2>/dev/null || true
+# take back the /plan skill older versions put here (it kept a second, HTML copy of the plan)
+grep -qsF 'cp .claude/skills/plan/references/plan.html' "$wt/.claude/skills/plan/SKILL.md" && rm -rf "$wt/.claude/skills/plan"
 
 # presets (.wtd/custom: skills/agents/commands/rules/CLAUDE.md/AGENTS.md/hooks, per platform + repo)
 [ "$is_plan" = 1 ] || "$WTA/scripts/custom-apply.sh" "$repo" "$wt" $fresh || echo "warning: presets not applied (custom-apply.sh failed)"
 while read -r td; do [ -n "$td" ] && PATH="$td:$PATH"; done < <("$WTA/scripts/custom-apply.sh" --tool-dirs "$repo" 2>/dev/null)
 export PATH
-
-# ensure the always-present living-plan preview tab exists (seed a placeholder until the agent writes a
-# real plan via /plan). Every worktree gets a 'plan' tab in the Changes panel this way.
-pvplan="$WTD/state/previews/$repo/$name/plan.html"
-if [ ! -f "$pvplan" ]; then
-  mkdir -p "$(dirname "$pvplan")"
-  cp "$WTA/templates/plan-placeholder.html" "$pvplan" 2>/dev/null || true
-fi
 
 # --- per-repo hooks: merge .wtd/repo-hooks/<slug>.json into the worktree (idempotent) ---
 hookfrag="$WTD/repo-hooks/$repo.json"
@@ -553,6 +547,8 @@ if ! tmux has-session -t "=$session" 2>/dev/null; then
   if [ "$launch_claude" = 1 ]; then
     if command -v claude >/dev/null 2>&1; then
       cli="claude --permission-mode $(printf %q "$pmode")"
+      submodel="$(wtd_subagent_model)"
+      [ -n "$submodel" ] && cli="CLAUDE_CODE_SUBAGENT_MODEL=$(printf %q "$submodel") CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1 $cli"
       [ -n "$ccdir" ] && cli="CLAUDE_CONFIG_DIR=$(printf %q "$ccdir") $cli"
       # the tmux server may have been started from inside a Claude session
       tmux send-keys -t "$main_pane" "unset $WTD_SESSION_ENV_VARS; $cli" C-m

@@ -19,11 +19,90 @@ dev root. Each repo is stored once as a bare clone.
 | Platform | How it runs | Setup |
 |---|---|---|
 | **Windows** (primary) | `wtd.exe` is a background daemon plus CLI. Sessions are hosted in pseudo-consoles, so they survive VS Code reloads. The VS Code extension talks to the daemon over a named pipe. | [README-windows.md](README-windows.md) |
-| Linux / WSL / macOS | The original bash tooling: one tmux session per worktree, with diff and commit panes. The Windows panel features below aren't there yet; a Rust sibling of the daemon is planned. | `make install` |
+| Linux / WSL / macOS | The original bash tooling: one tmux session per worktree, with diff and commit panes. | `make install` |
+| Linux / WSL, **preview** | The same daemon, CLI and panel as Windows, built natively. So far only as a side-by-side install; not tried on macOS. | [below](#side-by-side-install) |
+
+### Windows and WSL from one place
+
+Each side can have its own WorkTreeDev, with its own daemon. Connect them and either one lists and drives
+both sides' sessions:
+
+```
+wtd peer detect            # the other installs on this machine
+wtd peer add windows       # or the name `detect` gave
+```
+
+Settings → *Other side* does the same. The other side's worktrees show up with a badge, as
+`<slug>@<peer>/<name>` on the command line; *New Session* offers it as a platform, and
+`wtd agent <slug>@<peer> <name>` creates one there. Add each side on the other if both should see everything, or if
+agents should be able to answer each other. How it works, and what doesn't cross over:
+[docs/design/peers.md](docs/design/peers.md).
+
+### Side-by-side install
+
+An isolated install keeps everything in one folder, so it can run next to another worktree-dev without
+either noticing: its own daemon, its own VS Code extension, its own commands. It writes nothing to
+`~/.local/bin`, `~/.claude/settings.json` or your shell profile. Sessions get its hooks in place of your
+global ones; your other Claude settings still apply.
+
+```sh
+cargo build --release --manifest-path wtd/Cargo.toml
+wtd/target/release/wtd setup --isolated next --dev-root ~/wtd-next   # again to update it
+code --install-extension ~/wtd-next/worktree-dev-next.vsix
+code -n ~/wtd-next
+```
+
+The panel (*Dev workflow summary (next)*) only appears in windows opened on that folder. In a shell, its
+commands are in `~/wtd-next/.wtd/commands`. To remove it, run `wtd/target/release/wtd setup --uninstall --dev-root ~/wtd-next`,
+adding `--keep-data` to keep its repos and worktrees.
+
+On Windows, Setup offers the same choice (*Side by side*) and picks it by itself when another worktree-dev is
+already set up. It doesn't update itself: run a newer Setup.
 
 The command names are the same on both: `agent`, `archive`, `review`, `ask`, `account`, `ref`, and
 so on. On Windows each one is a `wtd.exe` subcommand (`wtd agent …`), with `~/.local/bin` shims so
 the plain names work too.
+
+### Moving from another install
+
+**Settings → Migrate** (or `wtd migrate link <dir>`) shows another install's worktrees here, active and
+archived. They stay in the folder they are in: Claude files each conversation under the folder it ran in,
+so moving one would lose its history. The other install keeps working and shares each worktree's
+conversation, so close a session there before opening it here. Boards, base branches and the repos folder
+are taken over where you haven't set your own. **Undo** forgets the folder and touches nothing in it.
+
+### Separate GitHub logins
+
+`config.json` → `ghConfigDirs: { "<owner>": "~/.config/gh-other" }` runs `gh` for that owner's repos and
+boards with that login's `GH_CONFIG_DIR`, in the sidebar, the CLI and the sessions themselves.
+
+### Separate git identities
+
+For two git identities on one computer, say personal and work, that must never mix. Off until you add one, in
+**Settings → Identities** or:
+
+```sh
+wtd identity detect              # proposes them from your git and gh setup; --apply saves
+wtd identity set personal --email me@home.example --owner my-login --owner bitbucket.org/my-team
+wtd identity check               # what every repo would commit and push as, and what is wrong
+```
+
+An owner is a login or organization, optionally with its host (`bitbucket.org/my-team`), one repo
+(`my-login/that-one`), or a whole host. A repo belongs to the identity that owns its `origin`. Then:
+
+- **Commit:** refused unless author and committer are that identity. An amended or cherry-picked commit may keep
+  someone else as its author, but not your other identity.
+- **Push:** refused to another identity's owner, by the address git really pushes to, and when a new commit or tag
+  carries another identity's email. Other people's commits pass.
+- **Sessions** use the identity's email, and its `--ssh-key`, `--gh-config-dir` and `--claude-account` if set. Another
+  Claude account asks once per worktree; with nobody to ask it is refused, unless you pass `--any-account`.
+  `ghConfigDirs` and `reviewAccounts` win over the identity's.
+- **An owner no identity has:** a note. `wtd identity strict on` refuses instead.
+
+Every refusal prints the command that fixes it. The checks are git hooks in your repos. A clone shared with another
+install, or with hooks of its own, isn't changed: there they run inside sessions only, before the repo's own hooks, and need
+git 2.31. The shell under a session isn't one of those. `git push --no-verify` skips the push check, `rebase` picks
+are only checked for the committer until the push, and worktrees that Windows opens inside WSL aren't checked.
 
 ## What you get (Windows)
 
@@ -53,8 +132,8 @@ extension's:
 The chosen issue is seeded into the worktree's `CLAUDE.md`. If the repo's Project source names a
 "started" column, the card moves there.
 
-**The Changes panel** splits the editor area in half. The focused session's Claude chat is on the
-left, and its commits and diff are on the right:
+**The Changes panel** is in VS Code's right sidebar, next to the focused session's Claude chat, and shows
+its commits and diff:
 
 - Uncommitted changes come first, then the branch's commits; pick any one to see its diff.
 - Diffs show inline or side-by-side, with word-level highlights, line numbers and collapsible files.
@@ -62,12 +141,25 @@ left, and its commits and diff are on the right:
 - Commit SHAs printed in a session's terminal open that commit here.
 - You can filter files by path, hide test files, or open any file in VS Code's own diff editor.
 
-If you close it, it comes back the next time you focus a session. To turn it off, set
+Beside the diff it has a tab for the **plan** and one per **preview**, both plain markdown files in the
+worktree, rendered and refreshed as they change:
+
+- **Plan:** `.claude/plans/active-plan.md`. Ticking a checkbox writes it to the file; *Start* on a step hands
+  it to the session.
+- **Previews:** `.claude/previews/*.md`, text for you to read or copy out. *Copy* takes the markdown source;
+  *Hide* moves the file to `.claude/previews/hidden/`.
+- **Mockups:** `.claude/previews/*.html`, or any file staged with `preview`, in a sandboxed frame. Agents
+  write one only when you ask for a visual mockup.
+
+If you close the sidebar, it comes back the next time you focus a session. To turn it off, set
 `claudeStatus.changesPanel` to `false`.
 
-**Each session also gets a shell.** A plain terminal opened in the worktree sits in the bottom 20% of
-the left column, under the Claude chat. Switching sessions brings that session's shell along with
-it. To turn it off, set `claudeStatus.sessionShell` to `false`.
+**Each session also gets a shell.** A plain terminal opened in the worktree sits in VS Code's bottom
+panel, under the chat. Switching sessions brings that session's shell along with it. To turn it off, set `claudeStatus.sessionShell` to `false`.
+What you run there is recorded in the worktree's `.claude/term.log`, so you can tell the agent "look at that error"
+instead of pasting it (`wtd term`). The log holds commands and output as shown, stays on this machine and out
+of git, and keeps only the recent part. To turn it off, set `claudeStatus.shellLog` to `false`. A WSL worktree's
+shell opened from Windows isn't recorded.
 
 **Archiving or deleting a worktree releases it first.** Its session and shell terminals close, along
 with any editors or diffs open on its files, so nothing holds the folder (on Windows, an open handle
@@ -86,6 +178,7 @@ changes and commits:
 - add, clone or remove repos, or point at a **repos folder** (below)
 - link each repo to GitHub and choose its issue source, either **repo issues** or a **Project (v2)
   board**
+- keep **git identities** apart ([above](#separate-git-identities))
 - set **PR guardrails**, for every repo or per repo (below)
 - manage your **customizations** (below)
 - log Claude and Codex accounts in and out
@@ -149,6 +242,37 @@ tracks are never overwritten, and items removed from a layer are removed from wo
 (`preset_list`) and **propose** changes (`preset_propose`); nothing is written until you accept it
 in VS Code (with a diff) or with `wtd custom accept <id>`.
 
+**Docs:** a local site for documents, proposals, reports and trackers, served by the daemon at
+`http://localhost:8091/` (this machine only).
+
+- Each document is a folder, `docs/<slug>/index.html`, or `docs/<group>/<slug>/` for a set of them. Files
+  next to it are served too, and pages work without `.html`.
+- They share one stylesheet and script: collapsible sections, expandable rows, filters, highlighted code.
+- **Tracked tables** are edited in the page (statuses, owners, dates, notes, added rows). The values are
+  saved in the document's `data/<table>.json`, with every change in `<table>.log.jsonl`.
+- Open or create one with *WorkTreeDev: Docs: Open…* / *Docs: New…*, `wtd docs`, or by asking an agent
+  (the `docs` skill).
+
+`config.json` → `docs: { "enabled": true, "port": 8091, "dir": "docs" }`, all optional. If the port is
+taken the next free one is used; `wtd docs url` prints it. Changing `enabled` or `port` takes a daemon
+restart. Documents under `docs/` are git-ignored in this repo.
+
+**Automation:** what the daemon does by itself. Switch each on or off in *Settings → Automation*, or with
+`wtd automation set <name> on|off`.
+
+| Name | Default | Does |
+|---|---|---|
+| `done-on-merge` | on | Marks a worktree done when its branch's PR is merged. Not if it is working, on hold, or has uncommitted changes or commits the PR doesn't have. Each PR counts once, so `agent wip` afterwards sticks. Needs `gh`. |
+| `resume-after-limit` | **off** | Continues a Claude session a usage limit stopped, a minute or two after the reset. It uses your quota while you may be away. The row says when ("resumes 10:21pm"). Skipped if you typed in the session, it is waiting for an answer, or the account is still at its limit. |
+| `daily-log` | on | Keeps the daily log. |
+| `daily-log-summaries` | **off** | Has Claude (Haiku) sum up each finished day. One repo owner at a time, and only through the login set for that owner (`wtd account review-for`); owners without one are skipped. |
+
+**Daily log:** what got done, by day, repo and task: your commits, PRs opened and merged, worktrees marked
+PR-ready, in review or done, linked tickets, and lines you add. Read it with `wtd daylog`, or as a page
+(`/daylog/` on the docs site, *Daily log* in the panel's … menu). `--owner <owner>` keeps work and personal
+apart; `--owner none` is everything without an owner. It is stored in `.wtd/state/daylog/`. Worktrees inside
+WSL are not read for commits by a Windows daemon.
+
 **Agent messaging:** agents can see the rest of the fleet through the `wtd` MCP server
 (`fleet_list`, `fleet_get`, `fleet_read_file`). They can also *propose* a message to another
 worktree (`fleet_send`). Every message needs two approvals before delivery:
@@ -171,18 +295,37 @@ On Windows: `wtd help`. Each command below also works as a bare name through its
 | Command | Does |
 |---|---|
 | `agent <slug> <name> [--from <ref>] [--account <a>] [--issue-file <md>] [--no-claude] [ref…]` | Create or open a worktree and its session. A new name creates a new branch, off `--from` or the default branch. An archived name offers to restore it. `ref` tokens (`api@develop`) add read-only context. |
-| `agent ls` · `agent stop <slug> <name>` · `agent rm <slug> <name> [--branch] [--force] [-y]` | List · end a session but keep the worktree · remove the worktree (and the branch with `--branch`). |
-| `agent done` · `agent pr` · `agent wip` | Run inside a worktree: mark it done, PR-ready, or back to working. |
+| `agent list [--repo <r>] [--status <s>] [--json]` · `agent show <slug> <name>` | Every worktree and what it's doing · one in detail: changes, ticket, plan and next step. |
+| `agent tail <slug> <name> [n]` | The last `n` messages of that session's conversation, whichever account it ran on. |
+| `agent send <slug> <name> <text…>\|--file <p>` | Type instructions into that session once its turn ends. Run by an agent, it needs your approval (see Agent messaging). |
+| `agent <slug> <name> --detach --prompt <text>\|--prompt-file <p>` | Start one in the background with instructions. When an agent does it, VS Code tells you and offers to open it. |
+| `agent fresh [<slug> <name>] [--account <a>]` | A new conversation in the same worktree, starting from its plan. |
+| `agent stop <slug> <name>` · `agent rm <slug> <name> [--branch] [--force] [-y]` | End a session but keep the worktree · remove the worktree (and the branch with `--branch`). |
+| `agent done` · `agent pr` · `agent ir` · `agent wip` | Run inside a worktree: mark it done, PR-ready, in review, or back to working. |
+| `agent hold [<slug> <name>]` | Park a worktree: ends its session and lists it under Held. Opening it resumes. |
+| `wtd archive --list` | Archived worktrees. `agent <slug> <name>` on one offers to reopen it. |
+| `wtd board set <repo> project:<owner>/<n>` | Group the repo's worktrees in the sidebar by a GitHub project's Status columns (or `a,b,c` for your own). A folder of clones can have one for all of them. |
+| `wtd account review-for <owner> <account>` | Review that owner's repos under one Claude login, whatever the `review` role is. |
+| `wtd repo set-base <repo> <branch>` | Branch new worktrees start from and reviews compare with. |
+| `wtd migrate scan` · `link <dir>` · `unlink <dir>` | Bring over another install's worktrees and history. See below. |
 | `archive <slug> <name>` | Park a worktree under `worktrees/<slug>/archive/`. The branch and changes are kept. |
 | `assistant` · `close` | Open the fleet assistant · end the session this terminal belongs to. |
 | `review <slug> <name> [--main] [--base <ref>] [--model <m>] [--deep] [--account <a>]` · `wt-review` | A separate read-only reviewer (a review pass plus a skeptic pass) writes reports to `<wt>/.claude/reviews/<ts>/`. **You** start reviews; agents never do. If it hits a usage limit, it is rescheduled automatically. |
+| `review --repo [<slug>[@<branch>] \| <slug> <name>] [--no-verify] [--model <m>] [--account <a>]` | Audit a whole repo instead of a diff: duplication, security, bugs. Without a name, the worktree you're in. A repo's reports go to `.wtd/state/repo-reviews/<slug>/`. |
+| `term [<lines>\|all]` | What you last ran in this worktree's shell, for its agent to read. |
+| `wtd reset-worktree [--yes]` | Empty a scratch worktree (`worktrees/scratch/<name>`). Lists what would go; `--yes` deletes it. Refuses anywhere else. |
+| `wtd draft-pr [--dry-run]` | Open this branch's draft PR on GitHub from `pr-notes.md`, or update the open draft. |
 | `ask <slug>[@<branch>] [question]` | Ask an expert about a repo. It is read-only, cites `file:line`, and won't guess. With no question it is interactive. |
 | `ref add\|sync\|rm\|ls …` | Read-only reference checkouts under `refs/`. |
 | `account ls\|add\|login\|rm\|use\|usage\|switch …` | Claude and Codex logins, role defaults, live usage, moving a session to another account. |
 | `repo ls\|add\|rm\|fetch …` · `add-repo <slug> <url>` | Register and bare-clone repos (`repo add --new <slug>` creates a local-only repo). |
-| `preview <file.html> [label]` | Stage an HTML design mockup as a tab in the Changes panel. |
+| `preview <file.html> [label]` | Stage an HTML mockup as a tab in the Changes panel. Markdown needs no command (see the Changes panel above). |
+| `wtd docs new <slug> ["Title"] ["Description"]` · `ls` · `open [<slug>]` · `url [<slug>]` · `serve [port]` | Local documents: create · list · open in the browser (`--no-open` only prints the address) · print the address · serve them without the daemon. |
+| `wtd daylog [today\|yesterday\|<date>\|week] [--owner <owner>] [--json]` · `wtd daylog add "<text>"` | What got done that day · add a line yourself (filed under the worktree you are in, or `--repo <slug>`). |
+| `wtd automation [ls]` · `set <name> on\|off` | What the daemon does by itself. See Automation above. |
 | `wtd preflight [<slug>/<name>]` | Run the repo's PR guardrails in a worktree. A pass is stamped on the commit, which `agent pr` requires. |
-| `wtd ticket link\|unlink\|sync\|show …` | Link a worktree to an issue or PR (URL, `owner/repo#N` or `#N`), and refresh `.claude-ticket.md`. |
+| `wtd identity ls\|set\|rm\|check\|detect\|strict …` | Git identities that must not mix ([above](#separate-git-identities)). |
+| `wtd ticket link\|unlink\|sync\|show …` | Link a worktree to an issue or PR (URL, `owner/repo#N` or `#N`), and refresh `.claude-ticket.md`. `wtd ticket link-branch`, before the first push, creates the branch on GitHub linked to its issue. |
 | `wtd custom ls\|effective <slug>\|new <kind> <name>\|disable\|enable <kind>/<name>\|apply …` · `wtd custom proposals\|accept\|reject <id>` | Presets: list layers, see what a repo gets, create a skill/agent/command/rule, disable an item, re-apply to open worktrees (layer flags `--repo <slug>`, `--platform <os>`) · review agents' proposals. |
 | `wtd repo set-dir <folder>\|--clear` · `wtd repo set-guardrails <slug>\|* <json>` | The repos folder, and guardrails for one repo or the defaults (`*`). |
 | `tokens` | Token usage and estimated cost per worktree. |
@@ -191,16 +334,25 @@ On Windows: `wtd help`. Each command below also works as a bare name through its
 | `wtd changes <slug>/<name> [working\|<sha>]` | A worktree's commits, or one diff, as JSON (files → hunks → numbered lines). |
 | `wtd new [<slug>] [--in terminal\|zed]` | New Session in the console: pick a repo, name the branch, and the session starts there (or the worktree opens in Zed). |
 | `wtd open <slug>/<name> [--in vscode\|zed\|terminal]` · `wtd frontend [vscode\|zed\|terminal]` | Show a session in VS Code, Zed or a terminal (`wtd tui` in a Windows Terminal tab when available) · show or set the default. Zed opens the worktree with a `WorkTreeDev: session` task in `.zed/tasks.json`; press `alt-shift-w` to run it — `wtd tui` on that worktree, with its session and diffs — in Zed's terminal (Zed has no run-on-open). |
+| `wtd peer ls\|detect\|add\|rm\|test\|retry` | Another WorkTreeDev on this machine, managed from here (above). `wtd bridge` is the pipe it is reached through. |
 | `wtd daemon start\|stop\|status` · `wtd tray` · `wtd ls` | Daemon control, tray icon, and a fleet listing. |
 
 **In-session skills:**
 
+- `/begin`: read the ticket and the repo's docs, raise conflicts, write the plan
+- `/approve`: implement the whole plan without pausing or committing
+- `/spawn`: start another worktree with its own agent, or check on the others
+- `/term`: read what you ran in the session's shell
+- `/repo-review`: audit the whole repo and triage the findings
+- `/reset-worktree`: empty a scratch worktree
 - `/pr`: mark PR-ready, push, and write `pr-notes.md`
 - `/done`: mark done and push
 - `/wt-review`: review the worktree and triage the findings
+- `/docs`: write a document, proposal, report or tracker on the local docs site
 - `/close`
 - `/push`
 - `/blueprint`: plan
+- `/preview`: text to read or copy out, as a tab in the Changes panel
 
 ## Conventions every session gets
 
@@ -214,6 +366,11 @@ Each worktree's `CLAUDE.md` is seeded with the team's working rules:
 - keep PR notes terse
 
 No AI attribution is added to commits or PRs: a `commit-msg` hook strips it.
+
+Subagents of a Claude session run on Sonnet, while the session itself keeps its own model. Set
+`AGENT_SUBAGENT_MODEL` to use another model, or to `inherit` (or empty) to let Claude choose again. It
+overrides a subagent's own `model:` and any model the session asks for; only forks, and skills set to
+inherit, still use the session's model. Needs Claude Code 2.1.257 or later. Codex sessions aren't affected.
 
 ## Session continuity
 

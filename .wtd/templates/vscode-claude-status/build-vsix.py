@@ -11,6 +11,7 @@ replacing any older build. The release pipeline passes --version (the release's 
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import zipfile
@@ -20,7 +21,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ap = argparse.ArgumentParser()
 ap.add_argument("--version", help="explicit X.Y.Z instead of the git-derived version")
 ap.add_argument("--out", help="output .vsix path")
+ap.add_argument("--instance", help="build the extension of the isolated install with this name: its own id and commands")
 args = ap.parse_args()
+if args.instance and not re.fullmatch(r"[a-z0-9]{1,24}", args.instance):
+    sys.exit("ABORT: --instance takes lowercase letters and digits")
 
 # Gate: the webviews' inline <script> blocks must parse. A syntax error there (e.g. an unescaped
 # apostrophe in a concatenated HTML string) ships a panel that renders but is silently dead.
@@ -28,6 +32,17 @@ if subprocess.call(["node", os.path.join(HERE, "check-webview.js")]) != 0:
     sys.exit("ABORT: webview script parse check failed — not building the vsix")
 if subprocess.call(["node", os.path.join(HERE, "check-wslpath.js")]) != 0:
     sys.exit("ABORT: WSL path/command checks failed — not building the vsix")
+
+if subprocess.call(["node", os.path.join(HERE, "check-peers.js")]) != 0:
+    sys.exit("ABORT: peer worktree checks failed — not building the vsix")
+
+if subprocess.call(["node", os.path.join(HERE, "check-boards.js")]) != 0:
+    sys.exit("ABORT: board grouping checks failed — not building the vsix")
+
+if subprocess.call(["node", os.path.join(HERE, "check-markdown.js")]) != 0:
+    sys.exit("ABORT: markdown / preview checks failed — not building the vsix")
+if subprocess.call(["node", os.path.join(HERE, "check-termlog.js")]) != 0:
+    sys.exit("ABORT: shell log checks failed — not building the vsix")
 
 pkg = json.load(open(os.path.join(HERE, "package.json"), encoding="utf-8"))
 
@@ -44,6 +59,35 @@ def derived_version(base):
 
 VERSION = args.version or derived_version(pkg["version"])
 pkg["version"] = VERSION
+INSTANCE = args.instance
+
+
+def renamed(text):
+    """An isolated install's extension sits beside the regular one: no id may be shared."""
+    if not INSTANCE:
+        return text
+    text = text.replace("claudeStatus.", f"claudeStatus_{INSTANCE}.").replace("'claudeStatus'", f"'claudeStatus_{INSTANCE}'")
+    text = text.replace("local.claude-status", f"local.claude-status-{INSTANCE}")
+    return text
+
+
+if INSTANCE:
+    pkg["wtdInstance"] = INSTANCE
+    pkg["name"] += f"-{INSTANCE}"
+    pkg["displayName"] = f"WorkTreeDev ({INSTANCE})"
+    for c in pkg["contributes"]["viewsContainers"]["secondarySidebar"]:
+        old, c["id"] = c["id"], f"{c['id']}_{INSTANCE}"
+        c["title"] += f" ({INSTANCE})"
+        pkg["contributes"]["views"][c["id"]] = pkg["contributes"]["views"].pop(old)
+    for views in pkg["contributes"]["views"].values():
+        for v in views:
+            v["name"] = v["contextualTitle"] = f"{v['name']} ({INSTANCE})"
+            v["when"] = "claudeStatus.active"
+    for c in pkg["contributes"]["commands"]:
+        c["category"] = f"WorkTreeDev ({INSTANCE})"
+        c["enablement"] = "claudeStatus.active"
+    for k in pkg["contributes"]["keybindings"]:
+        k["when"] += " && claudeStatus.active"
 NAME, PUBLISHER = pkg["name"], pkg["publisher"]
 
 CONTENT_TYPES = (
@@ -81,9 +125,9 @@ else:
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
     z.writestr("[Content_Types].xml", CONTENT_TYPES)
     z.writestr("extension.vsixmanifest", MANIFEST)
-    z.writestr("extension/package.json", json.dumps(pkg, indent=2, ensure_ascii=False) + "\n")
-    for f in ("extension.js", "gitview.js", "gitparse.js", "changespanel.js", "changes.html", "settings.js", "resources.js", "wslpath.js", "README.md", "LICENSE"):
-        z.write(os.path.join(HERE, f), f"extension/{f}")
+    z.writestr("extension/package.json", renamed(json.dumps(pkg, indent=2, ensure_ascii=False)) + "\n")
+    for f in ("extension.js", "gitview.js", "gitparse.js", "changespanel.js", "changes.html", "markdown.js", "previews.js", "settings.js", "identities.js", "resources.js", "wslpath.js", "peers.js", "boards.js", "termlog.js", "README.md", "LICENSE"):
+        z.writestr(f"extension/{f}", renamed(open(os.path.join(HERE, f), encoding="utf-8").read()))
     # bundled codicons (toolbar / row icons) + their licenses
     for f in sorted(os.listdir(os.path.join(HERE, "media"))):
         z.write(os.path.join(HERE, "media", f), f"extension/media/{f}")

@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use wtd_core::model::Platform;
 use wtd_core::protocol::method;
 
-use crate::win;
+use crate::sys;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -27,7 +27,7 @@ pub struct Tools {
 #[derive(Debug, Clone, Serialize)]
 pub struct PlatformInfo {
     pub id: String,
-    /// `windows` | `wsl`
+    /// `windows` | `linux` | `wsl`
     pub kind: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub distro: Option<String>,
@@ -96,8 +96,8 @@ fn hints(t: &Tools) -> Vec<String> {
 }
 
 /// Run to completion, killing it after `timeout` (a distro that hangs on boot mustn't hang us).
-fn output_within(mut cmd: Command, timeout: Duration) -> Result<(bool, Vec<u8>)> {
-    win::no_window(&mut cmd);
+pub(crate) fn output_within(mut cmd: Command, timeout: Duration) -> Result<(bool, Vec<u8>)> {
+    sys::no_window(&mut cmd);
     let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
     let mut stdout = child.stdout.take().unwrap();
     let reader = std::thread::spawn(move || {
@@ -125,6 +125,9 @@ fn wsl_exe() -> Command {
 }
 
 pub fn list_distros() -> Vec<String> {
+    if cfg!(unix) {
+        return vec![]; // only a Windows daemon reaches into distros
+    }
     let mut c = wsl_exe();
     c.args(["-l", "-q"]);
     match output_within(c, PROBE_TIMEOUT) {
@@ -162,26 +165,33 @@ fn probe_distro(distro: &str) -> PlatformInfo {
     info
 }
 
-fn windows() -> PlatformInfo {
+/// This machine.
+fn host() -> PlatformInfo {
     let tools = Tools {
         git: crate::settings::which("git").is_some(),
         claude: crate::settings::which("claude").is_some(),
         codex: crate::settings::which("codex").is_some(),
     };
+    let (git, claude) = if cfg!(windows) {
+        ("install Git for Windows: winget install Git.Git", "irm https://claude.ai/install.ps1 | iex")
+    } else {
+        ("install it with your package manager, e.g. sudo apt install -y git", "curl -fsSL https://claude.ai/install.sh | bash")
+    };
     let mut h = vec![];
     if !tools.git {
-        h.push("git is missing — install Git for Windows: winget install Git.Git".into());
+        h.push(format!("git is missing — {git}"));
     }
     if !tools.claude {
-        h.push("claude is missing — install it: irm https://claude.ai/install.ps1 | iex".into());
+        h.push(format!("claude is missing — install it: {claude}"));
     }
-    PlatformInfo { id: "windows".into(), kind: "windows", distro: None, default_user: None, ok: tools.git && tools.claude, tools, hints: h }
+    let kind = if cfg!(windows) { "windows" } else { "linux" };
+    PlatformInfo { id: kind.into(), kind, distro: None, default_user: None, ok: tools.git && tools.claude, tools, hints: h }
 }
 
 /// Every platform, probing distros in parallel (each probe may boot its distro).
 pub fn detect() -> Vec<PlatformInfo> {
     let probes: Vec<_> = list_distros().into_iter().map(|d| std::thread::spawn(move || probe_distro(&d))).collect();
-    let mut out = vec![windows()];
+    let mut out = vec![host()];
     out.extend(probes.into_iter().filter_map(|h| h.join().ok()));
     out
 }
@@ -238,14 +248,14 @@ pub fn repo_default(dev: &Path, cfg: &Value, slug: &str) -> Option<Platform> {
         .or_else(|| tsv_platforms(dev).into_iter().find(|(s, _)| s == slug).map(|(_, p)| p))
 }
 
-/// Explicit choice, then the repo default, then the global default, then windows.
+/// Explicit choice, then the repo default, then the global default, then this machine.
 pub fn resolve(explicit: Option<Platform>, repo: Option<Platform>, global: Option<Platform>) -> Platform {
     explicit.or(repo).or(global).unwrap_or_default()
 }
 
-/// Planning agents and delegators always run on Windows: the defaults are for repo worktrees.
+/// Planning agents and delegators always run on this machine (as does everything on Linux): the defaults are for repo worktrees.
 pub fn resolve_for(dev: &Path, slug: &str, explicit: Option<Platform>) -> Platform {
-    if crate::paths::repo_less(slug) {
+    if cfg!(unix) || crate::paths::repo_less(slug) {
         return explicit.unwrap_or_default();
     }
     let cfg = crate::settings::load_config(dev);
@@ -335,7 +345,7 @@ pub fn config_main(args: &[String]) -> Result<i32> {
 /// Which platform `id` already lives on, if it exists. One branch gets one worktree.
 pub fn existing_platform(dev: &Path, id: &str) -> Option<Platform> {
     if crate::paths::worktree_path(dev, id).exists() {
-        return Some(Platform::Windows);
+        return Some(Platform::host());
     }
     crate::wsl_backend::find_any(dev, id).map(|e| e.platform())
 }
@@ -410,11 +420,11 @@ mod tests {
 
     #[test]
     fn resolution_order() {
-        let (w, u, d) = (Some(Platform::Windows), Some(Platform::Wsl("Ubuntu".into())), Some(Platform::Wsl("Debian".into())));
-        assert_eq!(resolve(w.clone(), u.clone(), d.clone()), Platform::Windows);
+        let (w, u, d) = (Some(Platform::host()), Some(Platform::Wsl("Ubuntu".into())), Some(Platform::Wsl("Debian".into())));
+        assert_eq!(resolve(w.clone(), u.clone(), d.clone()), Platform::host());
         assert_eq!(resolve(None, u.clone(), d.clone()), u.clone().unwrap());
         assert_eq!(resolve(None, None, d.clone()), d.clone().unwrap());
-        assert_eq!(resolve(None, None, None), Platform::Windows);
+        assert_eq!(resolve(None, None, None), Platform::host());
         assert_eq!(resolve(d.clone(), None, u.clone()), d.unwrap());
     }
 
@@ -438,10 +448,11 @@ mod tests {
         assert_eq!(repo_default(&t, &cfg, "app"), Some(Platform::Wsl("Ubuntu".into())));
         assert_eq!(repo_default(&t, &cfg, "api"), Some(Platform::Windows));
         assert_eq!(repo_default(&t, &cfg, "web"), None, "bad values in both places fall through");
-        assert_eq!(resolve_for(&t, "web", None), Platform::Wsl("Debian".into()));
-        assert_eq!(resolve_for(&t, "plan", None), Platform::Windows);
-        assert_eq!(resolve_for(&t, "delegate", None), Platform::Windows);
-        assert_eq!(resolve_for(&t, "app", Some(Platform::Windows)), Platform::Windows);
+        // on Linux everything runs here, whatever a config shared with a Windows machine says
+        assert_eq!(resolve_for(&t, "web", None), if cfg!(windows) { Platform::Wsl("Debian".into()) } else { Platform::Linux });
+        assert_eq!(resolve_for(&t, "plan", None), Platform::host());
+        assert_eq!(resolve_for(&t, "delegate", None), Platform::host());
+        assert_eq!(resolve_for(&t, "app", Some(Platform::host())), Platform::host());
         // the third column doesn't leak into the URL
         assert_eq!(crate::settings::registered(&t)[0], ("app".to_string(), "git@x:a.git".to_string()));
         std::fs::remove_dir_all(&t).ok();
@@ -461,19 +472,19 @@ mod tests {
         assert_eq!(again, cfg);
         // an old config with no platform keys at all
         let old = dev_root("old", "app\tgit@x:a.git\n", json!({ "version": 1, "repos": {} }));
-        assert_eq!(resolve_for(&old, "app", None), Platform::Windows);
+        assert_eq!(resolve_for(&old, "app", None), Platform::host());
         std::fs::remove_dir_all(&t).ok();
         std::fs::remove_dir_all(&old).ok();
     }
 
     #[test]
     fn one_worktree_per_branch() {
-        let (w, u) = (Platform::Windows, Platform::Wsl("Ubuntu".into()));
+        let (w, u) = (Platform::host(), Platform::Wsl("Ubuntu".into()));
         let never = || -> Platform { panic!("existing worktrees don't consult the defaults") };
         assert_eq!(choose(Some(u.clone()), None, "a/b", never).unwrap(), u);
         assert_eq!(choose(Some(w.clone()), Some(w.clone()), "a/b", never).unwrap(), w);
         let e = choose(Some(w.clone()), Some(u.clone()), "a/b", never).unwrap_err().to_string();
-        assert!(e.contains("already exists as a windows worktree") && e.contains("wsl:Ubuntu"), "{e}");
+        assert!(e.contains(&format!("already exists as a {w} worktree")) && e.contains("wsl:Ubuntu"), "{e}");
         assert_eq!(choose(None, None, "a/b", || u.clone()).unwrap(), u);
         assert_eq!(choose(None, Some(w.clone()), "a/b", || u.clone()).unwrap(), w);
     }
@@ -489,7 +500,7 @@ mod tests {
         assert_eq!(existing_platform(&t, "app/feat/x"), Some(Platform::Wsl("Ubuntu".into())), "an archived WSL worktree reopens in WSL");
         assert_eq!(existing_platform(&t, "app/feat/y"), None);
         std::fs::create_dir_all(crate::paths::worktree_path(&t, "app/feat/y")).unwrap();
-        assert_eq!(existing_platform(&t, "app/feat/y"), Some(Platform::Windows));
+        assert_eq!(existing_platform(&t, "app/feat/y"), Some(Platform::host()));
         std::fs::remove_dir_all(&t).ok();
     }
 

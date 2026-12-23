@@ -6,13 +6,13 @@ use std::process::{Command, Stdio};
 
 use anyhow::{bail, Context, Result};
 
-use crate::win;
+use crate::sys;
 
 /// `git -c safe.bareRepository=all …` (VSCode injects `explicit`, which breaks bare repos).
 pub fn git() -> Command {
     let mut c = Command::new("git");
     c.arg("-c").arg("safe.bareRepository=all");
-    win::no_window(&mut c);
+    sys::no_window(&mut c);
     c
 }
 

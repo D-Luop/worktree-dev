@@ -5,6 +5,10 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 use wtd_core::model::DEV_ID;
 
+/// The CLI's file name.
+pub const EXE: &str = if cfg!(windows) { "wtd.exe" } else { "wtd" };
+pub const TRAY_EXE: &str = "wtd-tray.exe";
+
 /// The dev base: the folder holding `.wtd/`, `worktrees/`, `repos/`.
 /// Resolution: `WTD_DEV` env → the exe's own location (`<dev>/.wtd/bin/wtd.exe`) → the pin file that
 /// `install.sh` writes (`~/.config/wtd/dev-root`).
@@ -39,7 +43,8 @@ pub fn program_dir_pin() -> Option<PathBuf> {
     home_dir().ok().map(|h| h.join(".config").join("wtd").join("program-dir"))
 }
 
-/// Where the installed program lives (`%LOCALAPPDATA%\WorkTreeDev`): `WTD_PROGRAM_DIR` env → the
+/// Where the installed program lives (`%LOCALAPPDATA%\WorkTreeDev`, or
+/// `~/.local/share/worktree-dev`): `WTD_PROGRAM_DIR` env → the
 /// `~/.config/wtd/program-dir` pin → the default. It may not exist (a dev-mode install).
 pub fn program_dir() -> PathBuf {
     // unit tests never see this machine's real install
@@ -51,6 +56,9 @@ pub fn program_dir() -> PathBuf {
     }
     if let Some(s) = program_dir_pin().and_then(|p| std::fs::read_to_string(p).ok()).filter(|s| !s.trim().is_empty()) {
         return PathBuf::from(s.trim());
+    }
+    if cfg!(unix) {
+        return home_dir().unwrap_or_default().join(".local").join("share").join("worktree-dev");
     }
     let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
         .or_else(|| home_dir().ok().map(|h| h.join("AppData").join("Local")))
@@ -75,14 +83,15 @@ impl Layout {
 
     pub fn with_dev(dev: Option<PathBuf>) -> Self {
         Layout {
+            // an isolated install runs its own copies, never the installed program's
+            dev_source: std::env::var("WTD_DEV_SOURCE").is_ok_and(|v| v == "1") || dev.as_deref().and_then(crate::isolated::name).is_some(),
             dev,
             current: program_dir().join("current"),
-            dev_source: std::env::var("WTD_DEV_SOURCE").is_ok_and(|v| v == "1"),
         }
     }
 
     pub fn installed(&self) -> bool {
-        self.current.join("bin").join("wtd.exe").is_file()
+        self.current.join("bin").join(EXE).is_file()
     }
 
     /// The dev root is a source checkout and its copies are the ones to use.
@@ -105,10 +114,15 @@ impl Layout {
 
     /// The `wtd.exe` that hooks, shims and spawned commands should run.
     pub fn wtd_exe(&self) -> PathBuf {
+        // `wtd setup --isolated` runs from a build or a package, but what it writes must name the install's own
+        let own = self.dev.as_deref().filter(|d| crate::isolated::name(d).is_some()).map(|d| d.join(".wtd").join("bin").join(EXE));
+        if let Some(own) = own.filter(|p| p.is_file()) {
+            return own;
+        }
         if !self.dev_mode() && self.installed() {
-            self.current.join("bin").join("wtd.exe")
+            self.current.join("bin").join(EXE)
         } else {
-            sibling_exe("wtd.exe")
+            sibling_exe(EXE)
         }
     }
 }
@@ -136,24 +150,38 @@ pub fn wtd_exe() -> PathBuf {
 }
 /// The windowless tray program, if it's installed.
 pub fn tray_exe() -> Option<PathBuf> {
-    Some(wtd_exe().with_file_name("wtd-tray.exe")).filter(|p| p.is_file())
+    Some(wtd_exe().with_file_name(TRAY_EXE)).filter(|p| p.is_file())
 }
 
 pub fn home_dir() -> Result<PathBuf> {
-    std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).context("no USERPROFILE/HOME")
+    let (first, second) = if cfg!(windows) { ("USERPROFILE", "HOME") } else { ("HOME", "USERPROFILE") };
+    std::env::var_os(first).or_else(|| std::env::var_os(second)).map(PathBuf::from).context("no USERPROFILE/HOME")
 }
 
 pub fn user_name() -> String {
     std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_else(|_| "user".into())
 }
 
-/// The daemon's pipe. `WTD_PIPE` overrides it so a test daemon (with its own `WTD_DEV`) can run
-/// beside the real one without touching it.
+/// The daemon's endpoint: a named pipe, or a socket under `~/.local/state/wtd` (not `$XDG_RUNTIME_DIR`:
+/// hooks, services and `wsl.exe` calls don't all have it, and every one must find the same daemon).
+/// `WTD_PIPE` overrides the name so a test daemon (with its own `WTD_DEV`) can run beside the real one
+/// without touching it; an isolated install has its own name (see [`crate::isolated`]).
 pub fn pipe_name() -> String {
-    match std::env::var("WTD_PIPE") {
-        Ok(p) if !p.is_empty() => format!(r"\\.\pipe\{p}"),
-        _ => wtd_core::protocol::pipe_name(&user_name()),
+    let isolated = || Some(format!("wtd-{}", crate::isolated::name(&dev_root().ok()?)?));
+    let name = std::env::var("WTD_PIPE").ok().filter(|p| !p.is_empty()).or_else(isolated);
+    if cfg!(windows) {
+        return name.map(|p| format!(r"\\.\pipe\{p}")).unwrap_or_else(|| wtd_core::protocol::pipe_name(&user_name()));
     }
+    let dir = home_dir().unwrap_or_default().join(".local").join("state").join("wtd");
+    dir.join(format!("{}.sock", name.as_deref().unwrap_or("wtd"))).to_string_lossy().into()
+}
+
+/// Does a hook command line run our CLI's `hook`? (`…/wtd hook stop`, `"C:/…/wtd.exe" hook stop`)
+pub fn is_wtd_hook(cmd: &str) -> bool {
+    cmd.split_once(" hook ").is_some_and(|(exe, _)| {
+        let exe = exe.trim().trim_matches(['"', '\'']).replace('\\', "/");
+        matches!(exe.rsplit('/').next(), Some("wtd" | "wtd.exe"))
+    })
 }
 
 pub fn state_dir(dev: &Path) -> PathBuf {
@@ -162,6 +190,9 @@ pub fn state_dir(dev: &Path) -> PathBuf {
 
 /// Accept MSYS-style (`/d/dev/x`) and forward-slash paths from Git Bash callers.
 pub fn normalize(p: &str) -> PathBuf {
+    if cfg!(unix) {
+        return PathBuf::from(p);
+    }
     let b = p.as_bytes();
     let s = if b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b'/' {
         format!("{}:{}", (b[1] as char).to_ascii_uppercase(), &p[2..])
@@ -173,18 +204,26 @@ pub fn normalize(p: &str) -> PathBuf {
     PathBuf::from(s.replace('/', "\\"))
 }
 
+/// Same folder? Windows paths compare without case.
 fn eq_ci(a: &Path, b: &Path) -> bool {
-    a.to_string_lossy().trim_end_matches('\\').eq_ignore_ascii_case(b.to_string_lossy().trim_end_matches('\\'))
+    if cfg!(unix) {
+        return a == b;
+    }
+    backslashed(a).eq_ignore_ascii_case(&backslashed(b))
+}
+
+/// A Windows path as text, with one kind of slash and none at the end.
+fn backslashed(p: &Path) -> String {
+    p.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_string()
 }
 
 fn starts_with_ci(p: &Path, base: &Path) -> Option<PathBuf> {
-    let ps = p.to_string_lossy().to_string();
-    let bs = base.to_string_lossy().trim_end_matches('\\').to_string();
-    if ps.len() > bs.len() && ps[..bs.len()].eq_ignore_ascii_case(&bs) && ps.as_bytes()[bs.len()] == b'\\' {
-        Some(PathBuf::from(&ps[bs.len() + 1..]))
-    } else {
-        None
+    if cfg!(unix) {
+        return p.strip_prefix(base).ok().filter(|r| !r.as_os_str().is_empty()).map(PathBuf::from);
     }
+    let (ps, bs) = (backslashed(p), backslashed(base));
+    let rest = ps.get(bs.len()..)?.strip_prefix('\\')?;
+    ps[..bs.len()].eq_ignore_ascii_case(&bs).then(|| PathBuf::from(rest))
 }
 
 /// A resolved worktree: its id and root folder.
@@ -203,7 +242,11 @@ pub fn resolve_worktree(dev: &Path, dir: &Path) -> Option<WtRef> {
     if eq_ci(dir, dev) {
         return Some(WtRef { id: DEV_ID.into(), root: dev.to_path_buf() });
     }
-    let wts = dev.join("worktrees");
+    std::iter::once(dev.to_path_buf()).chain(crate::linked::roots(dev)).find_map(|root| resolve_under(&root, dir))
+}
+
+fn resolve_under(root: &Path, dir: &Path) -> Option<WtRef> {
+    let wts = root.join("worktrees");
     let rel = starts_with_ci(dir, &wts)?;
     let comps: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().to_string()).collect();
     // Walk from the deepest folder up to worktrees/<slug>/<x>, stopping at the first one with a .git.
@@ -220,13 +263,16 @@ pub fn resolve_worktree(dev: &Path, dir: &Path) -> Option<WtRef> {
 /// `worktrees/delegate/<repo slug>`: a repo's long-lived delegator, which spawns worktrees for it.
 pub const DELEGATE: &str = "delegate";
 
+/// `worktrees/scratch/<name>`: a throwaway folder for investigations and experiments.
+pub const SCRATCH: &str = "scratch";
+
 pub fn is_delegate_id(id: &str) -> bool {
     id.split_once('/').is_some_and(|(slug, name)| slug == DELEGATE && !name.is_empty() && !name.contains('/'))
 }
 
 /// Slugs under `worktrees/` that hold plain folders (their own `git init`), not checkouts of a repo.
 pub fn repo_less(slug: &str) -> bool {
-    slug == "plan" || slug == DELEGATE
+    slug == "plan" || slug == DELEGATE || slug == SCRATCH
 }
 
 /// [`worktree_path`], or a registered WSL worktree's `\\wsl.localhost\…` view.
@@ -238,18 +284,29 @@ pub fn worktree_path(dev: &Path, id: &str) -> PathBuf {
     if id == DEV_ID {
         return dev.to_path_buf();
     }
-    id.split('/').fold(dev.join("worktrees"), |p, c| p.join(c))
+    id.split('/').fold(crate::linked::home_of(dev, id).join("worktrees"), |p, c| p.join(c))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     #[test]
     fn msys_paths() {
         assert_eq!(normalize("/d/dev/x/y"), PathBuf::from(r"D:\dev\x\y"));
         assert_eq!(normalize("D:/dev/x"), PathBuf::from(r"D:\dev\x"));
         assert_eq!(normalize(r"D:\dev"), PathBuf::from(r"D:\dev"));
+    }
+
+    #[test]
+    fn recognises_our_hook_commands() {
+        for c in ["/home/u/.local/bin/wtd hook stop", r#""C:/Program Files/W/wtd.exe" hook stop"#, "/mnt/c/x/wtd.exe hook tool", "wtd hook edit"] {
+            assert!(is_wtd_hook(c), "{c}");
+        }
+        for c in ["notify-send hook done", "/x/notwtd hook stop", "/x/wtd mcp", "wt-status.sh stop"] {
+            assert!(!is_wtd_hook(c), "{c}");
+        }
     }
 
     #[test]
@@ -276,7 +333,7 @@ mod tests {
         }
         let current = t.join("WorkTreeDev").join("current");
         if installed {
-            touch(&current.join("bin/wtd.exe"));
+            touch(&current.join("bin").join(EXE));
             touch(&current.join("templates/CLAUDE.md"));
         }
         (t, Layout { dev: Some(dev), current, dev_source })
@@ -288,7 +345,7 @@ mod tests {
         assert!(!l.dev_mode());
         assert_eq!(l.asset("templates/CLAUDE.md"), l.current.join("templates/CLAUDE.md"));
         assert_eq!(l.asset("hooks/missing.sh"), l.current.join("hooks/missing.sh"));
-        assert_eq!(l.wtd_exe(), l.current.join("bin").join("wtd.exe"));
+        assert_eq!(l.wtd_exe(), l.current.join("bin").join(EXE));
         std::fs::remove_dir_all(&t).ok();
     }
 
@@ -298,7 +355,7 @@ mod tests {
         assert!(l.dev_mode());
         let dev = l.dev.clone().unwrap();
         assert_eq!(l.asset("templates/CLAUDE.md"), dev.join(".wtd").join("templates/CLAUDE.md"));
-        assert_eq!(l.wtd_exe(), sibling_exe("wtd.exe"));
+        assert_eq!(l.wtd_exe(), sibling_exe(EXE));
         std::fs::remove_dir_all(&t).ok();
     }
 
@@ -307,7 +364,18 @@ mod tests {
         let (t, l) = layout("devsrc", true, true, true);
         assert!(l.dev_mode());
         assert_eq!(l.asset("templates/CLAUDE.md"), l.dev.clone().unwrap().join(".wtd").join("templates/CLAUDE.md"));
-        assert_eq!(l.wtd_exe(), sibling_exe("wtd.exe"));
+        assert_eq!(l.wtd_exe(), sibling_exe(EXE));
+        std::fs::remove_dir_all(&t).ok();
+    }
+
+    #[test]
+    fn an_isolated_install_names_its_own_exe() {
+        let (t, l) = layout("iso", true, true, true);
+        let own = l.dev.clone().unwrap().join(".wtd").join("bin").join(EXE);
+        touch(&own);
+        assert_ne!(l.wtd_exe(), own);
+        std::fs::write(crate::isolated::marker(l.dev.as_ref().unwrap()), "next\n").unwrap();
+        assert_eq!(l.wtd_exe(), own);
         std::fs::remove_dir_all(&t).ok();
     }
 
@@ -317,7 +385,7 @@ mod tests {
         assert!(!l.dev_mode());
         assert_eq!(l.asset("templates/CLAUDE.md"), l.current.join("templates/CLAUDE.md"));
         assert_eq!(l.asset("templates/dev-only.md"), l.dev.clone().unwrap().join(".wtd").join("templates/dev-only.md"));
-        assert_eq!(l.wtd_exe(), l.current.join("bin").join("wtd.exe"));
+        assert_eq!(l.wtd_exe(), l.current.join("bin").join(EXE));
         std::fs::remove_dir_all(&t).ok();
     }
 
@@ -338,10 +406,12 @@ mod tests {
         let r = resolve_worktree(&t, &wt.join("src")).unwrap();
         assert_eq!(r.id, "luop/feat/x");
         assert!(eq_ci(&r.root, &wt));
+        #[cfg(windows)]
         let up = PathBuf::from(t.to_string_lossy().to_uppercase()).join("worktrees").join("luop").join("feat").join("x");
+        #[cfg(windows)]
         assert_eq!(resolve_worktree(&t, &up).unwrap().id, "luop/feat/x");
         assert_eq!(resolve_worktree(&t, &t).unwrap().id, DEV_ID);
-        assert!(resolve_worktree(&t, Path::new(r"C:\elsewhere")).is_none());
+        assert!(resolve_worktree(&t, &std::env::temp_dir().join("elsewhere")).is_none());
         std::fs::remove_dir_all(&t).ok();
     }
 }

@@ -1,8 +1,8 @@
 //! `wtd setup`: install, repair or uninstall WorkTreeDev for this user — everything
 //! `.wtd/scripts/install.sh` did, without bash, jq or cargo. Steps keep install.sh's letters.
 
-mod merge;
-mod shell;
+pub(crate) mod merge;
+pub(crate) mod shell;
 mod wsl;
 
 use std::io::{BufRead, Write};
@@ -13,9 +13,11 @@ use anyhow::{bail, Context, Result};
 use serde_json::Value;
 
 use crate::program::{copy_tree, place_file};
-use crate::{codex, paths, program, repos, settings, tray, win};
+use crate::{codex, paths, program, repos, settings, tray, sys};
 
 const USAGE: &str = "usage: wtd setup [--dev-root <dir>] [--repair] [--uninstall [--keep-data]] [--from <payload dir>] [--yes] [--skip <step,…>]
+       wtd setup --isolated <name> --dev-root <dir> [--from <payload dir>]   a side-by-side install that touches
+         nothing outside <dir>, except to add its own VS Code extension; remove it with --uninstall --dev-root <dir>
        wtd setup --wsl <distro> [--skip <step,…>]   wire a WSL distro's Claude/Codex to this wtd.exe (steps wsl-c, wsl-mcp, wsl-a)
   steps: a (shims, PATH, completion)  a2 (binaries)  b (dependency check)  c (Claude status hooks)
          d (VS Code extension)  d2 (VS Code user settings)  e (statusline)  f (attribution)
@@ -34,6 +36,7 @@ struct Opts {
     yes: bool,
     skip: Vec<String>,
     wsl: Option<String>,
+    isolated: Option<String>,
 }
 
 fn parse(args: &[String]) -> Result<Opts> {
@@ -45,6 +48,7 @@ fn parse(args: &[String]) -> Result<Opts> {
             "--dev-root" => o.dev_root = Some(paths::normalize(&val("--dev-root")?)),
             "--from" => o.from = Some(paths::normalize(&val("--from")?)),
             "--wsl" => o.wsl = Some(val("--wsl")?),
+            "--isolated" => o.isolated = Some(val("--isolated")?),
             "--skip" => o.skip.extend(val("--skip")?.split(',').map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty())),
             "--repair" => o.repair = true,
             "--uninstall" => o.uninstall = true,
@@ -59,6 +63,9 @@ fn parse(args: &[String]) -> Result<Opts> {
     }
     if o.wsl.is_some() && (o.uninstall || o.from.is_some()) {
         bail!("--wsl can't be combined with --uninstall or --from");
+    }
+    if o.isolated.is_some() && (o.uninstall || o.wsl.is_some() || o.dev_root.is_none()) {
+        bail!("--isolated needs --dev-root <dir>, and can't be combined with --uninstall or --wsl");
     }
     if o.uninstall && (o.repair || o.from.is_some()) {
         bail!("--uninstall can't be combined with --repair or --from");
@@ -77,10 +84,10 @@ struct Layout {
 
 impl Layout {
     fn exe(&self) -> PathBuf {
-        self.bin.join("wtd.exe")
+        self.bin.join(crate::paths::EXE)
     }
     fn tray(&self) -> PathBuf {
-        self.bin.join("wtd-tray.exe")
+        self.bin.join(crate::paths::TRAY_EXE)
     }
     fn template(&self, name: &str) -> PathBuf {
         self.assets.join("templates").join(name)
@@ -88,7 +95,7 @@ impl Layout {
 }
 
 fn is_payload(dir: &Path) -> bool {
-    dir.join("templates").is_dir() && dir.join("bin").join("wtd.exe").is_file()
+    dir.join("templates").is_dir() && dir.join("bin").join(crate::paths::EXE).is_file()
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {
@@ -122,10 +129,28 @@ pub fn main(args: &[String]) -> Result<i32> {
     };
     let exe = std::env::current_exe()?;
     let exe_dir = exe.parent().context("exe has no folder")?.to_path_buf();
-    let layout = resolve_layout(&opts, &dev, &exe_dir)?;
+    let isolated = opts.isolated.clone().or_else(|| crate::isolated::name(&dev));
+    if let Some(name) = &isolated {
+        if !opts.uninstall {
+            let src = match &opts.from {
+                Some(p) if !is_payload(p) => bail!("{} isn't a payload (needs templates and bin/{})", p.display(), paths::EXE),
+                Some(p) => p.clone(),
+                None => crate::isolated::source().context("--isolated copies its program files from a checkout: run the wtd built in one, or pass --from <payload>")?,
+            };
+            std::fs::create_dir_all(&dev)?;
+            crate::isolated::create(&src, &dev, name)?;
+        }
+        std::env::set_var("WTD_DEV", &dev); // this exe lives elsewhere: everything below is about that install
+    }
+    let layout = match &isolated {
+        Some(_) => Layout { bin: dev.join(".wtd").join("bin"), assets: dev.join(".wtd"), dev_mode: true },
+        None => resolve_layout(&opts, &dev, &exe_dir)?,
+    };
     let mut s = Setup { opts, home, dev, layout, exe_dir, failed: vec![] };
     if let Some(distro) = s.opts.wsl.clone() {
         s.wsl(&distro)?;
+    } else if let Some(name) = isolated {
+        if s.opts.uninstall { s.uninstall_isolated(&name)? } else { s.install_isolated(&name)? }
     } else if s.opts.uninstall {
         s.uninstall()?;
     } else {
@@ -204,12 +229,15 @@ fn fwd(p: &Path) -> String {
 
 /// A program on PATH, including `.cmd` launchers (VS Code's `code` is one).
 fn find_on_path(name: &str) -> Option<PathBuf> {
+    if cfg!(unix) {
+        return settings::which(name);
+    }
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path).find_map(|d| ["exe", "cmd", "bat"].iter().map(|x| d.join(format!("{name}.{x}"))).find(|p| p.is_file()))
 }
 
 fn quiet(cmd: &mut Command) -> &mut Command {
-    win::no_window(cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()))
+    sys::no_window(cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()))
 }
 
 fn read_text(p: &Path) -> Option<String> {
@@ -223,6 +251,17 @@ fn write_text(p: &Path, text: &str) -> Result<()> {
     let tmp = PathBuf::from(format!("{}.wtd-tmp", p.display()));
     std::fs::write(&tmp, text)?;
     std::fs::rename(&tmp, p).with_context(|| format!("writing {}", p.display()))
+}
+
+/// [`write_text`] for a script that must be runnable.
+fn write_program(p: &Path, text: &str) -> Result<()> {
+    write_text(p, text)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(())
 }
 
 impl Setup {
@@ -278,6 +317,51 @@ impl Setup {
         Ok(())
     }
 
+    /// Everything inside the dev root; nothing under the home folder is written.
+    fn install_isolated(&mut self, name: &str) -> Result<()> {
+        println!("==> isolated install '{name}': everything stays in {}", self.dev.display());
+        std::fs::create_dir_all(paths::state_dir(&self.dev).join("sessions"))?;
+        for d in ["repos", "worktrees", "refs"] {
+            std::fs::create_dir_all(self.dev.join(d))?;
+        }
+        self.step("a2", "binaries", Self::binaries);
+        self.step("a", "commands", |s| {
+            let dir = crate::isolated::commands_dir(&s.dev);
+            let exe = shell::msys(&s.layout.exe());
+            for (n, sub) in shell::SHIMS {
+                write_program(&dir.join(n), &shell::shim(&exe, sub))?;
+            }
+            write_program(&dir.join("wtd"), &shell::wtd_shim(&exe))?;
+            println!("    {} commands in {}", shell::SHIMS.len() + 1, dir.display());
+            Ok(())
+        });
+        self.step("b", "dependency check", |s| {
+            s.deps();
+            Ok(())
+        });
+        self.step("d", "VS Code extension", |s| {
+            let out = s.dev.join(format!("worktree-dev-{name}.vsix"));
+            if let Some(from) = &s.opts.from {
+                std::fs::copy(from.join(format!("claude-status-{name}.vsix")), &out).with_context(|| format!("the payload has no extension for '{name}'"))?;
+                s.install_vsix(&out);
+                return Ok(());
+            }
+            let build = s.layout.template("vscode-claude-status").join("build-vsix.py");
+            let ok = ["python3", "python", "py"].iter().filter_map(|p| find_on_path(p)).any(|py| {
+                quiet(Command::new(py).arg(&build).args(["--instance", name, "--out"]).arg(&out)).status().is_ok_and(|s| s.success())
+            });
+            if !ok {
+                bail!("{} failed (it needs python 3 and node)", build.display());
+            }
+            println!("    built {} — it only shows up in windows opened on {}", out.display(), s.dev.display());
+            println!("    install it with: code --install-extension \"{}\"", out.display());
+            Ok(())
+        });
+        self.step("i", "commit-msg / pre-push hooks + git perf config on registered repos", Self::repo_hooks);
+        self.step("j", "dev-root VS Code settings", Self::dev_root_vscode);
+        Ok(())
+    }
+
     // --- A2: binaries ----------------------------------------------------------------------------------
 
     /// Dev mode: a fresh build (the exe running this) is copied into `<dev>/.wtd/bin`. Live sessions,
@@ -295,10 +379,10 @@ impl Setup {
             return Ok(());
         }
         std::fs::create_dir_all(&bin)?;
-        if self.layout.exe().is_file() {
+        if self.layout.exe().is_file() && crate::isolated::name(&self.dev).is_none() {
             let _ = quiet(Command::new(self.layout.exe()).args(["tray", "--quit"])).status();
         }
-        for exe in ["wtd.exe", "wtd-tray.exe"] {
+        for exe in [crate::paths::EXE, crate::paths::TRAY_EXE] {
             let src = self.exe_dir.join(exe);
             if src.is_file() {
                 place_file(&src, &bin.join(exe))?;
@@ -319,9 +403,9 @@ impl Setup {
         std::fs::create_dir_all(&bin)?;
         let exe = shell::msys(&self.layout.exe());
         for (name, sub) in shell::SHIMS {
-            write_text(&bin.join(name), &shell::shim(&exe, sub))?;
+            write_program(&bin.join(name), &shell::shim(&exe, sub))?;
         }
-        write_text(&bin.join("wtd"), &shell::wtd_shim(&exe))?;
+        write_program(&bin.join("wtd"), &shell::wtd_shim(&exe))?;
         println!("    shimmed {} commands in {} -> {}", shell::SHIMS.len() + 1, bin.display(), self.layout.exe().display());
 
         let bashrc = self.home.join(".bashrc");
@@ -362,14 +446,23 @@ impl Setup {
 
     fn deps(&mut self) {
         let mut missing = vec![];
-        for (name, hint, required) in [
+        let windows = [
             ("git", "winget install Git.Git", true),
             ("code", "winget install Microsoft.VisualStudioCode", true),
             ("claude", "irm https://claude.ai/install.ps1 | iex   (PowerShell)", true),
             ("jq", "winget install jqlang.jq   (the statusline uses it)", false),
             ("node", "winget install OpenJS.NodeJS.LTS", false),
             ("delta", "winget install dandavison.delta   (nicer diffs)", false),
-        ] {
+        ];
+        let linux = [
+            ("git", "sudo apt install -y git", true),
+            ("code", "run this from a VS Code terminal", true),
+            ("claude", "curl -fsSL https://claude.ai/install.sh | bash", true),
+            ("jq", "sudo apt install -y jq   (the statusline uses it)", false),
+            ("node", "https://nodejs.org", false),
+            ("delta", "https://github.com/dandavison/delta   (nicer diffs)", false),
+        ];
+        for (name, hint, required) in if cfg!(windows) { windows } else { linux } {
             match (find_on_path(name), required) {
                 (Some(_), _) => println!("    ok: {name}"),
                 (None, true) => {
@@ -492,13 +585,28 @@ impl Setup {
             println!("    {EXTENSION_ID} {ver} already installed");
             return Ok(());
         }
-        if quiet(Command::new(&code).arg("--install-extension").arg(&vsix).arg("--force")).status().is_ok_and(|s| s.success()) {
+        self.install_vsix(&vsix);
+        Ok(())
+    }
+
+    fn install_vsix(&self, vsix: &Path) {
+        let ok = find_on_path("code").is_some_and(|code| quiet(Command::new(code).arg("--install-extension").arg(vsix).arg("--force")).status().is_ok_and(|s| s.success()));
+        if ok {
             println!("    installed {} — reload VS Code windows to use it", vsix.display());
         } else {
-            println!("    WARN: 'code' could not reach a live VS Code. Run from a VS Code terminal, or:");
+            println!("    WARN: 'code' isn't on PATH or could not reach a live VS Code. Run from a VS Code terminal:");
             println!("          code --install-extension \"{}\" --force", vsix.display());
         }
-        Ok(())
+    }
+
+    fn uninstall_extension(id: &str) {
+        match find_on_path("code") {
+            Some(code) => {
+                let ok = quiet(Command::new(code).args(["--uninstall-extension", id])).status().is_ok_and(|s| s.success());
+                println!("    {}", if ok { format!("uninstalled {id}") } else { format!("{id} was not installed (or VS Code unreachable)") });
+            }
+            None => println!("    SKIPPED: 'code' not on PATH"),
+        }
     }
 
     // --- D2, J: VS Code settings -----------------------------------------------------------------------------
@@ -618,7 +726,7 @@ impl Setup {
             c
         };
         cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        win::spawn_detached(&mut cmd).context("starting the tray")?;
+        sys::spawn_detached(&mut cmd).context("starting the tray")?;
         println!("    tray icon started — the daemon does NOT auto-start: use the tray icon or the fleet panel's Start button");
         Ok(())
     }
@@ -638,28 +746,11 @@ impl Setup {
         self.step("mcp", "MCP server registrations (Claude accounts + Codex)", Self::unregister_mcp);
         self.step("c", "Claude status hooks, statusline, refs grant", Self::unmerge_claude_settings);
         self.step("d", "VS Code extension", |_| {
-            match find_on_path("code") {
-                Some(code) => {
-                    let ok = quiet(Command::new(code).args(["--uninstall-extension", EXTENSION_ID])).status().is_ok_and(|s| s.success());
-                    println!("    {}", if ok { format!("uninstalled {EXTENSION_ID}") } else { format!("{EXTENSION_ID} was not installed (or VS Code unreachable)") });
-                }
-                None => println!("    SKIPPED: 'code' not on PATH"),
-            }
+            Self::uninstall_extension(EXTENSION_ID);
             Ok(())
         });
         self.step("a", "commands, PATH, bash completion", Self::remove_commands);
-        self.step("i", "repo hooks", |s| {
-            for r in s.registered_repos() {
-                for h in ["commit-msg", "pre-push"] {
-                    let p = r.admin.join("hooks").join(h);
-                    if read_text(&p).is_some_and(|t| t.contains("worktree-dev")) {
-                        std::fs::remove_file(&p)?;
-                        println!("    [{}] removed {h}", r.slug);
-                    }
-                }
-            }
-            Ok(())
-        });
+        self.step("i", "repo hooks", |s| s.remove_repo_hooks(|_| true));
         if delete_data {
             self.step("data", "dev root data", Self::delete_data);
         } else {
@@ -669,6 +760,62 @@ impl Setup {
             self.step("program", "program files", Self::remove_program);
         }
         println!("==> left in place: VS Code user settings, attribution settings (your preferences)");
+        Ok(())
+    }
+
+    fn remove_repo_hooks(&self, ours: impl Fn(&repos::Repo) -> bool) -> Result<()> {
+        for r in self.registered_repos().iter().filter(|r| ours(r)) {
+            for h in ["commit-msg", "pre-push"].iter().chain(crate::identity::guard::HOOKS) {
+                let p = r.admin.join("hooks").join(h);
+                if read_text(&p).is_some_and(|t| t.contains("worktree-dev")) {
+                    std::fs::remove_file(&p)?;
+                    println!("    [{}] removed {h}", r.slug);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Only what this install added: another install's hooks, commands and extension aren't ours to remove.
+    fn uninstall_isolated(&mut self, name: &str) -> Result<()> {
+        let delete_data = !self.opts.keep_data && self.confirm_delete_data()?;
+        let exe = self.layout.exe();
+        if exe.is_file() {
+            println!("==> stopping its tray + daemon");
+            let _ = quiet(Command::new(&exe).args(["tray", "--quit"])).status();
+            let _ = quiet(Command::new(&exe).args(["daemon", "stop"])).status();
+            if quiet(Command::new(&exe).args(["daemon", "status"])).status().is_ok_and(|s| s.success()) {
+                bail!("the daemon still runs sessions, so nothing was removed: close them, or run `{} daemon stop --force`, then try again", exe.display());
+            }
+        }
+        tray::remove_start_at_logon();
+        self.step("d", "VS Code extension", |_| {
+            Self::uninstall_extension(&format!("{EXTENSION_ID}-{name}"));
+            Ok(())
+        });
+        self.step("i", "repo hooks", |s| {
+            let dev = s.dev.clone();
+            s.remove_repo_hooks(|r| r.admin.starts_with(&dev)) // a shared clone keeps the other install's
+        });
+        if delete_data {
+            // not `delete_data`: ~/.config/wtd belongs to the regular install
+            self.step("data", "the install's folder", |s| {
+                settings::remove_tree(&s.dev).with_context(|| format!("deleting {} (is a session or editor still using it?)", s.dev.display()))
+            });
+            return Ok(());
+        }
+        self.step("program", "program files", |s| {
+            let wtd = s.dev.join(".wtd");
+            for d in crate::isolated::PROGRAM_DIRS.into_iter().chain(["bin", "commands"]) {
+                let p = wtd.join(d);
+                if p.is_dir() {
+                    settings::remove_tree(&p)?;
+                }
+            }
+            let _ = std::fs::remove_file(s.dev.join(format!("worktree-dev-{name}.vsix")));
+            Ok(())
+        });
+        println!("==> kept your repos, worktrees and settings in {}", self.dev.display());
         Ok(())
     }
 
@@ -762,16 +909,17 @@ impl Setup {
         if !prog.is_dir() {
             return Ok(());
         }
+        #[cfg(windows)] // a running exe can't be deleted there
         if dunce(&self.exe_dir).zip(dunce(&prog)).is_some_and(|(e, p)| e.to_ascii_lowercase().starts_with(&p.to_ascii_lowercase())) {
             let mut c = Command::new("cmd");
             std::os::windows::process::CommandExt::raw_arg(&mut c, format!("/c ping -n 3 127.0.0.1 >nul & rmdir /s /q \"{}\"", prog.display()));
             c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-            win::spawn_detached(&mut c)?;
+            sys::spawn_detached(&mut c)?;
             println!("    {} will be removed once this exits", prog.display());
-        } else {
-            settings::remove_tree(&prog)?;
-            println!("    removed {}", prog.display());
+            return Ok(());
         }
+        settings::remove_tree(&prog)?;
+        println!("    removed {}", prog.display());
         Ok(())
     }
 }
@@ -803,7 +951,7 @@ fn newest_vsix(dir: &Path) -> Option<(PathBuf, String)> {
 fn installed_extension_version(code: &Path) -> Option<String> {
     let mut c = Command::new(code);
     c.args(["--list-extensions", "--show-versions"]).stdin(Stdio::null()).stderr(Stdio::null());
-    let o = win::no_window(&mut c).output().ok()?;
+    let o = sys::no_window(&mut c).output().ok()?;
     let prefix = format!("{EXTENSION_ID}@");
     String::from_utf8_lossy(&o.stdout).lines().find_map(|l| l.trim().strip_prefix(&prefix).map(String::from))
 }
@@ -828,13 +976,16 @@ mod tests {
         let o = parse(&args("--uninstall --keep-data --yes --skip D,mcp --dev-root /d/x")).unwrap();
         assert!(o.uninstall && o.keep_data && o.yes && !o.repair);
         assert_eq!(o.skip, ["d", "mcp"]);
-        assert_eq!(o.dev_root.unwrap(), PathBuf::from(r"D:\x"));
+        assert_eq!(o.dev_root.unwrap(), paths::normalize("/d/x"));
         assert!(parse(&args("--keep-data")).is_err());
         assert!(parse(&args("--uninstall --repair")).is_err());
         assert!(parse(&args("--from")).is_err());
         assert!(parse(&args("--bogus")).is_err());
         assert_eq!(parse(&args("--wsl Ubuntu --skip wsl-a")).unwrap().wsl.as_deref(), Some("Ubuntu"));
         assert!(parse(&args("--wsl Ubuntu --uninstall")).is_err());
+        assert!(parse(&args("--isolated next --dev-root /d/x --from /d/p --yes")).is_ok());
+        assert!(parse(&args("--isolated next --from /d/p")).is_err());
+        assert!(parse(&args("--isolated next --dev-root /d/x --uninstall")).is_err());
     }
 
     #[test]
@@ -864,12 +1015,12 @@ mod tests {
         let payload = t.join("payload");
         std::fs::create_dir_all(payload.join("bin")).unwrap();
         std::fs::create_dir_all(payload.join("templates")).unwrap();
-        std::fs::write(payload.join("bin").join("wtd.exe"), "exe").unwrap();
+        std::fs::write(payload.join("bin").join(crate::paths::EXE), "exe").unwrap();
         std::fs::write(payload.join("version.txt"), "1.2.3\n").unwrap();
         let prog = t.join("WorkTreeDev");
         let current = install_payload(&payload, &prog).unwrap();
         assert!(is_payload(&current));
-        assert!(prog.join("versions").join("1.2.3").join("bin").join("wtd.exe").is_file());
+        assert!(prog.join("versions").join("1.2.3").join("bin").join(crate::paths::EXE).is_file());
         // reinstalling over a live exe moves it aside rather than failing
         std::fs::write(payload.join("version.txt"), "1.2.4\n").unwrap();
         let current = install_payload(&payload, &prog).unwrap();

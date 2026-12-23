@@ -110,7 +110,7 @@ pub fn remove_hooks(codex_home: &Path) -> Result<()> {
 
 fn is_ours(entry: &Value) -> bool {
     entry.get("hooks").and_then(Value::as_array).is_some_and(|hs| {
-        hs.iter().any(|h| h.get("command").and_then(Value::as_str).is_some_and(|c| c.contains("wtd.exe") && c.contains(" hook ")))
+        hs.iter().any(|h| h.get("command").and_then(Value::as_str).is_some_and(crate::paths::is_wtd_hook))
     })
 }
 
@@ -201,7 +201,7 @@ fn newest_daemon(homes: &[PathBuf]) -> Option<Version> {
 fn cli_version() -> Option<Version> {
     let (exe, pre) = crate::run::command_for("codex");
     let mut c = std::process::Command::new(exe);
-    crate::win::no_window(c.args(pre).arg("--version"));
+    crate::sys::no_window(c.args(pre).arg("--version"));
     let o = c.stdin(std::process::Stdio::null()).output().ok()?;
     parse_version(&String::from_utf8_lossy(&o.stdout))
 }

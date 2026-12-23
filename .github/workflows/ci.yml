@@ -7,7 +7,11 @@ on:
 
 jobs:
   test:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -23,3 +27,39 @@ jobs:
 
       - name: check-webview
         run: node .wtd/templates/vscode-claude-status/check-webview.js
+
+  installer:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: wtd
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: cargo build
+        run: cargo build --locked --manifest-path wtd/Cargo.toml
+
+      - name: Build Setup
+        run: |
+          ./installer/assemble-payload.ps1 -Version 0.0.1-ci.1 -Out dist/payload -BinDir wtd/target/debug
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "choco install innosetup failed" }
+          }
+          & $iscc /Q "/DAppVersion=0.0.1-ci.1" "/DPayloadDir=$PWD\dist\payload" "/O$PWD\dist" installer\WorkTreeDev.iss
+          if ($LASTEXITCODE -ne 0) { throw "iscc failed ($LASTEXITCODE)" }
+
+      - name: Side-by-side install
+        timeout-minutes: 10
+        run: ./installer/test-side-by-side.ps1 -Setup "$PWD\dist\WorkTreeDev-Setup-0.0.1-ci.1.exe"

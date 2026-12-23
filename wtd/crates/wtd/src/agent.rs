@@ -5,7 +5,8 @@
 //!                       [--no-claude] [--no-auto | --mode <m>] [--detach] [--prompt <text> | --prompt-file <md>]
 //!                       [--parent <delegate-id|none>] [--platform windows|wsl:<distro>] [ref-token…]
 //!   agent delegate <slug>                        the repo's delegator (docs/research home; spawns worktrees)
-//!   agent ls | agent stop [<slug> <name>] | agent rm <slug> <name> [--branch] [--force] [-y]
+//!   agent list|show|tail|send|fresh …            the other sessions (see fleet.rs)
+//!   agent stop [<slug> <name>] | agent rm <slug> <name> [--branch] [--force] [-y]
 //!   agent done | agent pr | agent wip            (inside a worktree)
 
 use std::io::{BufRead, IsTerminal, Write};
@@ -62,7 +63,7 @@ fn stop_sessions(id: &str) -> u64 {
 pub fn main(args: &[String]) -> Result<i32> {
     let dev = paths::dev_root()?;
     match args.first().map(String::as_str) {
-        Some("done") | Some("pr") | Some("wip") | Some("working") => {
+        Some("done") | Some("pr") | Some("ir") | Some("wip") | Some("working") => {
             let word = if args[0] == "working" { "wip" } else { args[0].as_str() };
             let r = here(&dev)?;
             if word == "pr" {
@@ -72,7 +73,24 @@ pub fn main(args: &[String]) -> Result<i32> {
             println!("marked {} as '{}'", r.root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), st.as_str());
             Ok(0)
         }
-        Some("ls") | Some("sessions") | Some("ps") => crate::ls_cmd(false),
+        Some("hold") => {
+            let r = match (args.get(1), args.get(2)) {
+                (Some(slug), Some(name)) => { let id = format!("{slug}/{name}"); paths::WtRef { root: paths::worktree_root(&dev, &id), id } }
+                _ => here(&dev)?,
+            };
+            if !r.root.is_dir() {
+                bail!("no worktree '{}'", r.id);
+            }
+            apply_status(&dev, &r, Event::Hold, "hold")?;
+            println!("{} is on hold (its session ends); reopen it to resume", r.id);
+            stop_sessions(&r.id);
+            Ok(0)
+        }
+        Some("list") | Some("ls") | Some("sessions") | Some("ps") => crate::fleet::list_main(&args[1..]),
+        Some("show") => crate::fleet::show_main(&args[1..]),
+        Some("tail") => crate::fleet::tail_main(&args[1..]),
+        Some("send") => crate::fleet::send_main(&args[1..]),
+        Some("fresh") => crate::fleet::fresh_main(&args[1..]),
         Some("stop") | Some("kill") => {
             let id = match (args.get(1), args.get(2)) {
                 (Some(slug), Some(name)) => format!("{slug}/{name}"),
@@ -89,10 +107,15 @@ pub fn main(args: &[String]) -> Result<i32> {
         Some("rm") => rm(&dev, &args[1..]),
         Some(_) => launch(&dev, args),
         None => {
-            println!("usage: agent <slug> <name> [--from <ref>] [--account <a>] [--issue-file <md>] [--no-claude] [--detach] [--prompt <text>] [--parent <delegate-id|none>] [--platform windows|wsl:<distro>] [ref…]");
+            println!("usage: agent <slug> <name> [--from <ref>] [--account <a> [--any-account]] [--issue-file <md>] [--no-claude] [--detach] [--prompt <text>|--prompt-file <md>] [--parent <delegate-id|none>] [--platform windows|wsl:<distro>] [ref…]");
             println!("       agent delegate <slug>   (the repo's delegator: a docs/research folder whose agent starts worktrees)");
-            println!("       agent ls | agent stop [<slug> <name>] | agent rm <slug> <name> [--branch] [--force] [-y]");
-            println!("       agent done | agent pr | agent wip   (inside a worktree)");
+            println!("       agent list [--repo <slug>] [--status <s>] [--json] | agent show <slug> <name>");
+            println!("       agent tail <slug> <name> [n]                       the last n messages of its conversation");
+            println!("       agent send <slug> <name> <text…> | --file <path>   (from inside a session, you approve it in VS Code first)");
+            println!("       agent fresh [<slug> <name>] [--account <a>]        a new conversation that starts from the plan");
+            println!("       agent stop [<slug> <name>] | agent rm <slug> <name> [--branch] [--force] [-y]");
+            println!("       agent done | agent pr | agent ir | agent wip   (inside a worktree)");
+            println!("       agent hold [<slug> <name>]   (park it: ends the session)");
             Ok(1)
         }
     }
@@ -150,7 +173,11 @@ fn older_daemon(e: &anyhow::Error) -> bool {
 
 pub fn archive_main(args: &[String]) -> Result<i32> {
     let dev = paths::dev_root()?;
-    let (Some(slug), Some(name)) = (args.first(), args.get(1)) else { bail!("usage: archive <slug> <name>") };
+    if args.first().map(String::as_str) == Some("--list") {
+        let all: Vec<_> = crate::linked::list_archived(&dev).into_iter().map(|(s, n)| json!({ "slug": s, "name": n })).collect();
+        return crate::settings::out(json!(all));
+    }
+    let (Some(slug), Some(name)) = (args.first(), args.get(1)) else { bail!("usage: archive <slug> <name> | --list") };
     let name = wt::resolve_name(&dev, slug, name)?;
     let arc = match Client::connect()? {
         Some(mut c) => match c.request(method::WORKTREE_ARCHIVE, json!({ "id": format!("{slug}/{name}") })) {
@@ -256,6 +283,23 @@ fn claude_session_args(dev: &Path, key: &str, cwd: &Path, config_dir: &Path) -> 
     Ok(if transcript(config_dir, cwd, &id).is_file() { vec!["--resume".into(), id] } else { vec!["--session-id".into(), id] })
 }
 
+/// [`copy_dir`] for top-level entries `to` doesn't have.
+fn copy_missing(from: &Path, to: &Path) -> std::io::Result<()> {
+    for e in std::fs::read_dir(from)?.flatten().filter(|e| e.path().is_dir() && !to.join(e.file_name()).exists()) {
+        copy_dir(&e.path(), &to.join(e.file_name()))?;
+    }
+    Ok(())
+}
+
+/// Take back the `/plan` skill older versions put in worktrees: it kept a second, HTML copy of the plan.
+/// Someone's own skill of that name stays.
+pub(crate) fn retire_plan_skill(wt: &Path) {
+    let dir = wt.join(".claude").join("skills").join("plan");
+    if std::fs::read_to_string(dir.join("SKILL.md")).is_ok_and(|t| t.contains("cp .claude/skills/plan/references/plan.html")) {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 pub(crate) fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
     for e in std::fs::read_dir(from)?.flatten() {
@@ -345,7 +389,7 @@ pub(crate) fn announce_refs(wtp: &Path, refs: &[(String, PathBuf)]) -> Result<()
 /// Check out branch `name` at `wtp`: the local branch, else origin's (tracking it), else a new branch off
 /// `from` (or the default branch). A new branch never tracks its base — a bare `git push` would target
 /// the base; `push.autoSetupRemote` (set by `repos::prepare`) gives it `origin/<name>` on the first push.
-fn add_worktree(bare: &Path, slug: &str, name: &str, wtp: &Path, from: Option<&str>) -> Result<()> {
+fn add_worktree(bare: &Path, slug: &str, name: &str, wtp: &Path, from: Option<&str>, repo_base: Option<&str>) -> Result<()> {
     let (bs, ws) = (s(bare), s(wtp));
     if gitx::ref_exists(bare, &format!("refs/heads/{name}")) {
         if from.is_some() {
@@ -363,6 +407,7 @@ fn add_worktree(bare: &Path, slug: &str, name: &str, wtp: &Path, from: Option<&s
         Some(f) if gitx::ref_exists(bare, &format!("refs/remotes/origin/{f}")) => format!("origin/{f}"),
         Some(f) if gitx::ref_exists(bare, f) => f.to_string(),
         Some(f) => bail!("--from ref '{f}' not found in '{slug}' (tried origin/{f} and {f})"),
+        None if repo_base.is_some_and(|b| gitx::ref_exists(bare, &format!("refs/remotes/origin/{b}"))) => format!("origin/{}", repo_base.unwrap()),
         None if gitx::has_origin(bare) => format!("origin/{}", gitx::default_branch(bare)),
         None => gitx::default_branch(bare),
     };
@@ -378,7 +423,9 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
     let mut launch_agent = std::env::var_os("AGENT_NO_CLAUDE").is_none();
     let mut pmode = std::env::var("AGENT_PERMISSION_MODE").unwrap_or_else(|_| "auto".into());
     let (mut detach, mut prompt, mut parent) = (false, None::<String>, None::<String>);
+    let mut any_account = false;
     let mut platform = None::<Platform>;
+    let mut item = None::<String>;
     let mut pos: Vec<String> = vec![];
     let mut i = 0;
     while i < args.len() {
@@ -390,9 +437,11 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
             "--issue-file" => { issue = Some(paths::normalize(&val(i)?)); i += 2; }
             "--ticket" => { ticket = Some(val(i)?); i += 2; }
             "--mode" => { pmode = val(i)?; i += 2; }
+            "--project-item" => { item = Some(val(i)?); i += 2; }
             "--no-auto" => { pmode = "default".into(); i += 1; }
             "--no-claude" => { launch_agent = false; i += 1; }
             "--detach" => { detach = true; i += 1; }
+            "--any-account" => { any_account = true; i += 1; }
             "--prompt" => { prompt = Some(val(i)?); i += 2; }
             "--parent" => { parent = Some(val(i)?); i += 2; }
             "--platform" => { platform = Some(parse_platform(&val(i)?)?); i += 2; }
@@ -407,13 +456,31 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
     let ref_tokens = pos[2..].to_vec();
     let started_from = delegator_of(dev, std::env::var("WTD_WORKTREE").ok().as_deref(), &std::env::current_dir()?);
     let id = format!("{slug}/{name}");
+    let caller = crate::fleet::caller();
+    // an agent's shell has no terminal to show the session in
+    detach |= launch_agent && caller.is_some() && !std::io::stdin().is_terminal();
+    let message = if prompt.is_some() && launch_agent && crate::fleet::is_message(dev, &id) { prompt.take() } else { None };
+    // a leading dash would read as an option
+    let prompt = prompt.map(|p| if p.starts_with('-') { format!(" {p}") } else { p });
+    if let Some(m) = &message {
+        println!("{}", crate::fleet::send(dev, &id, m)?);
+    }
     let platform = platforms::choose(platforms::existing_platform(dev, &id), platform, &id, || platforms::resolve_for(dev, &slug, None))?;
+    if platform != Platform::host() && !platform.is_wsl() {
+        bail!("this machine is '{}', not '{platform}'", Platform::host());
+    }
     if let Platform::Wsl(distro) = &platform {
+        if cfg!(unix) {
+            bail!("already on Linux: drop --platform {platform}");
+        }
         if paths::repo_less(&slug) {
-            bail!("planning agents and delegators run on Windows (drop --platform {platform})");
+            bail!("planning agents and delegators run on this machine (drop --platform {platform})");
+        }
+        if crate::identity::configured(dev) {
+            eprintln!("note: git identities aren't enforced for worktrees inside a distro");
         }
         let o = wsl_backend::launch::Opts {
-            slug, name, from, account, issue, ticket, launch_agent, pmode, detach, prompt, parent, ref_tokens, started_from,
+            slug, name, from, account, issue, ticket, launch_agent, pmode, detach, prompt, parent, ref_tokens, started_from, caller,
         };
         return wsl_backend::launch::launch(dev, distro, o);
     }
@@ -423,22 +490,42 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
     let delegated = if is_delegate { Some(crate::repos::require(dev, &name)?) } else { None };
     let repo = if repo_less { None } else { Some(crate::repos::require(dev, &slug)?) };
     let bare = repo.as_ref().map(|r| r.path.clone());
-    let wtp = paths::worktree_path(dev, &id);
+    let mut wtp = paths::worktree_path(dev, &id);
     let session = session_name(&slug, &name);
     let key = session_key(&session);
-    let acct = resolve_account(dev, account.as_deref(), &session)?;
 
     // archived? offer to bring it back instead of creating a new one
-    let arc = name.split('/').fold(dev.join("worktrees").join(&slug).join("archive"), |p, c| p.join(c));
-    if !repo_less && !wtp.exists() && arc.is_dir() {
+    if let Some((_, arc)) = (!wtp.exists()).then(|| crate::linked::archived(dev, &slug, &name)).flatten() {
         println!("An archived worktree for '{name}' exists at {}", arc.display());
         if !confirm("Reopen it (move it back into the active worktrees)?", true) {
             println!("left it archived.");
             return Ok(1);
         }
-        wt::restore(dev, &slug, &name)?;
+        wtp = crate::linked::restore(dev, &slug, &name)?;
         println!("reopened from the archive → {}", wtp.display());
     }
+    // another install's worktree: used in place, sharing its conversation, leaving its own setup alone
+    let linked = crate::linked::is_linked(dev, &id);
+    if linked {
+        if let Some(pid) = crate::linked::open_elsewhere(dev, &wtp) {
+            bail!("{id} is already open outside this install (Claude, pid {pid}). Close it there first, then open it here");
+        }
+        crate::linked::import(dev, &wtp, &key)?;
+    }
+    if wtp.exists() && statusfile::read(&wtp).status == wtd_core::status::Status::Hold {
+        let r = paths::WtRef { id: id.clone(), root: wtp.clone() };
+        apply_status(dev, &r, Event::Wip, "wip")?;
+        apply_status(dev, &r, Event::SessionEnd, "sessionend")?;
+    }
+    // whose repo this is (`wtd identity`): its git email, gh login and Claude account, and no one else's
+    let own = repo.as_ref().or(delegated.as_ref());
+    let me = crate::identity::session::owner_of(dev, own)?;
+    let account = account.or_else(|| crate::identity::session::default_account(dev, me.as_ref(), &key));
+    let acct = resolve_account(dev, account.as_deref(), &session)?;
+    if launch_agent {
+        crate::identity::session::confirm_account(dev, me.as_ref(), &id, &key, &acct.label, any_account)?;
+    }
+    crate::identity::session::enter(dev, own, me.as_ref())?;
 
     let created = !wtp.exists();
     if !wtp.exists() {
@@ -461,7 +548,7 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
                 let _ = gitx::run(&["-C", &bs, "fetch", "origin"]);
             }
             std::fs::create_dir_all(wtp.parent().unwrap())?;
-            add_worktree(b, &slug, &name, &wtp, from.as_deref())?;
+            add_worktree(b, &slug, &name, &wtp, from.as_deref(), crate::repos::base(dev, &slug).as_deref())?;
         }
         std::fs::create_dir_all(wtp.join(".claude").join("plans"))?;
         if !wtp.join("CLAUDE.md").exists() {
@@ -472,7 +559,7 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
             println!("seeded the work item into CLAUDE.md (Context / scope)");
         }
         // host-local env files (e.g. .env) stashed under .wtd/env/<slug>/, copied only when absent
-        let envsrc = dev.join(".wtd").join("env").join(&slug);
+        let envsrc = crate::linked::local(dev, &format!("env/{slug}"));
         if envsrc.is_dir() {
             seed_env(&envsrc, &envsrc, &wtp)?;
         }
@@ -490,22 +577,23 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
     }
     // template skills refresh on every open, so new/updated skills reach existing worktrees
     let skills = paths::asset_in(dev, "templates/.claude/skills");
-    if skills.is_dir() {
+    if skills.is_dir() && linked {
+        let _ = copy_missing(&skills, &wtp.join(".claude").join("skills"));
+    } else if skills.is_dir() {
         let _ = copy_dir(&skills, &wtp.join(".claude").join("skills"));
     }
-    // every worktree gets a 'plan' preview tab (placeholder until the agent writes one)
-    let pvplan = name.split('/').fold(dev.join(".wtd").join("state").join("previews").join(&slug), |p, c| p.join(c)).join("plan.html");
-    if !pvplan.exists() {
-        std::fs::create_dir_all(pvplan.parent().unwrap())?;
-        let _ = std::fs::copy(paths::asset_in(dev, "templates/plan-placeholder.html"), &pvplan);
+    if !linked {
+        retire_plan_skill(&wtp);
     }
     // your own skills / CLAUDE.md additions / hooks (.wtd/custom), global and for this repo
-    match crate::custom::apply(dev, &slug, &wtp, created) {
+    match if linked { Ok(vec![]) } else { crate::custom::apply(dev, &slug, &wtp, created) } {
         Ok(log) => log.iter().for_each(|l| println!("{l}")),
         Err(e) => eprintln!("warning: customizations: {e:#}"),
     }
-    if let Err(e) = crate::frontend::ensure_zed_task(&wtp, &slug, &name) {
-        eprintln!("warning: zed task: {e:#}");
+    if !linked {
+        if let Err(e) = crate::frontend::ensure_zed_task(&wtp, &slug, &name) {
+            eprintln!("warning: zed task: {e:#}");
+        }
     }
     // the linked ticket: link it (New Session passes the picked issue), then refresh
     // .claude-ticket.md in the background so the session doesn't wait on GitHub
@@ -556,6 +644,15 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
         None => {}
     }
 
+    if let (Some(i), false) = (&item, repo_less) {
+        std::fs::write(wtp.join(crate::boards::ITEM), format!("{i}\n"))?;
+    }
+    if let Some(from) = std::env::var("WTD_WORKTREE").ok().filter(|f| created && !repo_less && f != &id) {
+        if crate::boards::inherit(dev, &from, &id).unwrap_or(false) {
+            println!("linked to the same ticket as {from}");
+        }
+    }
+
     std::env::set_current_dir(&wtp)?;
     if !launch_agent {
         println!("worktree ready: {}", wtp.display());
@@ -575,10 +672,16 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
     if let Some(h) = &acct.codex_home {
         std::env::set_var("CODEX_HOME", h);
     }
+    if let Some(d) = repo.as_ref().and_then(|r| crate::settings::url_owner(&r.url)).and_then(|o| crate::settings::explicit_gh_dir(dev, o)) {
+        std::env::set_var("GH_CONFIG_DIR", d);
+    }
     std::env::set_var("WTD_SESSION", &session);
     std::env::set_var("WTD_WORKTREE", &id);
     // custom tools (.wtd/custom/tools, …/repos/<slug>/tools) on the session's PATH
-    let tools = crate::custom::tool_dirs(dev, &slug);
+    let mut tools = crate::custom::tool_dirs(dev, &slug);
+    if crate::isolated::name(dev).is_some() {
+        tools.push(crate::isolated::commands_dir(dev));
+    }
     if !tools.is_empty() {
         let cur = std::env::var_os("PATH").unwrap_or_default();
         let joined = std::env::join_paths(tools.iter().cloned().chain(std::env::split_paths(&cur)))?;
@@ -603,7 +706,10 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
         v
     } else {
         let cfg = acct.claude_dir.clone().unwrap_or(paths::home_dir()?.join(".claude"));
-        let mut v = vec!["claude".to_string(), "--permission-mode".into(), pmode];
+        set_subagent_model();
+        let mut v = vec!["claude".to_string()];
+        v.extend(crate::isolated::claude_args(dev, &cfg)?);
+        v.extend(["--permission-mode".to_string(), pmode]);
         if fresh {
             let id = uuid4();
             wt::write_state(dev, "session-ids", &key, &id)?;
@@ -614,14 +720,24 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
         v.extend(seed);
         v
     };
+    crate::linked::export(dev, &id, &key)?;
     let mut hargs = vec!["--kind".to_string(), "agent".into(), "--account".into(), acct.label.clone(), "--".into()];
     hargs.extend(host_args);
     if detach {
-        crate::attach::host_detached(&hargs)?;
+        if crate::attach::host_detached(&hargs, caller.as_deref())?["created"] == false {
+            println!("{id} is already running");
+            return Ok(0);
+        }
         println!("started {id} in the background (open it from the roster, or `wtd attach {id}`)");
         return Ok(0);
     }
     crate::attach::host_main(&hargs)
+}
+
+fn set_subagent_model() {
+    for (k, v) in crate::session_env::subagent_vars() {
+        std::env::set_var(k, v);
+    }
 }
 
 /// The delegator `agent` is being run from. `WTD_WORKTREE` (set on every session `agent` launches,
@@ -677,7 +793,9 @@ user manage their parallel agent worktrees — you do NOT write feature code ins
 
 Use the worktree-dev commands to do real work (don't just describe them):
 - agent <slug> <name> [--from <ref>] [--account <a>]  — open/create a worktree session
-- agent ls | agent stop <slug> <name> | agent rm <slug> <name> [--branch] [--force]
+- agent list | agent show|tail <slug> <name> — what each session is doing and last said
+- agent send <slug> <name> <text> — propose instructions for it (the user approves them in VS Code)
+- agent stop <slug> <name> | agent rm <slug> <name> [--branch] [--force]
 - archive <slug> <name> — shelve a worktree;  ref add/ls/rm — read-only cross-repo context
 - review <slug> <name> [--main] — the separate pre-push reviewer (only when asked)
 - ask <slug>[@<branch>] [question] — grounded per-repo Q&A
@@ -713,10 +831,14 @@ pub fn assistant_main(args: &[String]) -> Result<i32> {
         None => home.join(".claude"),
     };
     std::env::set_current_dir(&dev)?;
+    crate::identity::session::enter(&dev, None, None)?; // it works across repos: each keeps its own git email
+    set_subagent_model();
     std::env::set_var("WTD_SESSION", "assistant");
     std::env::set_var("WTD_WORKTREE", wtd_core::model::DEV_ID);
     let mut hargs = vec!["--kind".to_string(), "assistant".into(), "--account".into(), account.clone().unwrap_or_else(|| "default".into()), "--".into(),
-        "claude".into(), "--permission-mode".into(), pmode, "--append-system-prompt".into(), ASSISTANT_PROMPT.into()];
+        "claude".into()];
+    hargs.extend(crate::isolated::claude_args(&dev, &cfg)?);
+    hargs.extend(["--permission-mode".to_string(), pmode, "--append-system-prompt".into(), ASSISTANT_PROMPT.into()]);
     hargs.extend(claude_session_args(&dev, "assistant", &dev, &cfg)?);
     crate::attach::host_main(&hargs)
 }
@@ -724,6 +846,20 @@ pub fn assistant_main(args: &[String]) -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retires_only_the_shipped_plan_skill() {
+        let t = std::env::temp_dir().join(format!("wtd-retire-{}", std::process::id()));
+        let dir = t.join(".claude/skills/plan");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), "my own planning skill").unwrap();
+        retire_plan_skill(&t);
+        assert!(dir.is_dir());
+        std::fs::write(dir.join("SKILL.md"), "```\ncp .claude/skills/plan/references/plan.html .claude/plans/active-plan.html\n```").unwrap();
+        retire_plan_skill(&t);
+        assert!(!dir.exists());
+        std::fs::remove_dir_all(&t).ok();
+    }
 
     #[test]
     fn uuid_shape() {
@@ -763,21 +899,22 @@ mod tests {
         g(&["-C", &s(&bare), "remote", "add", "origin", &s(&src)]);
         g(&["-C", &s(&bare), "fetch", "-q", "origin"]);
 
-        add_worktree(&bare, "x", "fix/a", &t.join("a"), Some("main")).unwrap();
+        add_worktree(&bare, "x", "fix/a", &t.join("a"), Some("main"), None).unwrap();
         assert!(gitx::out(&["-C", &s(&bare), "config", "branch.fix/a.merge"]).is_err(), "new branch tracks its base");
         assert_eq!(gitx::out(&["-C", &s(&t.join("a")), "branch", "--show-current"]).unwrap(), "fix/a");
 
         // a branch that already exists on origin still tracks it
         g(&["-C", &s(&src), "branch", "feat/b"]);
         g(&["-C", &s(&bare), "fetch", "-q", "origin"]);
-        add_worktree(&bare, "x", "feat/b", &t.join("b"), None).unwrap();
+        add_worktree(&bare, "x", "feat/b", &t.join("b"), None, None).unwrap();
         assert_eq!(gitx::out(&["-C", &s(&bare), "config", "branch.feat/b.merge"]).unwrap(), "refs/heads/feat/b");
         std::fs::remove_dir_all(&t).ok();
     }
 
     #[test]
     fn transcript_path() {
-        let p = transcript(Path::new(r"C:\Users\x\.claude"), Path::new(r"D:\dev\worktree-dev\worktrees\luop\feat\a"), "id1");
-        assert!(p.to_string_lossy().ends_with(r"projects\D--dev-worktree-dev-worktrees-luop-feat-a\id1.jsonl"), "{}", p.display());
+        let p = transcript(Path::new("cfg"), Path::new(r"D:\dev\worktree-dev\worktrees\luop\feat\a"), "id1");
+        assert_eq!(p, Path::new("cfg").join("projects").join("D--dev-worktree-dev-worktrees-luop-feat-a").join("id1.jsonl"));
+        assert!(transcript(Path::new("cfg"), Path::new("/home/u/wd/worktrees/app/feat/a.b"), "x").ends_with("projects/-home-u-wd-worktrees-app-feat-a-b/x.jsonl"));
     }
 }

@@ -116,17 +116,6 @@
           }
         ]
       }
-    ],
-    "PostToolUse": [
-      {
-        "matcher": "Edit|Write|MultiEdit",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "D:/dev/worktree-dev/.wtd/hooks/plan-hint.sh"
-          }
-        ]
-      }
     ]
   },
   "permissions": {

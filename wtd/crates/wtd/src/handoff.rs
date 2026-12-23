@@ -22,7 +22,7 @@ pub struct Digest {
     pub actions: Vec<String>,
 }
 
-fn clip(s: &str, max: usize) -> String {
+pub(crate) fn clip(s: &str, max: usize) -> String {
     let s = s.trim();
     match s.char_indices().nth(max) {
         Some((i, _)) => format!("{}…", &s[..i]),
@@ -35,7 +35,7 @@ fn one_line(s: &str, max: usize) -> String {
 }
 
 /// Injected harness text rather than something the user typed.
-fn is_noise(text: &str) -> bool {
+pub(crate) fn is_noise(text: &str) -> bool {
     let t = text.trim_start();
     t.is_empty() || t.starts_with('<') || t.starts_with("Caveat:") || t.starts_with("# AGENTS.md") || t.starts_with("[Request interrupted")
 }
@@ -194,7 +194,7 @@ fn fenced(body: &str) -> String {
 fn plan_section(wtp: &Path) -> String {
     let path = wtp.join(".claude").join("plans").join("active-plan.md");
     let Ok(plan) = std::fs::read_to_string(&path) else {
-        return "## Active plan\n\nNone: `.claude/plans/active-plan.md` doesn't exist. Reconstruct the intent from the transcript below, \
+        return "## Active plan\n\nNone: `.claude/plans/active-plan.md` doesn't exist. Reconstruct the intent from what is below and the git history (ask the user if that isn't enough), \
                 and write one (`/blueprint`) before editing source.\n\n"
             .to_string();
     };
@@ -212,7 +212,7 @@ fn plan_section(wtp: &Path) -> String {
         None => {
             s.push_str(
                 "The plan has no `## Handoff` section. Work out the current step and next action from its steps, its Progress Log \
-                 and the transcript below, then add one.\n\n",
+                 and what is below, then add one.\n\n",
             );
             PLAN_MAX
         }
@@ -252,10 +252,20 @@ pub fn render(d: &Digest, wtp: &Path, from: &str, to: &str) -> String {
     s
 }
 
+/// The brief for a deliberate fresh start (`agent fresh`): the plan and the git state, no transcript.
+pub fn render_fresh(wtp: &Path) -> String {
+    format!(
+        "# Fresh start\n\nThe user ended this worktree's previous conversation and wants you to start clean. Nothing from it is carried \
+         over except the active plan and what is on disk.\n\n{}## Where things stand\n\n{}",
+        plan_section(wtp),
+        git_section(wtp)
+    )
+}
+
 /// The first prompt of the session that takes over. Kept to one line: it travels as a CLI argument.
 pub fn prompt(brief: &Path) -> String {
     format!(
-        "You are taking over this worktree from a previous agent session that stopped, most likely at its usage limit. \
+        "You are taking over this worktree from a previous agent session. \
          Read the handoff brief at {} (it starts with the active plan's Handoff section), check the git state, then tell me in two or three lines where the work stands \
          and what you'll do next, and continue from there.",
         brief.display()

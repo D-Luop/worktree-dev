@@ -5,6 +5,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 
+use super::{DirEntry, JobSample, ProcSample};
 use windows_sys::Win32::Foundation::{CloseHandle, SetHandleInformation, BOOL, FALSE, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, TRUE};
 use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
 use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
@@ -102,16 +103,6 @@ pub fn terminate_own_job(job: &Handle) {
     unsafe { TerminateJobObject(job.0, 1) };
 }
 
-/// A job's lifetime totals (including processes that already exited) and its current members.
-#[derive(Debug, Clone, Default)]
-pub struct JobSample {
-    /// User + kernel time, 100ns units.
-    pub cpu: u64,
-    pub read_bytes: u64,
-    pub write_bytes: u64,
-    pub pids: Vec<u32>,
-}
-
 pub fn job_sample(name: &str) -> Option<JobSample> {
     unsafe {
         let h = OpenJobObjectW(JOB_OBJECT_QUERY, FALSE, wide(name).as_ptr());
@@ -155,19 +146,6 @@ pub fn job_sample(name: &str) -> Option<JobSample> {
             pids,
         })
     }
-}
-
-/// One running process, from a single system-wide snapshot.
-#[derive(Debug, Clone, Default)]
-pub struct ProcSample {
-    pub pid: u32,
-    pub name: String,
-    /// Creation time (FILETIME); with `pid` it identifies a process across samples.
-    pub created: i64,
-    /// User + kernel time, 100ns units.
-    pub cpu: u64,
-    pub working_set: u64,
-    pub private: u64,
 }
 
 // SYSTEM_PROCESS_INFORMATION (x64) up to the private page count; thread entries follow each record.
@@ -267,17 +245,6 @@ pub fn system_times() -> (u64, u64) {
         let idle = ft(i); // kernel time includes idle time
         (idle, (ft(k) + ft(u)).saturating_sub(idle))
     }
-}
-
-pub struct DirEntry {
-    pub name: String,
-    pub dir: bool,
-    /// Junction / symlink / other reparse point.
-    pub reparse: bool,
-    /// Same for every hard link to one file (within a volume).
-    pub file_id: i64,
-    /// Size on disk.
-    pub allocated: u64,
 }
 
 /// A directory's entries, with file ids and allocated sizes, from batched listing calls (no per-file
@@ -404,7 +371,75 @@ pub fn no_window(cmd: &mut Command) -> &mut Command {
     cmd.creation_flags(CREATE_NO_WINDOW)
 }
 
+/// VS Code's `code` is a `.cmd` launcher, which only cmd.exe can start.
+pub fn code_command() -> Command {
+    let mut c = Command::new("cmd");
+    c.args(["/c", "code"]);
+    no_window(&mut c);
+    c
+}
+
+/// Seconds the local clock is ahead of UTC.
+pub fn local_offset() -> i64 {
+    use windows_sys::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime};
+    let (mut l, mut u) = unsafe { (std::mem::zeroed(), std::mem::zeroed()) };
+    unsafe {
+        GetLocalTime(&mut l);
+        GetSystemTime(&mut u);
+    }
+    let secs = |t: &windows_sys::Win32::Foundation::SYSTEMTIME| t.wDay as i64 * 86400 + t.wHour as i64 * 3600 + t.wMinute as i64 * 60;
+    let mut off = secs(&l) - secs(&u);
+    if off > 14 * 3600 { off -= 86400 * ((off + 43200) / 86400); }   // month-boundary wrap
+    if off < -14 * 3600 { off += 86400 * ((-off + 43200) / 86400); }
+    off
+}
+
+/// The same at another moment (unix seconds): daylight saving may have differed.
+pub fn local_offset_at(t: i64) -> i64 {
+    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime};
+    let ticks = ((t + 11_644_473_600) * 10_000_000) as u64;
+    let ft = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+    unsafe {
+        let (mut utc, mut local): (SYSTEMTIME, SYSTEMTIME) = (std::mem::zeroed(), std::mem::zeroed());
+        let mut back: FILETIME = std::mem::zeroed();
+        if FileTimeToSystemTime(&ft, &mut utc) == 0 || SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) == 0 || SystemTimeToFileTime(&local, &mut back) == 0 {
+            return local_offset();
+        }
+        let there = (back.dwHighDateTime as i64) << 32 | back.dwLowDateTime as i64;
+        there / 10_000_000 - 11_644_473_600 - t
+    }
+}
+
+/// Ring the bell of the terminal this process runs in (its stdout may be captured).
+pub fn ring_terminal_bell() {
+    if let Ok(mut con) = std::fs::OpenOptions::new().write(true).open("CONOUT$") {
+        let _ = std::io::Write::write_all(&mut con, b"\x07");
+    }
+}
+
+/// Link `link` to the folder `target` (a junction: no admin rights needed).
+pub fn link_dir(link: &std::path::Path, target: &std::path::Path) -> std::io::Result<()> {
+    let out = no_window(Command::new("cmd").raw_arg(format!("/c mklink /J \"{}\" \"{}\"", link.display(), target.display())))
+        .stdin(std::process::Stdio::null())
+        .output()?;
+    if !out.status.success() || !std::fs::symlink_metadata(link).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(std::io::Error::other(format!("mklink /J failed: {}", String::from_utf8_lossy(&out.stderr).trim())));
+    }
+    Ok(())
+}
+
+/// Remove a folder link, not what it points at.
+pub fn unlink_dir(link: &std::path::Path) -> std::io::Result<()> {
+    std::fs::remove_dir(link)
+}
+
 #[allow(dead_code)]
+/// Is this process part of an agent session? Here only the environment tells (see `fleet::caller`).
+pub fn in_session() -> bool {
+    false
+}
+
 pub fn is_null(h: HANDLE) -> bool {
     h.is_null()
 }
@@ -552,6 +587,10 @@ fn process_cwd(pid: u32) -> Option<String> {
 
 /// End every process whose working directory is `dir` or inside it (e.g. a shell left in a worktree
 /// being archived): on Windows that alone blocks moving or deleting the folder. Returns their pids.
+pub fn foreign_session_in(_dev: &std::path::Path, _dir: &std::path::Path) -> Option<u32> {
+    None // a process's folder isn't readable without opening it; linked installs are a Unix case so far
+}
+
 pub fn kill_processes_in(dir: &std::path::Path) -> Vec<u32> {
     use windows_sys::Win32::System::ProcessStatus::K32EnumProcesses;
     use windows_sys::Win32::System::Threading::{TerminateProcess, PROCESS_TERMINATE};

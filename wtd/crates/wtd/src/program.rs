@@ -4,13 +4,11 @@
 //! The rest of `wtd setup` belongs to the installer; only `--migrate` is handled here.
 
 use std::path::{Path, PathBuf};
-use std::os::windows::process::CommandExt;
-use std::process::{Command, Stdio};
 
 use anyhow::{bail, Context, Result};
 use serde_json::json;
 
-use crate::{paths, win};
+use crate::{paths, sys};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -36,7 +34,7 @@ pub fn setup_main(args: &[String]) -> Result<i32> {
 }
 
 const ASSET_DIRS: [&str; 3] = ["templates", "hooks", "scripts"];
-const EXES: [&str; 2] = ["wtd.exe", "wtd-tray.exe"];
+const EXES: [&str; 2] = [crate::paths::EXE, crate::paths::TRAY_EXE];
 
 /// Copy the checkout's program files into `versions\<ver>\`, point `current\` at it, pin the program
 /// dir, and repoint configs that name `<dev>\.wtd\{bin,hooks,scripts}`. Worktrees, repos and
@@ -44,7 +42,7 @@ const EXES: [&str; 2] = ["wtd.exe", "wtd-tray.exe"];
 fn migrate() -> Result<i32> {
     let dev = paths::dev_root()?;
     let src = dev.join(".wtd");
-    if !src.join("templates").is_dir() || !src.join("bin").join("wtd.exe").is_file() {
+    if !src.join("templates").is_dir() || !src.join("bin").join(crate::paths::EXE).is_file() {
         bail!("{} is not a dev-mode install (no .wtd\\templates or .wtd\\bin\\wtd.exe)", dev.display());
     }
     let prog = paths::program_dir();
@@ -81,7 +79,7 @@ fn migrate() -> Result<i32> {
         println!("\nWTD_DEV_SOURCE=1 is set, so this shell still runs from the checkout.");
     }
     println!("\nDone. Restart the daemon and tray to run the program-dir build:\n  \"{}\" daemon restart\n  \"{}\" tray --spawn",
-        current.join("bin").join("wtd.exe").display(), current.join("bin").join("wtd.exe").display());
+        current.join("bin").join(crate::paths::EXE).display(), current.join("bin").join(crate::paths::EXE).display());
     Ok(0)
 }
 
@@ -123,17 +121,17 @@ pub fn point_current(current: &Path, target: &Path) -> Result<&'static str> {
     if linked || !current.exists() {
         let new = current.with_file_name("current.new");
         if is_link(&new) {
-            std::fs::remove_dir(&new)?;
+            sys::unlink_dir(&new)?;
         }
-        if junction(&new, target).is_ok() {
+        if sys::link_dir(&new, target).is_ok() {
             if linked {
-                std::fs::remove_dir(current)?; // the link, not its target
+                sys::unlink_dir(current)?; // the link, not its target
             }
             std::fs::rename(&new, current)?;
             return Ok("junction");
         }
         if linked {
-            std::fs::remove_dir(current)?;
+            sys::unlink_dir(current)?;
         }
     }
     replace_copy(current, target)?;
@@ -142,16 +140,6 @@ pub fn point_current(current: &Path, target: &Path) -> Result<&'static str> {
 
 pub fn is_link(p: &Path) -> bool {
     std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink())
-}
-
-fn junction(link: &Path, target: &Path) -> Result<()> {
-    let out = win::no_window(Command::new("cmd").raw_arg(format!("/c mklink /J \"{}\" \"{}\"", link.display(), target.display())))
-        .stdin(Stdio::null())
-        .output()?;
-    if !out.status.success() || !is_link(link) {
-        bail!("mklink /J failed: {}", String::from_utf8_lossy(&out.stderr).trim());
-    }
-    Ok(())
 }
 
 fn replace_copy(cur: &Path, src: &Path) -> Result<()> {
@@ -293,6 +281,7 @@ mod tests {
         repoint_pairs(Path::new(r"D:\dev\wd\.wtd"), Path::new(r"C:\Users\me\AppData\Local\WorkTreeDev\current"))
     }
 
+    #[cfg(windows)]
     #[test]
     fn repoints_every_spelling() {
         let p = pairs();
@@ -316,21 +305,21 @@ mod tests {
         let t = std::env::temp_dir().join(format!("wtd-laydown-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&t);
         let src = t.join(".wtd");
-        for f in ["templates/CLAUDE.md", "templates/vscode-claude-status/claude-status-1.0.0.vsix", "hooks/wt-status.sh", "scripts/agent.sh", "bin/wtd.exe", "state/keep"] {
+        for f in ["templates/CLAUDE.md", "templates/vscode-claude-status/claude-status-1.0.0.vsix", "hooks/wt-status.sh", "scripts/agent.sh", &format!("bin/{}", crate::paths::EXE), "state/keep"] {
             let p = src.join(f);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, "x").unwrap();
         }
         let dst = t.join("versions").join("1.0.0");
         lay_down(&src, &dst).unwrap();
-        for f in ["templates/CLAUDE.md", "hooks/wt-status.sh", "scripts/agent.sh", "bin/wtd.exe", "claude-status.vsix", "version.txt"] {
+        for f in ["templates/CLAUDE.md", "hooks/wt-status.sh", "scripts/agent.sh", &format!("bin/{}", crate::paths::EXE), "claude-status.vsix", "version.txt"] {
             assert!(dst.join(f).is_file(), "{f}");
         }
         assert!(!dst.join("state").exists());
         assert!(!dst.join("templates/vscode-claude-status/claude-status-1.0.0.vsix").exists());
         let cur = t.join("current");
         point_current(&cur, &dst).unwrap();
-        assert!(cur.join("bin/wtd.exe").is_file());
+        assert!(cur.join(&format!("bin/{}", crate::paths::EXE)).is_file());
         point_current(&cur, &dst).unwrap();
         assert!(cur.join("version.txt").is_file());
         let _ = std::fs::remove_dir(&cur);

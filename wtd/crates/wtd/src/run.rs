@@ -13,7 +13,7 @@ use std::time::Duration;
 use anyhow::{bail, Context, Result};
 use wtd_core::protocol::{method, Push, ServerLine, SessionParams};
 
-use crate::{client::Client, win};
+use crate::{client::Client, sys};
 
 pub fn main(args: &[String]) -> Result<i32> {
     let mut kind = "agent".to_string();
@@ -30,12 +30,12 @@ pub fn main(args: &[String]) -> Result<i32> {
     let Some(program) = args.get(i) else { bail!("usage: wtd run [--kind k] [--account a] -- <program> [args…]") };
     let rest = &args[i + 1..];
 
-    let job_name = win::job_name(&std::process::id().to_string());
-    let job = match win::enter_new_job(&job_name) {
+    let job_name = sys::job_name(&std::process::id().to_string());
+    let job = match sys::enter_new_job(&job_name) {
         Ok(j) => Some(Arc::new(j)),
         Err(e) => { eprintln!("wtd run: no job object ({e}); session will run untracked"); None }
     };
-    win::ignore_ctrl_c_in_this_process();
+    sys::ignore_ctrl_c_in_this_process();
 
     let (exe, prefix) = command_for(program);
     // the program asked for (`codex`), not the file that runs it (codex's npm shim runs node.exe)
@@ -71,7 +71,7 @@ pub fn main(args: &[String]) -> Result<i32> {
 
 /// Register with the daemon and stay connected; reconnect if the daemon restarts. Ends the session
 /// (terminates the job, i.e. this process too) when the daemon says `terminate`.
-fn hold_registration(params: SessionParams, job: Option<Arc<win::Handle>>) {
+fn hold_registration(params: SessionParams, job: Option<Arc<sys::Handle>>) {
     loop {
         if let Ok(Some(mut c)) = Client::connect() {
             if c.hello("run").is_ok() && c.request(method::SESSION_REGISTER, &params).is_ok() {
@@ -79,7 +79,7 @@ fn hold_registration(params: SessionParams, job: Option<Arc<win::Handle>>) {
                     match c.read() {
                         Ok(Some(ServerLine::Push(Push::Terminate))) => {
                             if let Some(j) = &job {
-                                win::terminate_own_job(j);
+                                sys::terminate_own_job(j);
                             }
                             std::process::exit(1);
                         }
@@ -103,6 +103,13 @@ pub fn resolve_program(program: &str) -> PathBuf {
     }
     let path = std::env::var_os("PATH").unwrap_or_default();
     for dir in std::env::split_paths(&path) {
+        if cfg!(unix) {
+            let exe = dir.join(program);
+            if is_executable(&exe) {
+                return exe;
+            }
+            continue;
+        }
         let exe = dir.join(format!("{program}.exe"));
         if exe.is_file() {
             return exe;
@@ -115,10 +122,23 @@ pub fn resolve_program(program: &str) -> PathBuf {
     p
 }
 
+#[cfg(unix)]
+fn is_executable(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+#[cfg(windows)]
+fn is_executable(p: &Path) -> bool {
+    p.is_file()
+}
+
 /// How to start `program`: (executable, leading args). npm shims that run a `.js` file become
 /// `node <script>` (Codex), ones that point at a native `.exe` run it directly (Claude).
 pub fn command_for(program: &str) -> (PathBuf, Vec<PathBuf>) {
     let t = resolve_program(program);
+    if cfg!(unix) {
+        return (t, vec![]); // scripts carry their own interpreter line
+    }
     if t.extension().is_some_and(|e| e.eq_ignore_ascii_case("js")) {
         let node = t
             .ancestors()

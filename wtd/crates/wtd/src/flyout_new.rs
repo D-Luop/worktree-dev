@@ -11,7 +11,7 @@ use wtd_core::model::Account;
 use wtd_core::protocol::method;
 
 use crate::frontend::Frontend;
-use crate::{gitx, paths, platforms, win};
+use crate::{gitx, paths, platforms, sys};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -651,9 +651,10 @@ pub fn load_branches(repo: &Path) -> Result<Vec<String>> {
 }
 
 fn platform_label(id: &str) -> String {
-    match id.strip_prefix("wsl:") {
-        Some(d) => format!("WSL · {d}"),
-        None => "Windows".into(),
+    match (id.strip_prefix("wsl:"), id.strip_prefix("peer:")) {
+        (Some(d), _) => format!("WSL · {d}"),
+        (_, Some(p)) => p.into(),
+        _ => "Windows".into(),
     }
 }
 
@@ -738,7 +739,7 @@ pub fn create(dev: &Path, job: &Job) -> Result<()> {
         std::fs::write(file, issue_markdown(i, detail.as_ref()))?;
     }
     // only stderr is read: the session it starts mustn't hold a pipe we wait on
-    let out = win::no_window(std::process::Command::new(paths::wtd_exe()).args(&job.args))
+    let out = sys::no_window(std::process::Command::new(paths::wtd_exe()).args(&job.args))
         .current_dir(dev)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

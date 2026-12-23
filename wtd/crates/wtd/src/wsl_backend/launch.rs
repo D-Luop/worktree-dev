@@ -26,6 +26,8 @@ pub struct Opts {
     pub parent: Option<String>,
     pub ref_tokens: Vec<String>,
     pub started_from: Option<String>,
+    /// The session this was run from, if any.
+    pub caller: Option<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -67,6 +69,19 @@ fn resolve_account(dev: &Path, distro: &str, home: &str, flag: Option<&str>, key
         return Ok(account_for(distro, home, "default"));
     }
     Ok(a)
+}
+
+/// `subagents`: the subagent model, for a Claude session only.
+fn session_vars(session: &str, id: &str, acct: &Account, subagents: Vec<(&'static str, String)>) -> Vec<(&'static str, String)> {
+    let mut vars = vec![("WTD_SESSION", session.to_string()), ("WTD_WORKTREE", id.to_string())];
+    if let Some(d) = &acct.claude_dir {
+        vars.push(("CLAUDE_CONFIG_DIR", d.clone()));
+    }
+    match &acct.codex_home {
+        Some(h) => vars.push(("CODEX_HOME", h.clone())),
+        None => vars.extend(subagents),
+    }
+    vars
 }
 
 pub fn launch(dev: &Path, distro: &str, o: Opts) -> Result<i32> {
@@ -144,16 +159,10 @@ pub fn launch(dev: &Path, distro: &str, o: Opts) -> Result<i32> {
             ("claude", v)
         }
     };
-    let mut vars: Vec<(&str, String)> = vec![("WTD_SESSION", session.clone()), ("WTD_WORKTREE", id.clone())];
-    if let Some(d) = &acct.claude_dir {
-        vars.push(("CLAUDE_CONFIG_DIR", d.clone()));
-    }
-    if let Some(h) = &acct.codex_home {
-        vars.push(("CODEX_HOME", h.clone()));
-    }
+    let vars = session_vars(&session, &id, &acct, crate::session_env::subagent_vars());
     let env = super::session_env(crate::session_env::current(), &vars);
     let args = super::login_args(distro, Some(&e.wsl_path), &argv);
-    let (cols, rows) = crate::attach::console_size().unwrap_or((120, 30));
+    let (cols, rows) = crate::console::size().unwrap_or((120, 30));
     // wsl.exe's own cwd doesn't matter (--cd sets the Linux one); a local folder avoids a UNC cwd
     let win_cwd = crate::paths::home_dir().unwrap_or_else(|_| dev.to_path_buf());
     let params = json!({
@@ -164,7 +173,10 @@ pub fn launch(dev: &Path, distro: &str, o: Opts) -> Result<i32> {
         if crate::client::Client::connect()?.is_none() {
             bail!("the wtd daemon isn't running; start it to launch a background session");
         }
-        crate::attach::spawn_detached(params)?;
+        if crate::attach::spawn_detached(params, o.caller.as_deref())?["created"] == false {
+            println!("{id} is already running");
+            return Ok(0);
+        }
         println!("started {id} in {distro} in the background (open it from the roster, or `wtd attach {id}`)");
         return Ok(0);
     }
@@ -203,11 +215,7 @@ fn seed(dev: &Path, e: &Entry, created: bool, o: &Opts) -> Result<()> {
     if skills.is_dir() {
         let _ = agent::copy_dir(&skills, &wtp.join(".claude").join("skills"));
     }
-    let pvplan = e.name.split('/').fold(crate::paths::state_dir(dev).join("previews").join(&e.slug), |p, c| p.join(c)).join("plan.html");
-    if !pvplan.exists() {
-        std::fs::create_dir_all(pvplan.parent().unwrap())?;
-        let _ = std::fs::copy(crate::paths::asset_in(dev, "templates/plan-placeholder.html"), &pvplan);
-    }
+    agent::retire_plan_skill(&wtp);
     match crate::custom::apply_as(dev, &e.slug, &wtp, created, "wsl", &super::repo::tracked(&sh, &e.wsl_path)) {
         Ok(log) => log.iter().for_each(|l| println!("{l}")),
         Err(err) => eprintln!("warning: customizations: {err:#}"),
@@ -253,5 +261,21 @@ mod tests {
         let c = a("codex:team");
         assert_eq!((c.label.as_str(), c.codex_home.as_deref(), c.claude_dir), ("wsl:Ubuntu/codex:team", Some("/home/u/.codex-accounts/team"), None));
         assert_eq!(a("codex:default").codex_home.as_deref(), Some("/home/u/.codex"));
+    }
+
+    #[test]
+    fn only_claude_sessions_get_the_subagent_model() {
+        let env = |choice: &str| {
+            let acct = account_for("Ubuntu", "/home/u", choice);
+            let vars = session_vars("r/x", "r/feat/x", &acct, vec![("CLAUDE_CODE_SUBAGENT_MODEL", "sonnet".into()), ("CLAUDE_CODE_SUBAGENT_MODEL_FORCE", "1".into())]);
+            crate::wsl_backend::session_env(vec![("CLAUDE_CODE_SUBAGENT_MODEL".into(), "windows".into())], &vars)
+        };
+        let has = |e: &[(String, String)], k: &str, v: &str| e.iter().any(|(n, x)| n == k && x == v);
+        for c in ["default", "work"] {
+            let e = env(c);
+            assert!(has(&e, "CLAUDE_CODE_SUBAGENT_MODEL", "sonnet") && has(&e, "CLAUDE_CODE_SUBAGENT_MODEL_FORCE", "1"), "{c}");
+            assert!(e.iter().any(|(k, v)| k == "WSLENV" && v.contains("CLAUDE_CODE_SUBAGENT_MODEL:CLAUDE_CODE_SUBAGENT_MODEL_FORCE")));
+        }
+        assert!(!env("codex:default").iter().any(|(k, _)| k.starts_with("CLAUDE_CODE_SUBAGENT")));
     }
 }

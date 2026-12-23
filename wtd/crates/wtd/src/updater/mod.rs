@@ -8,6 +8,7 @@
 pub mod apply;
 pub mod cli;
 pub mod fetch;
+#[cfg_attr(unix, path = "sign_unix.rs")]
 mod sign;
 
 use std::cmp::Ordering;

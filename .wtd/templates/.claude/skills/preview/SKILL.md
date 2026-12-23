@@ -1,36 +1,35 @@
 ---
 name: preview
 description: >
-  Show the user an HTML design mockup as a tab in the Worktree Changes panel. Use when you've produced a
-  visual design / page / component mockup and want the user to SEE it (not just read a file path), or
-  when the user invokes /preview. Stages a self-contained HTML file so a 🖼 glyph appears on this
-  worktree's roster row; the user clicks it to open the mockup in the Changes panel's bottom pane.
-allowed-tools: Bash, Write
+  Show the user content as a tab in the Worktree Changes panel: a markdown file under .claude/previews/,
+  rendered, with a button that copies its source. Use when the user says "preview", invokes /preview, or
+  asks for something to read or copy out (a ticket body, a PR comment, a summary, notes to hand off)
+  rather than an answer in chat. HTML only when they ask for a visual mockup.
+allowed-tools: Bash, Read, Write, Edit
 ---
 
-# Publish a design preview
+# Preview
 
-Use this whenever you build something visual the user should look at — a page layout, component, theme,
-diagram, or before/after mockup. Don't hand the user a temp file path and a `start` command; stage it
-so it opens with one click from the roster.
+1. Write **`.claude/previews/<name>.md`** in the worktree root. The file name is the tab's label, so keep it
+   short: `pr-comment.md`, `ticket.md`. One file per thing the user will copy.
+2. Tell the user which tab to open: "It's in the `pr-comment` tab of the Changes panel."
+3. To change it, edit the same file; the open tab follows. There is no command to run.
 
-1. **Write a single self-contained `.html` file.** It renders in a sandboxed iframe with **no network
-   access**, so inline everything:
-   - CSS in a `<style>` block (no external stylesheets / CDN links).
-   - Images as `data:` URIs (no `<img src="http…">`).
-   - Any JS inline in a `<script>` block (keep it minimal — these are mockups). Wire events with
-     `addEventListener`: inline `onclick="…"` attributes don't run there.
-   Put it anywhere convenient (e.g. the scratchpad or the worktree root).
+The user can hide a preview; that moves it to `.claude/previews/hidden/`. Don't put it back or delete it.
 
-2. **Stage it** from inside the worktree, with a short **label** (the switcher-button name):
-   ```
-   preview <file.html> <label>
-   ```
-   e.g. `preview dashboard.html dashboard`. A worktree can hold **many** previews at once — each label
-   is its own tab in the Changes panel's bottom pane (beside the Diff tab), so staging a new label **adds a tab** rather than
-   replacing the plan or another mockup. (`label` defaults to the filename if omitted; the living plan
-   uses the reserved label `plan`.) This stages to `.wtd/state/previews/<slug>/<name>/<label>.html`.
+## Content
 
-3. **Tell the user** it's ready: "Staged a preview — click 🖼 on the roster row (or the '<label>' tab in the
-   Changes panel)." Re-run `preview` with the same file+label to refresh; the open tab updates live. Use a
-   **new label** for an additional preview, the **same label** to update an existing one.
+- **Only what they asked for.** The Copy button takes the whole file, so no preamble, no notes to the user,
+  no "here is…". Those go in chat.
+- **Terse.** Lead with the point, short bullets, one idea each. Cut anything the reader already knows.
+- Plain markdown: headings, lists, checkboxes, tables, fenced code, quotes, links. Raw HTML shows as text,
+  images as links, and mermaid as its source.
+- Write code as `path/to/file.ext:12`; it becomes a link that opens the file.
+- One line per paragraph or bullet; don't hard-wrap, since the text gets pasted elsewhere.
+
+## Visual mockups (only when the user asks for one)
+
+For a page, component or theme they want to *see*, write `.claude/previews/<name>.html` instead. It runs in a
+sandbox with no network: inline the CSS and JS, use `data:` images, and attach events with
+`addEventListener` (inline `onclick="…"` doesn't run). For a file elsewhere, `preview <file.html> [label]`
+stages it from inside the worktree.

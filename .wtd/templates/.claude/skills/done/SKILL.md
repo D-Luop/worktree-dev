@@ -1,14 +1,16 @@
 ---
 name: done
 description: >
-  Wrap up a finished worktree. Use when the user says the work in this worktree is complete /
-  finished / done / "ship it" / "ready to push", or invokes /done. Marks the worktree done (green)
-  by running `agent done`, pushes already-committed local work to origin, then writes a concise PR
-  message to pr-notes.md in the worktree root.
+  Mark this worktree DONE (green), push its committed work and write pr-notes.md. Use ONLY when the user
+  invokes /done or tells you to mark it done. That is the user's decision: "looks good", passing tests or
+  your own judgment aren't enough. When you think the work is finished, say so and stop.
 allowed-tools: Read, Grep, Glob, Bash, Write
 ---
 
 # Wrap up a finished worktree
+
+**Only the user decides this.** If they didn't ask for it in their current message, stop: tell them you think
+the branch is finished, and that `/done` marks it.
 
 Run these steps **in order**. Do them for real — actually call the tools; never just say you did.
 
@@ -17,7 +19,7 @@ Run this as a Bash command:
 ```
 agent done
 ```
-It prints `marked <name> as 'done'` and flips the Explorer folder + terminal tab to green (sticky).
+It prints `marked <name> as 'done'` and flips the Explorer folder and its sidebar row to green (sticky).
 If it doesn't print that line, it didn't work — fix it before continuing. Do not claim the worktree
 is green unless you ran this and saw the output.
 
@@ -32,23 +34,22 @@ they asked. If there's nothing to push ("Everything up-to-date") that's fine. If
 (e.g. no remote, rejected/non-fast-forward), report the error and continue — don't force-push.
 
 ## 3. Write the PR message to `pr-notes.md`
-Write (overwrite) `pr-notes.md` in the **worktree root** (`git rev-parse --show-toplevel`).
-Base it on the ACTUAL changes — inspect the unpushed diff if needed:
-`git diff "$(git merge-base HEAD origin/HEAD 2>/dev/null || echo origin/main)"...` and `git log`.
+Write (overwrite) `pr-notes.md` in the **worktree root** (`git rev-parse --show-toplevel`), from the ACTUAL
+changes (`<base>` is the branch this one merges into): `git log origin/<base>..HEAD` and `git diff origin/<base>...HEAD`.
 
-Format — clean, terse markdown. **Heading levels: `##` for the title, `###` for every section**
-(never `#`):
-- `## <branch>` title (`git branch --show-current`).
-- One lead sentence: what changed + why (bold the key qualifier if apt, e.g. **Test-only change**).
-- `### Why` — a few sentences of context/motivation.
-- One `###` section per change area (e.g. `### Test fixes`, `### Tooling`, `### Build`), each a list
-  of bullets led by a **bold scope** (module/package) + a terse description. Use `inline code` for
-  identifiers, files, flags, consts, SQL.
-- `### Out of scope` — deliberately-not-done / known-failing, if any.
-- `### Notes` — follow-ups / caveats, if any.
+Write it for someone who hasn't read the code, and keep it to a handful of lines:
+- `## <type>: <description>`: a **Conventional Commits** title. It becomes the squash-merge subject and the
+  draft PR's title. Take `<type>` from the branch prefix (`docs/…` → `docs:`, `fix/…` → `fix:`), and add a
+  `(scope)` when it helps.
+- One or two plain sentences: what changes and why. Say so if it's tests only, or changes no behaviour.
+- A short bullet list, one plain sentence per change. Name an identifier only when it is the point.
+- `### Out of scope` and `### Notes` only if there's something to say. More `###` headings only when there's a
+  lot to group; never `#`.
+- **No bare `<…>`**: GitHub reads it as an HTML tag and the text disappears. Put it in backticks or use the
+  real value.
 
-Factual and signal-dense: no filler, no restating the diff, no praise, no AI attribution.
-`pr-notes.md` is git-ignored — it's a scratch artifact for the PR body.
+No filler, praise, restating the diff, AI attribution or session links.
+`pr-notes.md` is git-ignored: a scratch file for the PR body. If it already describes this branch, only update it.
 
 ## 4. Report
 Tell the user: whether the push succeeded (and the branch pushed to, e.g. `origin/<branch>`, or

@@ -8,10 +8,10 @@ use windows_sys::Win32::Security::WinTrust::{
     WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY, WTD_UI_NONE,
 };
 
-use crate::win;
+use crate::sys;
 
 fn trust(p: &Path) -> i32 {
-    let path = win::wide(&p.to_string_lossy());
+    let path = sys::wide(&p.to_string_lossy());
     unsafe {
         let mut file = WINTRUST_FILE_INFO { cbStruct: std::mem::size_of::<WINTRUST_FILE_INFO>() as u32, pcwszFilePath: path.as_ptr(), ..std::mem::zeroed() };
         let mut data = WINTRUST_DATA {

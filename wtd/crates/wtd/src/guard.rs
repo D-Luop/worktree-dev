@@ -111,6 +111,9 @@ fn dirty(wt: &Path) -> Vec<String> {
 
 /// Git for Windows' bash (the preflight commands are written for a POSIX shell); `cmd` as a fallback.
 fn shell() -> (PathBuf, Vec<&'static str>) {
+    if cfg!(unix) {
+        return (PathBuf::from("bash"), vec!["-lc"]);
+    }
     let mut cands: Vec<PathBuf> = vec![];
     if let Some(git) = crate::settings::which("git") {
         // <Git>\cmd\git.exe or <Git>\bin\git.exe → <Git>\bin\bash.exe
@@ -161,7 +164,7 @@ pub fn run_preflight(dev: &Path, r: &paths::WtRef, g: &Value, echo: bool) -> Res
                 println!("\x1b[1m▸ {cmd}\x1b[0m");
                 (c.status().with_context(|| format!("running `{cmd}`"))?, vec![])
             } else {
-                crate::win::no_window(&mut c);
+                crate::sys::no_window(&mut c);
                 let o = c.output().with_context(|| format!("running `{cmd}`"))?;
                 let text = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
                 let all: Vec<String> = text.lines().map(String::from).collect();
@@ -257,11 +260,29 @@ pub fn check_pr(dev: &Path, r: &paths::WtRef) -> Result<()> {
 /// `wtd guard pre-push <remote> <url>` — git's pre-push hook. Refs arrive on stdin as
 /// `<local ref> <local sha> <remote ref> <remote sha>` lines.
 pub fn guard_main(args: &[String]) -> Result<i32> {
-    if args.first().map(String::as_str) != Some("pre-push") {
+    let hook = args.first().map(String::as_str).unwrap_or("");
+    if hook != "pre-push" && !crate::identity::guard::HOOKS.contains(&hook) {
         bail!("usage: wtd guard pre-push <remote> <url>   (git's pre-push hook)");
     }
     let Ok(dev) = paths::dev_root() else { return Ok(0) };
     let cwd = std::env::current_dir()?;
+    let ids = crate::identity::load(&dev)?;
+    let mut input = String::new();
+    if !ids.is_empty() && cwd.to_string_lossy().starts_with(r"\\") {
+        eprintln!("worktree-dev: note: git identities aren't checked inside WSL from Windows");
+    } else if hook != "pre-push" {
+        return if ids.is_empty() { Ok(0) } else { crate::identity::guard::commit(&ids, crate::identity::strict(&dev), hook, args) };
+    } else if !ids.is_empty() {
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut input)?;
+        let a = |i: usize| args.get(i).map(String::as_str).unwrap_or("");
+        let code = crate::identity::guard::push(&ids, crate::identity::strict(&dev), a(1), a(2), &input)?;
+        if code != 0 {
+            return Ok(code);
+        }
+    }
+    if hook != "pre-push" {
+        return Ok(0);
+    }
     // the repo this push is from: a worktree of ours, else a repo whose clone is this folder
     let slug = paths::resolve_worktree(&dev, &cwd).filter(|r| r.id != wtd_core::model::DEV_ID).map(|r| r.id.split('/').next().unwrap_or("").to_string())
         .or_else(|| crate::repos::all(&dev).into_iter().find(|r| cwd.starts_with(&r.path)).map(|r| r.slug));
@@ -271,8 +292,7 @@ pub fn guard_main(args: &[String]) -> Result<i32> {
     if !flag(&g, "enabled") || blocked.is_empty() {
         return Ok(0);
     }
-    let mut input = String::new();
-    std::io::Read::read_to_string(&mut std::io::stdin(), &mut input).ok();
+    std::io::Read::read_to_string(&mut std::io::stdin(), &mut input).ok(); // nothing left if it was read above
     for line in input.lines() {
         let Some(remote_ref) = line.split_whitespace().nth(2) else { continue };
         let branch = remote_ref.strip_prefix("refs/heads/").unwrap_or(remote_ref);

@@ -25,7 +25,7 @@ use wtd_core::status::Status;
 
 use crate::flyout_new::{self as new, Choice, Field, Form, IssueOpt, Kind, PlatformOpt, RepoOpt};
 use crate::frontend::{self, Frontend};
-use crate::{paths, tray, win};
+use crate::{paths, tray, sys};
 
 const CLASS: &str = "wtd-flyout";
 const WIDTH: f32 = 300.0;
@@ -133,19 +133,22 @@ fn status_color(s: Status) -> Rgb {
         Status::Limited => Rgb(0xff, 0x8c, 0x00),
         Status::Reviewing => Rgb(0xb3, 0x88, 0xff),
         Status::Pr => Rgb(0x60, 0xcd, 0xff),
+        Status::Ir => Rgb(0xe8, 0xc5, 0x47),
         Status::Done => Rgb(0x6c, 0xcb, 0x5f),
-        Status::None | Status::Stopped => Rgb(0x8a, 0x8a, 0x8a),
+        Status::None | Status::Stopped | Status::Hold => Rgb(0x8a, 0x8a, 0x8a),
     }
 }
 
 fn status_word(w: &Worktree) -> String {
     match w.status {
-        Status::Limited => return format!("⚠ {}", crate::limit::label_now(w.limit_resets_at)),
+        Status::Limited => return format!("⚠ {}", crate::limit::label_now(w.limit_resets_at, w.resume_at)),
         Status::Input => "needs you",
         Status::Working => "working",
         Status::Reviewing => "reviewing",
         Status::Pr => "PR ready",
+        Status::Ir => "in review",
         Status::Done => "done",
+        Status::Hold => "on hold",
         Status::None | Status::Stopped => if w.live { "idle" } else { "stopped" },
     }
     .into()
@@ -305,7 +308,7 @@ fn hide() {
 fn create() -> bool {
     unsafe {
         let hinst = GetModuleHandleW(std::ptr::null());
-        let class = win::wide(CLASS);
+        let class = sys::wide(CLASS);
         let wc = WNDCLASSW {
             style: CS_DROPSHADOW,
             lpfnWndProc: Some(wndproc),
@@ -315,7 +318,7 @@ fn create() -> bool {
             ..std::mem::zeroed()
         };
         RegisterClassW(&wc);
-        let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, class.as_ptr(), win::wide("WorkTreeDev").as_ptr(), WS_POPUP | WS_CLIPCHILDREN,
+        let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, class.as_ptr(), sys::wide("WorkTreeDev").as_ptr(), WS_POPUP | WS_CLIPCHILDREN,
             0, 0, 10, 10, std::ptr::null_mut(), std::ptr::null_mut(), hinst, std::ptr::null());
         if hwnd.is_null() {
             return false;
@@ -432,9 +435,9 @@ fn place() {
 fn light_theme() -> bool {
     let mut v: u32 = 0;
     let mut size = 4u32;
-    let key = win::wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+    let key = sys::wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
     let ok = unsafe {
-        RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), win::wide("SystemUsesLightTheme").as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(),
+        RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), sys::wide("SystemUsesLightTheme").as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(),
             &mut v as *mut u32 as *mut _, &mut size)
     } == 0;
     ok && v == 1
@@ -445,7 +448,7 @@ fn light_theme() -> bool {
 fn pick_face(want: &'static str, fallback: &'static str) -> &'static str {
     unsafe {
         let dc = GetDC(std::ptr::null_mut());
-        let f = CreateFontW(16, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, win::wide(want).as_ptr());
+        let f = CreateFontW(16, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, sys::wide(want).as_ptr());
         let old = SelectObject(dc, f);
         let mut buf = [0u16; 64];
         let n = GetTextFaceW(dc, buf.len() as i32, buf.as_mut_ptr());
@@ -459,7 +462,7 @@ fn pick_face(want: &'static str, fallback: &'static str) -> &'static str {
 
 fn make_fonts(s: f32, text_face: &str, icon_face: &str) -> Vec<(Font, HFONT)> {
     let mk = |px: f32, weight: i32, face: &str| unsafe {
-        CreateFontW(-(px * s).round() as i32, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, CLEARTYPE_QUALITY as u32, 0, win::wide(face).as_ptr())
+        CreateFontW(-(px * s).round() as i32, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, CLEARTYPE_QUALITY as u32, 0, sys::wide(face).as_ptr())
     };
     vec![
         (Font::Title, mk(14.0, 600, text_face)),
@@ -483,9 +486,10 @@ fn data() -> Data {
         Status::Input | Status::Limited => 0,
         Status::Working => 1,
         Status::Reviewing => 2,
-        Status::Pr => 3,
+        Status::Pr | Status::Ir => 3,
         Status::None | Status::Stopped => 4,
         Status::Done => 5,
+        Status::Hold => 6,
     };
     let mut groups: std::collections::BTreeMap<String, Vec<Worktree>> = Default::default();
     let fleet = tray::FLEET.lock().unwrap();
@@ -513,7 +517,7 @@ fn text_width(f: &Fly, font: Font, s: &str) -> f32 {
     unsafe {
         let dc = GetDC(f.hwnd);
         let old = SelectObject(dc, font_of(f, font));
-        let w = win::wide(s);
+        let w = sys::wide(s);
         let mut sz = SIZE { cx: 0, cy: 0 };
         GetTextExtentPoint32W(dc, w.as_ptr(), (w.len() - 1) as i32, &mut sz);
         SelectObject(dc, old);
@@ -1027,7 +1031,7 @@ unsafe fn paint(hwnd: HWND) {
                 }
                 SelectObject(mem, font_of(f, font));
                 SetTextColor(mem, c.cref());
-                let wt = win::wide(text);
+                let wt = sys::wide(text);
                 DrawTextW(mem, wt.as_ptr(), (wt.len() - 1) as i32, &mut rr, flags);
                 RestoreDC(mem, saved);
             }
@@ -1279,7 +1283,7 @@ fn refresh_form(hwnd: HWND) {
 
 /// A borderless EDIT, subclassed so Tab / Enter / Esc drive the form.
 unsafe fn make_edit(parent: HWND) -> HWND {
-    let h = CreateWindowExW(0, win::wide("EDIT").as_ptr(), win::wide("").as_ptr(), WS_CHILD | ES_AUTOHSCROLL as u32, 0, 0, 10, 10, parent, std::ptr::null_mut(),
+    let h = CreateWindowExW(0, sys::wide("EDIT").as_ptr(), sys::wide("").as_ptr(), WS_CHILD | ES_AUTOHSCROLL as u32, 0, 0, 10, 10, parent, std::ptr::null_mut(),
         GetModuleHandleW(std::ptr::null()), std::ptr::null());
     let old = SetWindowLongPtrW(h, GWLP_WNDPROC, edit_proc as *const () as isize);
     EDIT_PROC.store(old, Ordering::Relaxed);
@@ -1349,7 +1353,7 @@ fn sync_edits() {
             let y = (((r.1 + r.3) / 2.0) * s).round() as i32 - line / 2;
             SetWindowPos(h, std::ptr::null_mut(), x0, y, x1 - x0, line, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
             if edit_text(h) != text {
-                SetWindowTextW(h, win::wide(&text).as_ptr());
+                SetWindowTextW(h, sys::wide(&text).as_ptr());
                 let n = text.encode_utf16().count();
                 SendMessageW(h, EM_SETSEL, n, n as LPARAM);
             }
@@ -1423,7 +1427,7 @@ fn open_select(hwnd: HWND, fld: Field) {
         let m = CreatePopupMenu();
         for (i, o) in opts.iter().enumerate() {
             let flags = MF_STRING | if o.enabled { 0 } else { MF_GRAYED } | if o.checked { MF_CHECKED } else { MF_UNCHECKED };
-            AppendMenuW(m, flags, i + 1, win::wide(&o.label.replace('&', "&&")).as_ptr());
+            AppendMenuW(m, flags, i + 1, sys::wide(&o.label.replace('&', "&&")).as_ptr());
         }
         let mut pt = POINT { x: (r.0 * s).round() as i32, y: (r.3 * s).round() as i32 + 2 };
         ClientToScreen(hwnd, &mut pt);
@@ -1592,14 +1596,14 @@ fn row_menu(hwnd: HWND, id: &str, def: Frontend) -> Option<usize> {
     unsafe {
         let m = CreatePopupMenu();
         for (i, fe) in Frontend::ALL.iter().enumerate() {
-            AppendMenuW(m, MF_STRING, MI_OPEN + i, win::wide(&format!("Open in {}", fe.label())).as_ptr());
+            AppendMenuW(m, MF_STRING, MI_OPEN + i, sys::wide(&format!("Open in {}", fe.label())).as_ptr());
             if *fe == def {
                 SetMenuDefaultItem(m, (MI_OPEN + i) as u32, 0);
             }
         }
         if live {
             AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
-            AppendMenuW(m, MF_STRING, MI_STOP, win::wide("Stop session").as_ptr());
+            AppendMenuW(m, MF_STRING, MI_STOP, sys::wide("Stop session").as_ptr());
         }
         popup(hwnd, m)
     }
@@ -1610,14 +1614,14 @@ fn gear_menu(hwnd: HWND, def: Frontend) {
         let m = CreatePopupMenu();
         let sub = CreatePopupMenu();
         for (i, fe) in Frontend::ALL.iter().enumerate() {
-            AppendMenuW(sub, MF_STRING | if *fe == def { MF_CHECKED } else { MF_UNCHECKED }, MI_DEFAULT + i, win::wide(fe.label()).as_ptr());
+            AppendMenuW(sub, MF_STRING | if *fe == def { MF_CHECKED } else { MF_UNCHECKED }, MI_DEFAULT + i, sys::wide(fe.label()).as_ptr());
         }
-        AppendMenuW(m, MF_POPUP, sub as usize, win::wide("Open sessions in").as_ptr());
-        AppendMenuW(m, MF_STRING | if tray::start_at_logon() { MF_CHECKED } else { MF_UNCHECKED }, MI_LOGON, win::wide("Start tray at logon").as_ptr());
+        AppendMenuW(m, MF_POPUP, sub as usize, sys::wide("Open sessions in").as_ptr());
+        AppendMenuW(m, MF_STRING | if tray::start_at_logon() { MF_CHECKED } else { MF_UNCHECKED }, MI_LOGON, sys::wide("Start tray at logon").as_ptr());
         AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
         update_items(m);
         AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
-        AppendMenuW(m, MF_STRING, MI_QUIT, win::wide("Quit tray").as_ptr());
+        AppendMenuW(m, MF_STRING, MI_QUIT, sys::wide("Quit tray").as_ptr());
         popup(hwnd, m)
     };
     match choice {
@@ -1644,7 +1648,7 @@ fn gear_menu(hwnd: HWND, def: Frontend) {
 unsafe fn update_items(m: HMENU) {
     let u = tray::UPDATE.lock().unwrap().clone().unwrap_or_else(|| crate::updater::status_json("idle", None));
     let ver = u["version"].as_str().unwrap_or("?");
-    let item = |flags: u32, id: usize, text: &str| AppendMenuW(m, flags, id, win::wide(text).as_ptr());
+    let item = |flags: u32, id: usize, text: &str| AppendMenuW(m, flags, id, sys::wide(text).as_ptr());
     if u["mode"] == "dev" {
         item(MF_STRING | MF_GRAYED, 0, &format!("Dev build {ver} — updates off"));
         return;
@@ -1663,12 +1667,12 @@ unsafe fn update_items(m: HMENU) {
     let sub = |opts: &[(&str, &str)], cur: &serde_json::Value, base: usize| {
         let p = CreatePopupMenu();
         for (i, (key, label)) in opts.iter().enumerate() {
-            AppendMenuW(p, MF_STRING | if cur == key { MF_CHECKED } else { MF_UNCHECKED }, base + i, win::wide(label).as_ptr());
+            AppendMenuW(p, MF_STRING | if cur == key { MF_CHECKED } else { MF_UNCHECKED }, base + i, sys::wide(label).as_ptr());
         }
         p
     };
-    AppendMenuW(m, MF_POPUP, sub(&CHANNELS, &s["channel"], MI_UPD_CHANNEL) as usize, win::wide("Update channel").as_ptr());
-    AppendMenuW(m, MF_POPUP, sub(&LIVE, &s["restartWithLiveSessions"], MI_UPD_LIVE) as usize, win::wide("Update while sessions are live").as_ptr());
+    AppendMenuW(m, MF_POPUP, sub(&CHANNELS, &s["channel"], MI_UPD_CHANNEL) as usize, sys::wide("Update channel").as_ptr());
+    AppendMenuW(m, MF_POPUP, sub(&LIVE, &s["restartWithLiveSessions"], MI_UPD_LIVE) as usize, sys::wide("Update while sessions are live").as_ptr());
 }
 
 #[cfg(test)]

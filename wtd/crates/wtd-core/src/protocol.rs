@@ -9,7 +9,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::model::{Account, Group, Message, Metrics, Snapshot, Worktree};
+use crate::model::{Account, Group, Message, Metrics, PeerInfo, Snapshot, Worktree};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
@@ -52,9 +52,13 @@ pub enum Push {
     /// A worktree is about to be archived or removed: clients close anything holding it open
     /// (terminals cwd'd in it, editors, file watches) before the daemon moves/deletes the folder.
     Release { id: String },
+    /// A session (`by`) started another worktree's session in the background: tell the user.
+    Started { id: String, by: String },
     /// The updater's state changed (see `wtd update status`): available / downloading / staged /
     /// applied, plus the update settings.
     Update { update: Value },
+    /// The other daemons this one shows worktrees of (only sent when some are configured).
+    Peers { rev: u64, peers: Vec<PeerInfo> },
     /// The daemon is shutting down (clients should show "stopped").
     Shutdown,
     /// Sent to a `wtd run` connection: end your session (terminate its job).
@@ -70,7 +74,9 @@ pub enum ServerLine {
 }
 
 pub mod method {
-    /// `{client, protocol}` → `{protocol, version, dev_root, pid}`.
+    /// `{client, protocol}` → `{protocol, version, dev_root, pid, docs: {url} | null}`.
+    /// Also `{platform, distro, machine, instance}`. A client that says `client: "peer"` is another
+    /// daemon: it isn't sent worktrees that come from this daemon's own peers.
     pub const HELLO: &str = "hello";
     /// `{metrics?: bool}` → `{}` then pushes on this connection.
     pub const SUBSCRIBE: &str = "subscribe";
@@ -98,8 +104,10 @@ pub mod method {
     // --- hosted sessions (Phase 3) ---
     /// `{dir, kind, account, program, exe, args, env, cols, rows}` → `{session, worktree, created}`;
     /// attaches to the worktree's hosted session if one is running, else starts it. The connection
-    /// then carries binary frames (see daemon/host.rs).
+    /// then carries binary frames (see daemon/host.rs). `started_by: <id>` announces a new one (`started`).
     pub const SESSION_SPAWN: &str = "session.spawn";
+    /// `{id, by}` → `{}`: announce a session started on a peer (its own daemon doesn't know `by`).
+    pub const SESSION_STARTED: &str = "session.started";
     /// `{worktree | dir, cols, rows}` → same, attach only.
     pub const SESSION_ATTACH: &str = "session.attach";
 
@@ -112,6 +120,8 @@ pub mod method {
     // --- scheduled jobs (Phase 4: e.g. a review retried after a usage-limit reset) ---
     /// `{kind, args, at, key}` → `{id}`: run `wtd <kind> <args…>` at unix time `at` (one per kind+key).
     pub const JOB_SCHEDULE: &str = "job.schedule";
+    /// `{}` → `{}`: the `automation` switches changed: re-read them, and check for merged PRs now.
+    pub const AUTOMATION_REFRESH: &str = "automation.refresh";
     /// `{kind, key}` → `{}`: drop a scheduled job.
     pub const JOB_CANCEL: &str = "job.cancel";
 
@@ -130,7 +140,8 @@ pub mod method {
     pub const WORKTREE_PARENT: &str = "worktree.parent";
 
     // --- agent messaging (Phase 2) ---
-    /// `{from_dir, to, body}` → `{id, state}`. Always created `pending`: only the user releases it.
+    /// `{from_dir, to, body}` → `{id, state}`: created `pending`, only the user releases it.
+    /// `{from_user: true, to, body}` → `{id, state, live}`: from the user's own terminal, no approval.
     pub const MESSAGE_SEND: &str = "message.send";
     /// `{id, approve: bool, body?}` or `{ids: [..], approve: bool}` (bulk; non-pending ids skipped)
     /// → `{decided: [ids]}` (from the UI, on the user's decision)
@@ -147,6 +158,24 @@ pub mod method {
     /// `{force?: bool}` → `{}`: apply the staged update now (restarts the daemon). Without `force`,
     /// refused while hosted sessions are live.
     pub const UPDATE_APPLY: &str = "update.apply";
+
+    // --- peers (another daemon's worktrees shown here, see docs/design/peers.md) ---
+    // A worktree id of a peer (`app@windows/feat/x`) works in `session.stop`, `worktree.remove`,
+    // `worktree.archive`, `worktree.parent`, `refresh`, `fleet.describe` and `fleet.read_file`: the
+    // request is passed on. Attaching isn't: a client opens its own bridge for that.
+    /// `{}` → `[PeerInfo]`.
+    pub const PEER_LIST: &str = "peer.list";
+    /// `{name?}` → `{}`: re-read the configured peers and reconnect the ones that are down, now.
+    pub const PEER_RETRY: &str = "peer.retry";
+    /// `{args: [..], issue?: md}` → `{code, stdout, stderr}`: run one of this side's own fleet commands
+    /// (`wtd agent …`, `wtd archive …`), for a peer that has no other way to run them.
+    pub const CLI_RUN: &str = "cli.run";
+    /// `{from, to, body, instance, key}` → `{}`: a message the user already approved on the sending side.
+    pub const MESSAGE_RELAY: &str = "message.relay";
+    /// `{id}` → text: what `fleet_get` shows.
+    pub const FLEET_DESCRIBE: &str = "fleet.describe";
+    /// `{id, path}` → text: a file inside the worktree.
+    pub const FLEET_READ_FILE: &str = "fleet.read_file";
 
     // --- platforms ---
     /// `{refresh?: bool}` → `[PlatformInfo]` (`wtd platforms`): windows plus each WSL distro and its

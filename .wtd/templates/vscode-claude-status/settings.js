@@ -4,6 +4,7 @@
 // module in plain node to parse-check the page script (settingsHtml).
 
 const cp = require('child_process');
+const identities = require('./identities');
 
 // a customization layer from a webview message: { repo?, platform? }
 const layerArgs = (m) => (m.repo ? ['--repo', m.repo] : []).concat(m.platform ? ['--platform', m.platform] : []);
@@ -32,7 +33,7 @@ class SettingsPanel {
   post(m) { if (this.panel) this.panel.webview.postMessage(m); }
 
   // a daemon push (accounts/daemon state) → keep the page current while it's open
-  onDaemonChange() { if (this.panel) this.post({ type: 'live', daemon: this._daemonState(), usage: this._usage(), update: this.d.daemon && this.d.daemon.update }); }
+  onDaemonChange() { if (this.panel) this.post({ type: 'live', daemon: this._daemonState(), usage: this._usage(), update: this.d.daemon && this.d.daemon.update, peers: this.d.daemon && this.d.daemon.peers }); }
 
   _daemonState() { return { installed: this.d.daemonInstalled(), running: !!(this.d.daemon && this.d.daemon.running) }; }
   _usage() { return (this.d.daemon && this.d.daemon.accounts) || []; }
@@ -58,18 +59,23 @@ class SettingsPanel {
 
   async reload(refreshPlatforms) {
     if (!this.panel) return;
-    const [repos, accounts, env, config, custom, update, platforms, platformConfig] = await Promise.all([
+    const [repos, accounts, env, config, custom, update, platforms, platformConfig, installs, automation] = await Promise.all([
       this.wtd(['repo', 'ls']).catch((e) => ({ error: e.message })),
       this.wtd(['account', 'ls']).catch((e) => ({ error: e.message })),
       this.wtd(['env']).catch((e) => ({ error: e.message })),
       this.wtd(['repo', 'config']).catch(() => ({})),
       this.wtd(['custom', 'ls']).catch(() => ({})),
       this.wtd(['update', 'status']).catch(() => null),
-      this.wtd(['platforms'].concat(refreshPlatforms ? ['--refresh'] : [])).catch(() => []),
+      this.wtd(['platforms'].concat(refreshPlatforms ? ['--refresh'] : [])).then((l) => l.filter((p) => p.kind !== 'peer')).catch(() => []),
       this.wtd(['config', 'platform']).catch(() => ({})),
+      this.wtd(['migrate', 'scan']).catch((e) => ({ error: e.message })),
+      this.wtd(['automation', 'ls']).catch(() => null),
     ]);
-    this.post({ type: 'data', repos, accounts, env, config, custom, update, platforms, platformConfig, daemon: this._daemonState(), usage: this._usage() });
+    identities.load(this._ids());
+    this.post({ type: 'data', repos, accounts, env, config, custom, update, platforms, platformConfig, installs, automation, peers: (this.d.daemon && this.d.daemon.peers) || [], os: process.platform, daemon: this._daemonState(), usage: this._usage() });
   }
+
+  _ids() { return { wtd: (a) => this.wtd(a), post: (m) => this.post(m), exe: () => this.d.wtdExe() }; }
 
   terminal(name, env, command, why) {
     const vscode = this.d.vscode;
@@ -86,7 +92,11 @@ class SettingsPanel {
     const done = (ok, extra) => this.post(Object.assign({ type: 'done', op: m.op, key: m.key, ok }, extra || {}));
     const run = async (args, onLine, after) => {
       try { const r = await this.wtd(args, onLine); done(true, { result: r }); if (after !== false) this.reload(); return r; }
-      catch (e) { done(false, { error: e.message }); return null; }
+      catch (e) {
+        done(false, { error: e.message });
+        if (!m.key) vscode.window.showErrorMessage('Settings: ' + e.message);   // no card to show it on
+        return null;
+      }
     };
     switch (m.op) {
       case 'ready': case 'reload': return this.reload();
@@ -107,6 +117,25 @@ class SettingsPanel {
       }
       case 'platformSet': return run(['config', 'platform'].concat(m.repo ? ['--repo', m.repo] : [], [m.value || '--clear']));
       case 'platformsRefresh': return this.reload(true);
+      case 'boardSet': return run(['board', 'set', m.slug, m.value || '--clear']);
+      case 'baseSet': return run(['repo', 'set-base', m.slug, m.value || '--clear']);
+      case 'reviewFor': return run(['account', 'review-for', m.owner, m.value || '--clear']);
+
+      // --- peers ---
+      case 'peerDetect': return run(['peer', 'detect'], null, false);
+      case 'peerAdd': return run(['peer', 'add', m.name, '--'].concat(m.command));
+      case 'peerRm': return run(['peer', 'rm', m.name]);
+      case 'peerRetry': return run(['peer', 'retry', m.name], null, false);
+
+      // --- worktrees of another install ---
+      case 'migratePick': {
+        const pick = await vscode.window.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, canSelectMany: false,
+          openLabel: 'Migrate from here', title: 'The other install’s folder (it has .wtd and worktrees in it)' });
+        if (!pick || !pick[0]) return done(false, { cancelled: true });
+        return run(['migrate', 'link', pick[0].fsPath]);
+      }
+      case 'migrateLink': return run(['migrate', 'link', m.dir]);
+      case 'migrateUnlink': return run(['migrate', 'unlink', m.dir]);
       case 'repoSetGithub': return run(['repo', 'set-github', m.slug, JSON.stringify(m.github)]);
       case 'repoTest': return run(['repo', 'test-issues', m.slug], null, false);
       case 'projectFields': return run(['repo', 'project-fields', m.owner, String(m.number)], null, false);
@@ -144,6 +173,10 @@ class SettingsPanel {
         return run(['repo', 'set-dir', pick[0].fsPath]);
       }
       case 'reposDirClear': return run(['repo', 'set-dir', '--clear']);
+
+      case 'identity':
+        return identities.onMsg(this._ids(), m, async (name) => await vscode.window.showWarningMessage('Remove the identity "' + name + '"?',
+          { modal: true, detail: 'Its repos are no longer guarded. No repo or login is touched.' }, 'Remove') === 'Remove');
 
       // --- guardrails ---
       case 'guardSave': return run(['repo', 'set-guardrails', m.slug, JSON.stringify(m.value)]);
@@ -186,6 +219,8 @@ class SettingsPanel {
       case 'daemonToggle': this.d.toggleDaemon(m.want); return;
       case 'trayLogon': return run(['tray', '--logon', m.on ? 'on' : 'off']);
       case 'traySpawn': return run(['tray', '--spawn'], null, false);
+
+      case 'autoSet': return run(['automation', 'set', m.name, m.on ? 'on' : 'off']);
 
       // --- updates ---
       case 'updConfig': return run(['update', 'config', m.flag, m.value]);
@@ -292,12 +327,16 @@ function settingsHtml() {
     <div class="ttl">Settings</div>
     <a data-to="repos"><i class="codicon codicon-repo"></i>Repositories</a>
     <a data-to="accounts"><i class="codicon codicon-account"></i>Accounts</a>
+    <a data-to="migrate"><i class="codicon codicon-history"></i>Migrate</a>
     <a data-to="defaults"><i class="codicon codicon-settings"></i>Defaults</a>
+    <a data-to="identities"><i class="codicon codicon-person"></i>Identities</a>
     <a data-to="guardrails"><i class="codicon codicon-shield"></i>PR guardrails</a>
     <a data-to="custom"><i class="codicon codicon-extensions"></i>Customizations</a>
     <a data-to="platforms"><i class="codicon codicon-vm"></i>Platforms</a>
+    <a data-to="peers"><i class="codicon codicon-remote"></i>Other side</a>
     <a data-to="github"><i class="codicon codicon-github"></i>GitHub</a>
-    <a data-to="daemon"><i class="codicon codicon-server-process"></i>Daemon &amp; tray</a>
+    <a data-to="automation"><i class="codicon codicon-zap"></i>Automation</a>
+    <a data-to="daemon"><i class="codicon codicon-server-process"></i>Daemon<span id="navTray"> &amp; tray</span></a>
     <a data-to="updates"><i class="codicon codicon-cloud-download"></i>Updates</a>
   </nav>
   <main id="main"><div class="empty"><i class="codicon codicon-loading spin"></i> Loading…</div></main>
@@ -373,6 +412,10 @@ function settingsHtml() {
           + opts.map(o=>'<option'+(src.onStart===o?' selected':'')+'>'+esc(o)+'</option>').join('')+'</select><div class="help">Move the card to this column when a session starts on it (needs the project scope).</div></div></div>';
       } else if(fields){ h += '<div class="note warn">'+ico('warning')+'<div>This project has no single-select fields to use as columns.</div></div>'; }
     }
+    const cfg=D.config||{}, sr=ui.results['set:'+r.slug];
+    h = '<div class="row"><label class="k">Base branch</label><div class="v"><input type="text" data-act="baseSet" data-slug="'+esc(r.slug)+'" value="'+esc((cfg.bases||{})[r.slug]||'')+'" placeholder="'+esc(r.default_branch||'the remote’s default')+'"><div class="help">New worktrees start from it and reviews compare with it.</div></div></div>'
+      + '<div class="row"><label class="k">Sidebar board</label><div class="v"><input type="text" data-act="boardSet" data-slug="'+esc(r.slug)+'" value="'+esc((cfg.boards||{})[r.slug]||'')+'" placeholder="project:owner/12, or todo, doing, done"><div class="help">Groups this repo’s worktrees in the sidebar by a GitHub project’s Status, or by columns of your own. Saved when you leave the field.</div>'
+      + (sr?'<div class="note err">'+ico('error')+'<div>'+sr.html+'</div></div>':'')+'</div></div>' + h;
     const res = ui.results[k];
     if(res) h += '<div class="note '+(res.ok?'ok':'err')+'">'+ico(res.ok?'pass':'error')+'<div>'+res.html+'</div></div>';
     h += '<div style="display:flex;gap:6px;margin-top:6px">'
@@ -557,11 +600,40 @@ function settingsHtml() {
       + '</select><div class="help">'+help+'</div></div></div>';
     return sel('dev','New sessions','The login new agent sessions run under — Claude or Codex (you can still pick another per session).',true)
       + sel('review','Reviews','The reviewer and skeptic bill here.',false)
-      + sel('assistant','Assistant','The fleet assistant session.',false);
+      + sel('assistant','Assistant','The fleet assistant session.',false)
+      + reviewOwners(accts);
+  }
+  function repoOwner(url){ const m=String(url||'').match(/^(?:[a-z+]+:\\/\\/[^\\/]+\\/|[^\\/:]+:)([^\\/]+)\\/./); return m?m[1]:''; }
+  // whose code goes to which login: a repo's reviews follow the owner in its remote URL
+  function reviewOwners(accts){
+    const rules=(D.config||{}).reviewAccounts||{};
+    const byName={}; Object.keys(rules).concat((Array.isArray(D.repos)?D.repos:[]).map(r=>repoOwner(r.url)).filter(Boolean)).forEach(o=>{ byName[o.toLowerCase()]=byName[o.toLowerCase()]||o; });
+    const owners=Object.values(byName).sort();
+    if(!owners.length) return '';
+    return '<h3>'+ico('eye')+' Reviews by repo owner</h3><div class="help">Keeps one owner’s code away from another login. Once any owner is set, a repo without a known owner is reviewed on the default login.</div>'
+      + owners.map(o=>{ const key=Object.keys(rules).find(k=>k.toLowerCase()===o.toLowerCase()), cur=key?rules[key]:'';
+        return '<div class="row"><label class="k mono">'+esc(o)+'</label><div class="v"><select data-act="reviewFor" data-owner="'+esc(key||o)+'"><option value="">The Reviews login above</option>'
+          + accts.filter(a=>a.provider==='claude').map(a=>'<option value="'+esc(a.name)+'"'+(a.name===cur?' selected':'')+(a.logged_in?'':' disabled')+'>'+esc(a.name)+(a.email?' ('+esc(a.email)+')':'')+'</option>').join('')
+          + '</select></div></div>'; }).join('');
+  }
+
+  // ---------- Migrate ----------
+  function migrateSection(){
+    const s=D.installs||{}, res=ui.results.migrate, b=busy('migrate');
+    if(s.error) return '<div class="note err">'+ico('error')+'<div>'+esc(s.error)+'</div></div>';
+    const card=(i,linked)=>'<div class="card"><div class="hd"><div class="ico">'+ico('history')+'</div><div class="main"><div class="name mono">'+esc(i.path)+(linked?'<span class="chip ok">'+ico('pass')+'migrated</span>':'')+'</div>'
+      + '<div class="sub">'+i.active+' active, '+i.archived+' archived · '+Object.entries(i.repos||{}).map(([r,n])=>esc(r)+' '+n).join(' · ')+'</div></div><div class="acts">'
+      + (linked?'<button class="secondary" data-act="migrateUnlink" data-dir="'+esc(i.path)+'"'+(b?' disabled':'')+'>Undo</button>'
+               :'<button class="primary" data-act="migrateLink" data-dir="'+esc(i.path)+'"'+(b?' disabled':'')+'>'+ico(b?'loading':'arrow-right',b?'spin':'')+'Migrate</button>')+'</div></div></div>';
+    return (s.linked||[]).map(i=>card(i,true)).join('')+(s.found||[]).map(i=>card(i,false)).join('')
+      + (res?'<div class="note '+(res.ok?'ok':'err')+'">'+ico(res.ok?'pass':'error')+'<div>'+res.html+'</div></div>':'')
+      + '<button class="secondary" data-act="migratePick"'+(b?' disabled':'')+'>'+ico('folder-opened')+'Choose another folder…</button>'
+      + '<div class="help">Worktrees stay in the folder they are in, because Claude files each conversation under it; they open here with their history, notes and ticket, and archived ones are under “Reopen Archived Worktree…”. Boards, base branches and the repos folder come along if you haven’t set your own. The other install keeps working: close a session there before opening it here.</div>';
   }
 
   // ---------- Platforms ----------
-  function platformLabel(p){ return p.kind==='wsl'?'WSL · '+p.distro:'Windows'; }
+  const HOST=D=>D&&D.os!=='win32'?'Linux':'Windows';
+  function platformLabel(p){ return p.kind==='wsl'?'WSL · '+p.distro:p.kind==='linux'?'Linux':'Windows'; }
   function platformOptions(cur, first){
     const list=Array.isArray(D.platforms)?D.platforms:[];
     const opts=(first?[first]:[]).concat(list.map(p=>[p.id, platformLabel(p)+(p.ok?'':' — not ready')]));
@@ -570,7 +642,7 @@ function settingsHtml() {
   }
   function platformsSection(){
     const list=Array.isArray(D.platforms)?D.platforms:[];
-    const pc=D.platformConfig||{}, global=pc.default_platform||'windows', own=pc.repos||{};
+    const pc=D.platformConfig||{}, global=pc.default_platform||HOST(D).toLowerCase(), own=pc.repos||{};
     const repos=Array.isArray(D.repos)?D.repos:[];
     const status=list.map(p=>'<div class="row"><label class="k">'+ico(p.kind==='wsl'?'terminal-linux':'window')+esc(platformLabel(p))+'</label><div class="v">'
       + (p.ok?'<span class="chip ok">'+ico('pass')+'ready</span>':'<span class="chip warn">'+ico('warning')+'not ready</span>')
@@ -578,21 +650,38 @@ function settingsHtml() {
       + ' <span class="muted">'+['git','claude','codex'].map(t=>(p.tools&&p.tools[t]?'✓ ':'✗ ')+t).join(' · ')+'</span>'
       + ((p.hints||[]).length?'<div class="help">'+p.hints.map(esc).join('<br>')+'</div>':'')+'</div></div>').join('');
     return '<div class="card"><div class="hd"><div class="ico">'+ico('vm')+'</div><div class="main"><div class="name">Detected</div>'
-      + '<div class="sub">From <span class="mono">wtd platforms</span>: Windows plus each WSL distro, with the tools a session needs inside it.</div></div><div class="acts">'
+      + '<div class="sub">From <span class="mono">wtd platforms</span>: '+(HOST(D)==='Linux'?'this machine':'Windows plus each WSL distro')+', with the tools a session needs inside it.</div></div><div class="acts">'
       + '<button class="icon" title="Detect again" data-act="platformsRefresh">'+ico('refresh')+'</button></div></div>'
       + '<div class="body">'+(list.length?status:'<div class="empty">Couldn’t detect platforms.</div>')+'</div></div>'
       + '<div class="card"><div class="hd"><div class="ico">'+ico('settings')+'</div><div class="main"><div class="name">Defaults for new worktrees</div>'
-      + '<div class="sub">New Session preselects: the repo’s default, else the global default, else Windows. An existing worktree keeps its platform.</div></div></div><div class="body">'
+      + '<div class="sub">New Session preselects: the repo’s default, else the global default, else '+HOST(D)+'. An existing worktree keeps its platform.</div></div></div><div class="body">'
       + '<div class="row"><label class="k">Global default</label><div class="v"><select data-act="platformSet">'+platformOptions(global)+'</select></div></div>'
       + repos.map(r=>'<div class="row"><label class="k mono">'+esc(r.slug)+'</label><div class="v"><select data-act="platformSet" data-repo="'+esc(r.slug)+'">'
-          + platformOptions(own[r.slug]||'', ['', 'Global default ('+(global==='windows'?'Windows':global)+')'])+'</select></div></div>').join('')
+          + platformOptions(own[r.slug]||'', ['', 'Global default ('+(/^(windows|linux)$/.test(global)?HOST(D):global)+')'])+'</select></div></div>').join('')
       + '</div></div>';
+  }
+
+  // ---------- Peers ----------
+  function peersSection(){
+    const l=D.peers||[], res=ui.results.peers, b=busy('peers'), dis=b?' disabled':'';
+    const STATE={connected:['ok','pass','connected'],connecting:['','loading','connecting…'],offline:['','debug-disconnect','not connected'],unusable:['warn','warning','can’t be used']};
+    const card=p=>{ const s=STATE[p.state]||STATE.offline; return '<div class="card"><div class="hd"><div class="ico">'+ico(p.platform==='windows'?'window':'terminal-linux')+'</div><div class="main"><div class="name">'+esc(p.name)
+      + '<span class="chip '+s[0]+'">'+ico(s[1],p.state==='connecting'?'spin':'')+s[2]+'</span>'+(p.state==='connected'?'<span class="chip">'+p.worktrees+' worktree'+(p.worktrees===1?'':'s')+'</span>':'')+'</div>'
+      + '<div class="sub" title="'+esc((p.command||[]).join(' '))+'">'+(p.detail?esc(p.detail):'<span class="mono">'+esc(p.dev_root||(p.command||[]).join(' '))+'</span>'+(p.version?' · '+esc(p.version):''))+'</div></div><div class="acts">'
+      + (p.state==='connected'?'':'<button class="secondary" data-act="peerRetry" data-n="'+esc(p.name)+'">'+ico('plug')+'Connect</button>')
+      + '<button class="icon danger" title="Remove" data-act="peerRm" data-n="'+esc(p.name)+'"'+dis+'>'+ico('trash')+'</button></div></div></div>'; };
+    const found=(ui.peersFound||[]).filter(f=>!f.added&&!l.some(p=>p.name===f.name));
+    return l.map(card).join('')
+      + found.map((f,i)=>'<div class="card"><div class="hd"><div class="ico">'+ico('search')+'</div><div class="main"><div class="name">'+esc(f.name)+'<span class="chip">found</span></div><div class="sub mono">'+esc(f.command.join(' '))+'</div></div><div class="acts"><button class="primary" data-act="peerAdd" data-i="'+i+'"'+dis+'>'+ico('add')+'Add</button></div></div></div>').join('')
+      + (res?'<div class="note '+(res.ok?'ok':'err')+'"><div>'+res.html+'</div></div>':'')
+      + '<button class="secondary" data-act="peerDetect"'+dis+'>'+ico(b?'loading':'search',b?'spin':'')+'Look for one</button>'
+      + '<div class="help">Its worktrees join the roster with a badge. Only the command shown is run, and nothing listens on the network. Removing it here changes nothing on its side. CPU and memory stay per side.</div>';
   }
 
   // ---------- GitHub ----------
   function githubSection(){
     const g=D.env.github||{};
-    if(!g.installed) return '<div class="note warn">'+ico('warning')+'<div>The GitHub CLI isn’t installed: <span class="mono">winget install GitHub.cli</span></div></div>';
+    if(!g.installed) return '<div class="note warn">'+ico('warning')+'<div>The GitHub CLI isn’t installed: <span class="mono">'+(HOST(D)==='Linux'?'see cli.github.com':'winget install GitHub.cli')+'</span></div></div>';
     if(!g.logged_in) return '<div class="note warn">'+ico('github')+'<div>Not logged in to GitHub. Issue pickers need it.</div></div><button class="primary" data-act="ghLogin">'+ico('sign-in')+'Log in to GitHub</button>';
     return '<div class="card"><div class="hd"><div class="ico">'+ico('github')+'</div><div class="main"><div class="name">'+esc(g.login)+'<span class="chip ok">'+ico('pass')+'logged in</span>'
       + (g.has_project_scope?'<span class="chip ok">project access</span>':'<span class="chip warn">no project access</span>')+'</div>'
@@ -605,17 +694,30 @@ function settingsHtml() {
   // ---------- Daemon & tray ----------
   function daemonSection(){
     const d=D.daemon||{};
-    if(!d.installed) return '<div class="note warn">'+ico('warning')+'<div>wtd.exe isn’t installed — run the WorkTreeDev installer, or <span class="mono">install.sh</span> from a checkout (needs Rust).</div></div>';
+    if(!d.installed) return '<div class="note warn">'+ico('warning')+'<div>wtd isn’t installed — run the WorkTreeDev installer, or <span class="mono">install.sh</span> from a checkout (needs Rust).</div></div>';
     return '<div class="card"><div class="hd"><div class="ico">'+ico('server-process')+'</div><div class="main"><div class="name">Daemon'
       + (d.running?'<span class="chip ok">'+ico('circle-filled')+'running</span>':'<span class="chip">'+ico('circle-outline')+'stopped</span>')+'</div>'
-      + '<div class="sub">Live status, git state, usage and metrics. It never starts by itself; sessions keep running when it stops.</div></div><div class="acts">'
+      + '<div class="sub">Live status, git state, usage and metrics. It never starts by itself. Stopping it ends the sessions it hosts; they resume when you reopen them.</div></div><div class="acts">'
       + (d.running?'<button class="secondary" data-act="daemon" data-v="0">'+ico('debug-stop')+'Stop</button>':'<button class="primary" data-act="daemon" data-v="1">'+ico('play')+'Start</button>')
       + '</div></div></div>'
-      + '<div class="card"><div class="hd"><div class="ico">'+ico('pulse')+'</div><div class="main"><div class="name">Tray icon</div>'
+      + (HOST(D)==='Linux'?'':'<div class="card"><div class="hd"><div class="ico">'+ico('pulse')+'</div><div class="main"><div class="name">Tray icon</div>'
       + '<div class="sub">Start/stop the daemon and jump to this window from the notification area.</div></div><div class="acts">'
       + '<button class="secondary" data-act="traySpawn">'+ico('eye')+'Show icon</button></div></div>'
       + '<div class="body"><label class="toggle"><input type="checkbox" data-act="trayLogon"'+(D.env.tray_logon?' checked':'')+'> Start the tray icon when I sign in to Windows</label>'
-      + '<div class="help">Only the icon starts — not the daemon. New icons land in the taskbar’s ^ overflow; drag it onto the taskbar to keep it visible.</div></div></div>';
+      + '<div class="help">Only the icon starts — not the daemon. New icons land in the taskbar’s ^ overflow; drag it onto the taskbar to keep it visible.</div></div></div>');
+  }
+
+  // ---------- Automation ----------
+  function automationSection(){
+    const s=D.automation;
+    if(!s) return '<div class="empty">Unavailable: this needs a newer wtd.</div>';
+    const row=(key,label,help)=>'<label class="toggle"><input type="checkbox" data-act="autoSet" data-name="'+key+'"'+(s[key]?' checked':'')+'> '+label+'</label><div class="help">'+help+'</div>';
+    return '<div class="card"><div class="body">'
+      + row('doneOnMerge','Mark a worktree done when its PR is merged','Checks GitHub every few minutes. Leaves it alone if it is working or on hold, or has uncommitted changes or newer commits. Nothing is archived or deleted.')
+      + row('resumeAfterLimit','Continue sessions after a usage limit resets','A minute or two after the reset, sends “continue where you left off” to each Claude session the limit stopped. <b>This uses your quota while you may be away.</b> Skipped if you typed in the session, or it is waiting for an answer. The row shows when it will happen.')
+      + row('dailyLog','Keep a daily log','Your commits, PRs, tickets and finished worktrees, per day. Stays on this machine. Open it with <span class="mono">wtd daylog</span> or Daily log in the panel’s … menu.')
+      + row('dailyLogSummaries','Have Claude sum up each finished day','Sends that day’s log to Claude (Haiku), which uses your quota. Only for repo owners with their own login under Defaults → Reviews, and only through that login.')
+      + '</div></div>';
   }
 
   // ---------- Updates ----------
@@ -655,14 +757,19 @@ function settingsHtml() {
     document.getElementById('main').innerHTML =
         section('repos','repo','Repositories','Each repo is cloned once; worktrees branch off it. Link a repo to GitHub to pick issues when starting a session.',
           (D.repos&&D.repos.error?'<div class="note err">'+esc(D.repos.error)+'</div>':'')+reposDirCard()+(repos.length?repos.map(repoCard).join(''):'<div class="empty">No repositories yet.</div>')+addRepoCard())
+      + section('identities','person','Identities','Keep git identities apart, e.g. personal and work: commits and pushes that would mix them are refused, and each session gets its owner’s email and logins. Off until you add one.', identitiesHtml())
       + section('guardrails','shield','PR guardrails','Checks a worktree must pass before it can be marked PR-ready (<span class="mono">agent pr</span> / <span class="mono">/pr</span>), and branches nothing may push. Enforced by wtd and a git pre-push hook — not just instructions to the agent.', guardrailsSection())
       + section('custom','extensions','Customizations','Presets for Claude and Codex (skills, subagents, commands, rules, tools, CLAUDE.md / AGENTS.md and hooks) for every worktree, one repo’s, or one platform’s. Kept in <span class="mono">.wtd/custom</span> (yours, not in git) and applied each time a session opens.', customSection())
       + section('accounts','account','Accounts','Claude and Codex logins. Usage and billing follow the account a session runs under.', accountsSection())
       + section('defaults','settings','Defaults','Which login each kind of work uses unless you choose otherwise.', defaultsSection())
+      + section('migrate','history','Migrate','Bring over the worktrees and history of another install on this machine.', migrateSection())
       + section('platforms','vm','Platforms','Run a worktree on Windows or inside a WSL distro (its own clone in the distro’s filesystem). Pick per session in New Session; set the defaults here.', platformsSection())
+      + section('peers','remote','Other side','A second WorkTreeDev on this machine (Windows from WSL, or a WSL distro from Windows), managed from here too.', peersSection())
       + section('github','github','GitHub','Used to list issues and project items in New Session.', githubSection())
-      + section('daemon','server-process','Daemon & tray','', daemonSection())
+      + section('automation','zap','Automation','What the daemon does by itself while it runs.', automationSection())
+      + section('daemon','server-process',HOST(D)==='Linux'?'Daemon':'Daemon & tray','', daemonSection())
       + section('updates','cloud-download','Updates','', updatesSection());
+    document.getElementById('navTray').hidden=HOST(D)==='Linux';
     document.scrollingElement.scrollTop=scroll;
     if(focusId){ const el=document.getElementById(focusId); if(el){ el.focus(); if(el.setSelectionRange) el.setSelectionRange(el.value.length, el.value.length); } }
     spy();
@@ -689,6 +796,9 @@ function settingsHtml() {
     const t=e.target;
     if(t.dataset.act==='role') send({op:'roleSet', role:t.dataset.role, target:t.value});
     else if(t.dataset.act==='platformSet') send({op:'platformSet', repo:t.dataset.repo||null, value:t.value});
+    else if(t.dataset.act==='boardSet'||t.dataset.act==='baseSet'){ delete ui.results['set:'+t.dataset.slug]; send({op:t.dataset.act, key:'set:'+t.dataset.slug, slug:t.dataset.slug, value:t.value.trim()}); }
+    else if(t.dataset.act==='reviewFor') send({op:'reviewFor', owner:t.dataset.owner, value:t.value});
+    else if(t.dataset.act==='autoSet') send({op:'autoSet', name:t.dataset.name, on:t.checked});
     else if(t.dataset.act==='trayLogon') send({op:'trayLogon', on:t.checked});
     else if(t.dataset.act==='updAuto') send({op:'updConfig', flag:'--auto', value:t.checked?'on':'off'});
     else if(t.dataset.act==='updChannel') send({op:'updConfig', flag:'--channel', value:t.value});
@@ -716,7 +826,7 @@ function settingsHtml() {
     const n=e.target.closest('[data-to]'); if(n){ document.getElementById(n.dataset.to).scrollIntoView({behavior:'smooth'}); return; }
     const b=e.target.closest('[data-act]'); if(!b||b.disabled) return;
     const a=b.dataset.act, k=b.dataset.k;
-    if(a==='role'||a==='trayLogon'||a==='updAuto'||a==='updChannel'||a==='updLive'||a==='customAddRepo'||a==='customAddPlatform'||a==='customDisable'||a==='platformSet') return;   // handled on change
+    if(a==='role'||a==='autoSet'||a==='trayLogon'||a==='updAuto'||a==='updChannel'||a==='updLive'||a==='customAddRepo'||a==='customAddPlatform'||a==='customDisable'||a==='platformSet'||a==='boardSet'||a==='baseSet'||a==='reviewFor') return;   // handled on change
     if(a==='toggle'){ ui.open[k]=!ui.open[k]; render(); }
     else if(a==='kind'){ const f=ui.forms[k]; const v=b.dataset.v; const slug=k.slice(5); const r=D.repos.find(x=>x.slug===slug)||{};
       f.issueSource = v==='none'?null:(v==='repo'?{kind:'repo',repo:(f.repo||r.github_detected||''),labels:[],assignee:''}:{kind:'project'});
@@ -748,6 +858,10 @@ function settingsHtml() {
     else if(a==='updApply') send({op:'updApply'});
     else if(a==='reposDirPick') send({op:'reposDirPick'});
     else if(a==='reposDirClear') send({op:'reposDirClear'});
+    else if(a==='migrateLink'||a==='migrateUnlink'||a==='migratePick'){ ui.busy.migrate=true; delete ui.results.migrate; render(); send({op:a, key:'migrate', dir:b.dataset.dir}); }
+    else if(a==='peerRetry') send({op:'peerRetry', key:'peers', name:b.dataset.n});
+    else if(a==='peerDetect'||a==='peerRm'||a==='peerAdd'){ const f=a==='peerAdd'?(ui.peersFound||[]).filter(f=>!f.added&&!(D.peers||[]).some(p=>p.name===f.name))[+b.dataset.i]:{name:b.dataset.n};
+      ui.busy.peers=true; delete ui.results.peers; render(); send({op:a, key:'peers', name:f.name, command:f.command}); }
     else if(a==='platformsRefresh') send({op:'platformsRefresh'});
     else if(a==='grSave'){ delete ui.results[k]; send({op:'guardSave', key:k, slug:b.dataset.slug, value:grValue(ui.forms[k])}); }
     else if(a==='grReset'){ delete ui.forms[k]; delete ui.results[k]; send({op:'guardSave', key:k, slug:b.dataset.slug, value:null}); }
@@ -759,7 +873,7 @@ function settingsHtml() {
   });
 
   // nav highlight follows scroll
-  function spy(){ const ids=['repos','guardrails','custom','accounts','defaults','platforms','github','daemon','updates']; let cur=ids[0];
+  function spy(){ const ids=['repos','identities','guardrails','custom','accounts','defaults','migrate','platforms','peers','github','automation','daemon','updates']; let cur=ids[0];
     for(const id of ids){ const s=document.getElementById(id); if(s && s.getBoundingClientRect().top<120) cur=id; }
     document.querySelectorAll('nav a').forEach(a=>a.classList.toggle('on', a.dataset.to===cur)); }
   window.addEventListener('scroll', spy, {passive:true});
@@ -770,7 +884,7 @@ function settingsHtml() {
       // fresh server state for collapsed cards; an open form keeps its unsaved edits across reloads
       Object.keys(ui.forms).forEach(k=>{ if((k.startsWith('repo:') && k!=='repo:+' || k.startsWith('gr:')) && !ui.open[k]) delete ui.forms[k]; });
       render(); }
-    else if(m.type==='live'){ if(D){ D.daemon=m.daemon; D.usage=m.usage; if(m.update) D.update=m.update; render(); } }
+    else if(m.type==='live'){ if(D){ D.daemon=m.daemon; D.usage=m.usage; if(m.peers) D.peers=m.peers; if(m.update) D.update=m.update; render(); } }
     else if(m.type==='log'){ (ui.logs[m.key]=ui.logs[m.key]||[]).push(m.line); if(ui.logs[m.key].length>200) ui.logs[m.key].shift();
       render(); }
     else if(m.type==='done'){
@@ -792,13 +906,22 @@ function settingsHtml() {
         else { ui.fields[k]=(m.result&&m.result.fields)||[]; const s=ui.forms[k].issueSource; if(!s.statusField){ const f=ui.fields[k].find(x=>/status/i.test(x.name))||ui.fields[k][0]; if(f) s.statusField=f.name; } delete ui.results[k]; } }
       else if(m.op==='guardSave'){ ui.results[k]=m.ok?{ok:true,html:'Saved.'}:{ok:false,html:esc(m.error)}; if(m.ok) delete ui.forms[k]; }
       else if(m.op==='customApply'){ ui.busy[k]=false; }
+      else if(k==='peers'){ if(m.op!=='peerRetry') ui.busy.peers=false;
+        if(!m.ok) ui.results.peers={ok:false,html:esc(m.error)};
+        else if(m.op==='peerDetect'){ ui.peersFound=m.result||[]; if(!ui.peersFound.some(f=>!f.added)) ui.results.peers={ok:true,html:ui.peersFound.length?'Nothing new found.':'None found. If it is installed somewhere else, add it in a terminal: <span class="mono">wtd peer add name -- path/to/wtd bridge --start</span>'}; }
+        else if(m.op==='peerAdd'&&m.result&&!m.result.ok) ui.results.peers={ok:false,html:'Added, but it doesn’t answer yet: '+esc(m.result.error)}; }
+      else if(k==='migrate'){ ui.busy.migrate=false; const r=m.result||{}, miss=r.missing_repos||[];
+        if(!m.ok) ui.results.migrate=m.cancelled?null:{ok:false,html:esc(m.error)};
+        else ui.results.migrate={ok:true,html:m.op==='migrateUnlink'?'Undone. Its worktrees are untouched.':'Migrated '+r.active+' active and '+r.archived+' archived worktrees.'+(miss.length?' Add these repos before opening theirs: '+miss.map(esc).join(', ')+'.':'')}; }
+      else if((m.op==='boardSet'||m.op==='baseSet')&&!m.ok) ui.results[k]={ok:false,html:esc(m.error)};
       else if(m.op==='reposDirPick'||m.op==='reposDirClear'){ if(!m.ok&&!m.cancelled) ui.results['repo:+']={ok:false,html:esc(m.error)}; }
       else if(m.op==='accountAdd'){ ui.results[k]=m.ok?{ok:true,html:'Created — finish signing in in the terminal that just opened.'}:{ok:false,html:esc(m.error)}; if(m.ok) ui.forms['acct:+']={provider:ui.forms['acct:+'].provider}; }
       render();
     }
   });
+  const identitiesHtml = __IDENTITIES__(esc, ico, send, render, () => (Array.isArray(D&&D.accounts)?D.accounts:[]).filter(a=>a.provider==='claude').map(a=>a.name));
   send({op:'ready'});
-</script></body></html>`;
+</script></body></html>`.replace('__IDENTITIES__', () => identities.pageScript());
 }
 
 module.exports = { SettingsPanel, settingsHtml };

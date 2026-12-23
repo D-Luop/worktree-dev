@@ -150,7 +150,12 @@ if [ -f "$SETTINGS" ]; then
   cp "$SETTINGS" "$SETTINGS.bak"
   echo "    backed up to $SETTINGS.bak"
   tmp=$(mktemp)
-  jq -s '.[0] as $cur | .[1] as $tmpl | $cur + {hooks: (($cur.hooks // {}) + $tmpl.hooks)}' \
+  # plan-hint.sh no longer ships: take an older install's entry out rather than leave it dangling
+  jq -s '.[0] as $cur | .[1] as $tmpl
+     | (($cur.hooks // {}) | with_entries(
+         if (.value | tostring | contains(".wtd/hooks/plan-hint.sh"))
+         then .value |= map(select(tostring | contains(".wtd/hooks/plan-hint.sh") | not)) | select(.value != []) else . end)) as $kept
+     | $cur + {hooks: ($kept + $tmpl.hooks)}' \
      "$SETTINGS" "$HOOKS_RENDERED" > "$tmp"
   mv "$tmp" "$SETTINGS"
   echo "    merged (existing non-status hooks preserved)"

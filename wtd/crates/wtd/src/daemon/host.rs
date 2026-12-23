@@ -8,6 +8,7 @@
 //! Detach = close the connection; the session keeps running.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 
 use anyhow::{bail, Context, Result};
@@ -34,6 +35,9 @@ pub enum HostEvent {
 pub struct Hosted {
     pub pty: Arc<Pty>,
     pub tx: broadcast::Sender<HostEvent>,
+    pub typing: super::resume::Typing,
+    /// Unix seconds.
+    pub last_output: Arc<AtomicI64>,
 }
 
 pub fn frame(t: u8, payload: &[u8]) -> Vec<u8> {
@@ -98,6 +102,8 @@ pub fn open(d: &Arc<Daemon>, method: &str, p: &Value) -> Result<(Arc<Hosted>, Va
     let tx_exit = tx.clone();
     let d_exit = d.clone();
     let wt_exit = wt.clone();
+    let last_output = Arc::new(AtomicI64::new(0));
+    let printed = last_output.clone();
     let pty = Pty::spawn(
         &PathBuf::from(&sp.exe),
         &sp.args,
@@ -107,7 +113,8 @@ pub fn open(d: &Arc<Daemon>, method: &str, p: &Value) -> Result<(Arc<Hosted>, Va
         sp.rows,
         &wt.replace('/', "_"),
         move |b| {
-            let _ = tx_out.send(HostEvent::Data(Arc::new(b.to_vec())));
+            printed.store(now(), Ordering::Relaxed);
+            tx_out.send(HostEvent::Data(Arc::new(b.to_vec()))).is_ok()
         },
         move |code| {
             let _ = tx_exit.send(HostEvent::Exit(code));
@@ -115,7 +122,7 @@ pub fn open(d: &Arc<Daemon>, method: &str, p: &Value) -> Result<(Arc<Hosted>, Va
         },
     )?;
     eprintln!("[{}] hosted {} for {wt} (pid {})", now(), sp.program.as_deref().unwrap_or("?"), pty.pid);
-    let hosted = Arc::new(Hosted { pty: pty.clone(), tx });
+    let hosted = Arc::new(Hosted { pty: pty.clone(), tx, typing: Default::default(), last_output });
     {
         // (a brand-new worktree the scanner hasn't seen yet gets its liveness on the next rescan)
         let mut inner = d.lock();
@@ -128,6 +135,9 @@ pub fn open(d: &Arc<Daemon>, method: &str, p: &Value) -> Result<(Arc<Hosted>, Va
             hosted: Some(hosted.clone()),
         });
         d.refresh_liveness(&mut inner, &wt);
+    }
+    if let Some(by) = p.get("started_by").and_then(Value::as_str) {
+        let _ = d.tx.send(wtd_core::protocol::Push::Started { id: wt.clone(), by: by.into() });
     }
     // queued messages for this worktree: deliver once the agent is up and waiting (not mid-boot)
     let d_msg = d.clone();
@@ -216,6 +226,7 @@ pub async fn attach(
         }
         match hdr[0] {
             F_DATA => {
+                hosted.typing.note(&payload);
                 if hosted.pty.size() != size {
                     hosted.pty.resize(size.0, size.1);
                 }
@@ -261,15 +272,15 @@ mod tests {
     // must get the console at its own size, or it renders output laid out for the other's width.
     #[tokio::test(flavor = "multi_thread")]
     async fn input_claims_the_console_for_its_terminal_size() {
-        let cmd = PathBuf::from(std::env::var("ComSpec").unwrap_or_else(|_| r"C:\Windows\System32\cmd.exe".into()));
+        let (cmd, args) = if cfg!(windows) { ("cmd.exe", vec!["/k".to_string()]) } else { ("cat", vec![]) };
         let env: Vec<(String, String)> = std::env::vars().collect();
         let (tx, _) = broadcast::channel(256);
         let tx_out = tx.clone();
-        let pty = Pty::spawn(&cmd, &["/k".into()], &std::env::temp_dir(), &env, 100, 30, "test-claim", move |b| {
-            let _ = tx_out.send(HostEvent::Data(Arc::new(b.to_vec())));
+        let pty = Pty::spawn(&PathBuf::from(cmd), &args, &std::env::temp_dir(), &env, 100, 30, "test-claim", move |b| {
+            tx_out.send(HostEvent::Data(Arc::new(b.to_vec()))).is_ok()
         }, |_| {})
         .unwrap();
-        let hosted = Arc::new(Hosted { pty: pty.clone(), tx });
+        let hosted = Arc::new(Hosted { pty: pty.clone(), tx, typing: Default::default(), last_output: Default::default() });
         let (out, _out_rx) = mpsc::unbounded_channel();
         let (mut a, a_rd) = tokio::io::duplex(4096);
         let (mut b, b_rd) = tokio::io::duplex(4096);

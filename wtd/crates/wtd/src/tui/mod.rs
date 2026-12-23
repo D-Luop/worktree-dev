@@ -25,7 +25,7 @@ use wtd_core::status::Status;
 
 use crate::changes::{self, FileDiff, Summary};
 use crate::client::Client;
-use crate::{new, paths, repos, win};
+use crate::{new, paths, repos, sys};
 use session::Session;
 
 const ACCENT: Color = Color::Rgb(0x4a, 0xa3, 0xff);
@@ -150,9 +150,10 @@ fn rank(s: Status) -> u8 {
         Status::Input | Status::Limited => 0,
         Status::Working => 1,
         Status::Reviewing => 2,
-        Status::Pr => 3,
+        Status::Pr | Status::Ir => 3,
         Status::None | Status::Stopped => 4,
         Status::Done => 5,
+        Status::Hold => 6,
     }
 }
 
@@ -163,7 +164,9 @@ fn glyph(w: &Worktree) -> (&'static str, Color) {
         Status::Limited => ("⚠", Color::Rgb(0xff, 0x8c, 0x00)),
         Status::Reviewing => ("◆", Color::Magenta),
         Status::Pr => ("◇", Color::Cyan),
+        Status::Ir => ("✓", Color::Yellow),
         Status::Done => ("✓", Color::Green),
+        Status::Hold => ("⏹", Color::DarkGray),
         Status::Stopped => ("■", Color::Red),
         Status::None => (if w.live { "○" } else { "·" }, Color::DarkGray),
     }
@@ -251,6 +254,10 @@ impl App {
             self.focus = Focus::Main;
             return;
         }
+        if w.unreachable {
+            self.status = format!("{} isn't connected (`wtd peer ls` says why)", w.peer.as_deref().unwrap_or("its side"));
+            return;
+        }
         if w.live && !w.hosted {
             self.status = format!("{} runs in another terminal (not hosted by the daemon) — open it there", w.id);
             return;
@@ -266,7 +273,7 @@ impl App {
         self.status = format!("starting {id}…");
         let (tx, dev, slug, name) = (self.bg_tx.clone(), self.dev.clone(), slug.to_string(), name.to_string());
         std::thread::spawn(move || {
-            let out = win::no_window(Command::new(paths::wtd_exe()).args(["agent", &slug, &name]))
+            let out = sys::no_window(Command::new(paths::wtd_exe()).args(["agent", &slug, &name]))
                 .current_dir(&dev).env("WTD_DETACH", "1").stdin(Stdio::null()).output();
             let err = match out {
                 Ok(o) if o.status.success() => None,
@@ -278,6 +285,14 @@ impl App {
     }
 
     fn show_changes(&mut self, w: &Worktree) {
+        if w.path.is_empty() {
+            self.status = format!("{}'s files can't be reached from here", w.id);
+            return;
+        }
+        if w.peer.is_some() && w.platform != wtd_core::model::Platform::host() {
+            self.status = format!("for its changes, run: wtd changes {}", w.id); // its own git reads it right
+            return;
+        }
         let wt = PathBuf::from(&w.path);
         self.changes = Some(ChangesView { id: w.id.clone(), summary: changes::summary(&wt), wt, sel: 0, files: vec![], shown: None, scroll: (0, 0), focus_diff: false, loaded: Instant::now() });
         self.view = View::Changes;
@@ -424,7 +439,7 @@ impl App {
             },
             Form::ConfirmStop(id) => {
                 if matches!(k.code, KeyCode::Char('y') | KeyCode::Char('Y')) {
-                    let _ = win::no_window(Command::new(paths::wtd_exe()).args(["stop", &id])).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+                    let _ = sys::no_window(Command::new(paths::wtd_exe()).args(["stop", &id])).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
                     self.status = format!("stopped {id}");
                     if self.session.as_ref().is_some_and(|s| s.id == id) {
                         self.session = None;
@@ -477,7 +492,7 @@ impl App {
             ListItem::new(vec![
                 Line::from(vec![Span::raw(indent), Span::styled(format!("{g} "), Style::default().fg(col)), Span::styled(w.name.clone(), Style::default().add_modifier(if attached { Modifier::BOLD } else { Modifier::empty() }))]),
                 Line::from(Span::styled(format!("{indent}  {}{}{}{}", w.slug, if w.git.dirty { " ●" } else { "" }, if w.git.ahead > 0 { format!(" ↑{}", w.git.ahead) } else { String::new() },
-                    if w.status == Status::Limited { format!(" · {}", crate::limit::label_now(w.limit_resets_at)) } else { String::new() }), Style::default().fg(Color::DarkGray))),
+                    if w.status == Status::Limited { format!(" · {}", crate::limit::label_now(w.limit_resets_at, w.resume_at)) } else { String::new() }), Style::default().fg(Color::DarkGray))),
             ])
         }).collect();
         let title = Line::from(vec![Span::styled(" WorkTreeDev ", Style::default().add_modifier(Modifier::BOLD)), Span::styled(if up { "" } else { "daemon down " }, Style::default().fg(Color::Red))]);

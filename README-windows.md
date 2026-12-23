@@ -57,6 +57,26 @@ keeps it, `--yes` deletes it without asking); `--skip <steps>` leaves steps out 
 
 Then open the dev root in VS Code (`code /d/dev/worktree-dev`) and run *Developer: Reload Window*.
 
+### Setup: main or side by side
+
+`WorkTreeDev-Setup-<version>.exe` (from the releases page) needs no toolchain. It asks which kind of install
+you want:
+
+| | Main | Side by side |
+|---|---|---|
+| Commands (`agent`, …) | on your PATH | in `<dev root>\.wtd\commands` |
+| Status hooks | in every Claude session | only in sessions it starts |
+| VS Code extension | `claude-status` | its own, only in windows on its dev root |
+| Tray at logon | yes | no (turn it on in Settings) |
+| Updates | by itself | run a newer Setup |
+| Another worktree-dev here | replaced | left alone |
+
+Codex is the exception: starting a Codex session in either kind points the hooks and `wtd` MCP server in that
+login's `~/.codex` at the install that started it.
+
+The default is side by side when another worktree-dev is already set up, else main. Silent installs take
+`/MODE=main` or `/MODE=side`.
+
 ### Program dir and dev root
 
 An installed build keeps its program files in `%LOCALAPPDATA%\WorkTreeDev\current\` (`bin\wtd.exe`,
@@ -194,9 +214,11 @@ To try the installer without touching your real install, install into a throwawa
 dev root, then uninstall:
 
 ```powershell
-dist\WorkTreeDev-Setup-0.2.0.exe /VERYSILENT /DIR=$env:TEMP\wtd-prog /DEVROOT=$env:TEMP\wtd-dev /LOG=$env:TEMP\wtd-setup.log
+dist\WorkTreeDev-Setup-0.2.0.exe /VERYSILENT /MODE=side /DIR=$env:TEMP\wtd-prog /DEVROOT=$env:TEMP\wtd-dev /LOG=$env:TEMP\wtd-setup.log
 & $env:TEMP\wtd-prog\unins000.exe /VERYSILENT
 ```
+
+CI does this on every PR (`installer/test-side-by-side.ps1`).
 
 `wtd setup` writes its output to `setup.log` in the program dir. Uninstalling runs
 `wtd setup --uninstall --keep-data`, so the dev root stays.
@@ -226,4 +248,5 @@ Set them under *Settings → Secrets and variables → Actions*, or with
 |---|---|
 | `WTD_DEV` | Use this dev root instead of the one `wtd.exe` lives in. |
 | `WTD_PIPE` | Use this pipe name instead of `wtd-<user>`, for running a test daemon beside the real one. The extension honours it too. |
+| `AGENT_SUBAGENT_MODEL` | The model all subagents of a Claude session run on (default `sonnet`). `inherit` lets Claude choose. |
 | `WTD_REVIEW_NO_OPEN=1` | `review` leaves its reports on disk instead of opening them in VS Code. |

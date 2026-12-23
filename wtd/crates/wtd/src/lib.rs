@@ -3,41 +3,58 @@
 
 pub mod agent;
 pub mod attach;
+pub mod automation;
+pub mod boards;
 pub mod changes;
 pub mod client;
 pub mod codex;
 pub mod custom;
+pub mod console;
+#[cfg(windows)]
 pub mod flyout;
 pub mod flyout_new;
+pub mod fleet;
 pub mod daemon;
+pub mod daylog;
+pub mod docs;
 pub mod frontend;
 pub mod gitx;
 pub mod guard;
 pub mod handoff;
 pub mod hook;
+pub mod identity;
+pub mod ipc;
+pub mod isolated;
 pub mod issues;
 pub mod limit;
+pub mod linked;
 pub mod mcp;
 pub mod new;
 pub mod nudge;
 pub mod paths;
+pub mod peer;
 pub mod platforms;
+pub mod pr;
 pub mod program;
 pub mod proposal;
+pub mod repo_review;
 pub mod repos;
+pub mod reset;
 pub mod review;
 pub mod run;
 pub mod session_env;
 pub mod settings;
 pub mod setup;
 pub mod statusfile;
+pub mod term;
 pub mod ticket;
 pub mod tools;
 pub mod top;
+#[cfg_attr(unix, path = "tray_unix.rs")]
 pub mod tray;
 pub mod tui;
 pub mod updater;
-pub mod win;
+pub mod sys;
 pub mod wsl_backend;
 pub mod wt;
 
@@ -52,7 +69,13 @@ wtd — WorkTreeDev fleet tool
 Worktrees & sessions (also on PATH as plain `agent`, `archive`, … via ~/.local/bin shims)
   wtd agent <slug> <name> [--from ref] [--account a] [--issue-file md] [--no-claude] [--platform p] [ref…]
                                      create-or-open a worktree and its agent session
-  wtd agent ls|stop|rm|done|pr|wip … manage worktrees (`wtd agent` for details)
+  wtd agent stop|rm|done|pr|wip …    manage worktrees (`wtd agent` for details)
+  wtd agent list [--repo r] [--status s] [--json] | show <slug> <name>
+                                     every worktree and what it's doing · one in detail
+  wtd agent tail <slug> <name> [n]   the last n messages of that session's conversation
+  wtd agent send <slug> <name> <text…>|--file p
+                                     type instructions into it (sent by an agent, you approve it first)
+  wtd agent fresh [<slug> <name>]    a new conversation in the same worktree, starting from its plan
   wtd new [<slug>] [--in terminal|zed]
                                      New Session wizard in the console (repo → branch)
   wtd archive <slug> <name>          park a worktree under worktrees/<slug>/archive (branch kept)
@@ -61,11 +84,23 @@ Worktrees & sessions (also on PATH as plain `agent`, `archive`, … via ~/.local
   wtd review <slug> <name> [--deep] [--model m] …
                                      review a worktree's branch (reports open in VS Code;
                                      WTD_REVIEW_NO_OPEN=1 leaves them on disk)
+  wtd review --repo [<slug>[@branch] | <slug> <name>]
+                                     audit a whole repo: duplication, security, bugs
   wtd ask <slug>[@branch] [question] ask an expert about another repo/branch
   wtd ref add|sync|rm|ls …           read-only reference checkouts for agents
-  wtd preview <file.html> [label]    stage an HTML design as a Changes-panel tab
+  wtd preview <file.html> [label]    stage an HTML mockup as a Changes-panel tab
+  wtd term [n|all]                   what you last ran in this worktree's shell, for its agent to read
+  wtd reset-worktree [--yes]         empty this scratch worktree (lists first; refuses elsewhere)
+  wtd draft-pr [--dry-run]           open or update a draft PR from pr-notes.md
+  wtd docs new|ls|open|url|serve …   documents, proposals and trackers on a local site (<dev>/docs)
+  wtd daylog [today|yesterday|<date>|week] [--owner o] [--json]
+                                     what got done, per day, repo and task (also a page of the docs site)
+  wtd daylog add <text>              add a line of your own
   wtd preflight [<slug>/<name>]      run the repo's PR guardrails here (agent pr requires a pass)
+  wtd identity ls|set|rm|check|detect|strict …
+                                     git identities (personal, work) that must not mix
   wtd ticket link|unlink|sync|show … the linked GitHub issue/PR, written to .claude-ticket.md
+  wtd ticket link-branch             create this branch on GitHub linked to its issue (before the first push)
   wtd custom ls|effective|new|disable|apply|proposals …
                                      presets: skills/agents/commands/rules/tools/CLAUDE.md/AGENTS.md/hooks
                                      per platform and repo (.wtd/custom)
@@ -88,6 +123,8 @@ Fleet & daemon
   wtd platforms [--refresh]          where worktrees can run: windows + WSL distros and their tools (JSON)
   wtd config platform [--repo <slug>] [windows|wsl:<distro>|--clear]
                                      the default platform for new worktrees (global, or one repo's)
+  wtd automation [ls] | set <name> on|off
+                                     what wtd does by itself: done on merge, resume after a limit, …
   wtd open <slug/name> [--in vscode|zed|terminal]
                                      show a worktree's session (default: `wtd frontend`)
   wtd frontend [vscode|zed|terminal] show or set the default frontend
@@ -111,7 +148,12 @@ Fleet & daemon
   wtd host [--kind k] [--account a] -- <program> [args…]
                                      open-or-attach the worktree's daemon-hosted session
                                      (survives VSCode reloads; falls back to `run` without the daemon)
-  wtd attach [<worktree>]            attach this terminal to a running hosted session";
+  wtd attach [<worktree>]            attach this terminal to a running hosted session
+
+The other side of WSL (docs/design/peers.md)
+  wtd peer ls|detect|add|rm|test|retry …
+                                     show and drive another WorkTreeDev's worktrees here, as <slug>@<peer>/<name>
+  wtd bridge [--start]               this side's daemon on stdin/stdout: what a peer runs to reach it";
 
 pub fn cli_main() -> ! {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -134,11 +176,16 @@ pub fn cli_main() -> ! {
 }
 
 fn dispatch(cmd: &str, rest: &[String]) -> Result<i32> {
+    if let Some(r) = peer::remote::intercept(cmd, rest) {
+        return r;
+    }
     match cmd {
         "daemon" => daemon::main(rest),
         "run" => run::main(rest),
         "host" => attach::host_main(rest),
         "attach" => attach::attach_main(rest),
+        "bridge" => peer::bridge::main(rest),
+        "peer" => peer::cli::main(rest),
         "mcp" => mcp::main(),
         "tray" => tray::main(rest),
         "open" => frontend::open_main(rest),
@@ -151,6 +198,8 @@ fn dispatch(cmd: &str, rest: &[String]) -> Result<i32> {
         "env" => settings::env_main(rest),
         "platforms" => platforms::main(rest),
         "config" => platforms::config_main(rest),
+        "board" => boards::main(rest),
+        "migrate" => linked::main(rest),
         "ls" => ls_cmd(rest.iter().any(|a| a == "--json")),
         "top" => top::main(rest),
         "agent" => agent::main(rest),
@@ -160,12 +209,19 @@ fn dispatch(cmd: &str, rest: &[String]) -> Result<i32> {
         "ref" => gitx::ref_main(rest),
         "preflight" => guard::preflight_main(rest),
         "guard" => guard::guard_main(rest),
+        "identity" => identity::main(rest),
         "ticket" => ticket::main(rest),
         "custom" => custom::main(rest),
         "review" => review::main(rest),
         "wt-review" => review::wt_review_main(rest),
         "ask" => tools::ask_main(rest),
         "preview" => tools::preview_main(rest),
+        "term" => term::main(rest),
+        "reset-worktree" => reset::main(rest),
+        "draft-pr" => pr::draft_main(rest),
+        "docs" => docs::main(rest),
+        "daylog" => daylog::main(rest),
+        "automation" => automation::main(rest),
         "tokens" => tools::tokens_main(rest),
         "ship" => tools::ship_main(rest),
         "update" => updater::cli::main(rest),
@@ -217,7 +273,7 @@ pub(crate) fn ls_cmd(as_json: bool) -> Result<i32> {
         let git = if !w.git.known { "?".to_string() } else {
             format!("{}{}", if w.git.ahead > 0 { format!("↑{}", w.git.ahead) } else { String::new() }, if w.git.dirty { "●" } else { "" })
         };
-        println!("{:<34} {:<10} {:<5} {:<6} {}", w.id, w.status.as_str(), if w.live { "yes" } else { "" }, git, w.plan_title.unwrap_or_default());
+        println!("{:<34} {:<10} {:<5} {:<6} {}", w.id, if w.unreachable { "offline" } else { w.status.as_str() }, if w.live { "yes" } else { "" }, git, w.plan_title.unwrap_or_default());
     }
     Ok(0)
 }

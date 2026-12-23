@@ -1,7 +1,8 @@
 //! Agent-to-agent messages. An agent can only *request* a send (`message.send` → pending); nothing is
 //! delivered until the user approves it in VSCode (`message.decide`). Approved messages are typed
 //! into the target's hosted session as a prompt — when its turn has ended (never mid-turn), one per
-//! turn — or wait in its inbox until its session runs.
+//! turn — or wait in its inbox until its session runs. What the user sends themselves (`from_user`,
+//! `wtd agent send` in their own terminal) needs no approval and arrives as plain text, like typing.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,7 +13,8 @@ use wtd_core::model::{Message, MessageState};
 use wtd_core::protocol::Push;
 use wtd_core::status::Status;
 
-use super::{now, Daemon, Inner};
+use super::{now, pty::Pty, resume, Daemon, Inner};
+use crate::fleet::USER;
 
 const MAX_BODY: usize = 32 * 1024;
 /// Open (pending) requests one sender may have at a time.
@@ -29,8 +31,11 @@ impl Daemon {
 }
 
 pub fn send(d: &Arc<Daemon>, p: &Value) -> Result<Value> {
-    let from_dir = p.get("from_dir").and_then(Value::as_str).context("missing from_dir")?;
-    let from = d.worktree_id_for(from_dir).context("the sender isn't a worktree-dev worktree")?;
+    let by_user = p.get("from_user").and_then(Value::as_bool).unwrap_or(false);
+    let from = if by_user { USER.to_string() } else {
+        let from_dir = p.get("from_dir").and_then(Value::as_str).context("missing from_dir")?;
+        d.worktree_id_for(from_dir).context("the sender isn't a worktree-dev worktree")?
+    };
     let to = p.get("to").and_then(Value::as_str).context("missing to")?.trim().to_string();
     let body = p.get("body").and_then(Value::as_str).unwrap_or("").trim().to_string();
     if body.is_empty() {
@@ -46,15 +51,64 @@ pub fn send(d: &Arc<Daemon>, p: &Value) -> Result<Value> {
     if to == from {
         bail!("a worktree can't message itself");
     }
+    if by_user {
+        let id = inner.store.next();
+        inner.store.messages.push(Message { id, from, to: to.clone(), body, state: MessageState::Queued, created: now(), delivered_at: 0, origin: None });
+        d.messages_changed(&mut inner);
+        drop(inner);
+        deliver_next(d, &to);
+        let inner = d.lock();
+        let state = inner.store.messages.iter().find(|m| m.id == id).map(|m| state_name(m.state)).unwrap_or_default();
+        let live = inner.worktrees.get(&to).is_some_and(|w| w.live);
+        return Ok(json!({ "id": id, "state": state, "from": USER, "to": to, "live": live }));
+    }
     let pending = inner.store.messages.iter().filter(|m| m.from == from && m.state == MessageState::Pending).count();
     if pending >= MAX_PENDING_PER_SENDER {
         bail!("{pending} of your messages are already waiting for the user's approval — wait for a decision");
     }
     let id = inner.store.next();
-    inner.store.messages.push(Message { id, from: from.clone(), to: to.clone(), body, state: MessageState::Pending, created: now(), delivered_at: 0 });
+    inner.store.messages.push(Message { id, from: from.clone(), to: to.clone(), body, state: MessageState::Pending, created: now(), delivered_at: 0, origin: None });
     d.messages_changed(&mut inner);
     eprintln!("[{}] message #{id} {from} → {to} pending approval", now());
     Ok(json!({ "id": id, "state": "pending", "from": from, "to": to }))
+}
+
+/// `message.relay`: a message from a peer, approved by the user over there.
+pub fn relay(d: &Arc<Daemon>, p: &Value) -> Result<Value> {
+    let s = |k: &str| p.get(k).and_then(Value::as_str).with_context(|| format!("missing {k}"));
+    let (from, to, body, instance) = (s("from")?, s("to")?.to_string(), s("body")?, s("instance")?);
+    if body.trim().is_empty() || body.len() > MAX_BODY {
+        bail!("bad message size");
+    }
+    // what the user typed over there is still from the user
+    let from = if from == USER { USER.into() } else { wtd_core::model::peer_id(from, &d.peers.name_of(instance)) };
+    let origin = Some(format!("{instance}:{}", s("key")?));
+    {
+        let mut inner = d.lock();
+        if inner.worktrees.get(&to).is_none_or(|w| w.peer.is_some()) {
+            bail!("no worktree '{to}'");
+        }
+        if inner.store.messages.iter().any(|m| m.origin == origin) {
+            return Ok(json!({})); // the sender never heard that it arrived
+        }
+        let id = inner.store.next();
+        inner.store.messages.push(Message { id, from: from.clone(), to: to.clone(), body: body.into(), state: MessageState::Queued, created: now(), delivered_at: 0, origin });
+        d.messages_changed(&mut inner);
+        eprintln!("[{}] message #{id} {from} → {to} from a peer", now());
+    }
+    deliver_next(d, &to);
+    Ok(json!({}))
+}
+
+/// Record how handing messages to a peer went; `None` leaves one queued for the next try.
+pub fn relayed(d: &Daemon, id: u64, state: Option<MessageState>) {
+    let Some(state) = state else { return };
+    let mut inner = d.lock();
+    if let Some(m) = inner.store.messages.iter_mut().find(|m| m.id == id && m.state == MessageState::Queued) {
+        m.state = state;
+        m.delivered_at = now();
+        d.messages_changed(&mut inner);
+    }
 }
 
 pub fn decide(d: &Arc<Daemon>, p: &Value) -> Result<Value> {
@@ -114,7 +168,13 @@ fn decide_many(d: &Arc<Daemon>, ids: &[u64], approve: bool) -> Result<Value> {
 /// Expire undelivered messages whose target worktree is gone from disk (archived/deleted): they could
 /// never be delivered, and would otherwise sit pending forever.
 pub(super) fn expire_orphans(d: &Daemon, inner: &mut Inner) {
-    let gone = |to: &str| !inner.worktrees.contains_key(to) && !crate::paths::worktree_root(&d.dev, to).is_dir();
+    let gone = |to: &str| {
+        !inner.worktrees.contains_key(to)
+            && match wtd_core::model::split_peer(to) {
+                Some((p, _)) => d.peers.is_current(p), // while it's offline, we can't tell
+                None => !crate::paths::worktree_root(&d.dev, to).is_dir(),
+            }
+    };
     let orphans: Vec<u64> = inner.store.messages.iter().filter(|m| matches!(m.state, MessageState::Pending | MessageState::Queued) && gone(&m.to)).map(|m| m.id).collect();
     if orphans.is_empty() {
         return;
@@ -141,6 +201,9 @@ pub fn list(d: &Arc<Daemon>, p: &Value) -> Result<Value> {
 /// Deliver the oldest queued message for `to` if its hosted session is idle (its turn has ended).
 /// Called on approval, on the target's turn ending, and shortly after its session starts.
 pub fn deliver_next(d: &Arc<Daemon>, to: &str) {
+    if let Some((p, _)) = wtd_core::model::split_peer(to) {
+        return super::peer::relay_messages(d, p);
+    }
     let (msg, pty) = {
         let mut inner = d.lock();
         let busy = inner.worktrees.get(to).is_some_and(|w| matches!(w.status, Status::Working | Status::Reviewing));
@@ -152,6 +215,7 @@ pub fn deliver_next(d: &Arc<Daemon>, to: &str) {
         m.state = MessageState::Delivered;
         m.delivered_at = now();
         let msg = m.clone();
+        resume::disarm(&mut inner, to);
         // mark the target busy right away so a second queued message waits for the next turn end
         if let Some(mut w) = inner.worktrees.get(to).cloned() {
             w.status = Status::Working;
@@ -160,11 +224,16 @@ pub fn deliver_next(d: &Arc<Daemon>, to: &str) {
         d.messages_changed(&mut inner);
         (msg, pty)
     };
-    let text = format!(
+    let text = if msg.from == USER { msg.body.clone() } else { format!(
         "[wtd message #{} from {} — sent with the user's approval; to reply, propose a reply to the user and use fleet_send to \"{}\"]\n\n{}",
         msg.id, msg.from, msg.from, msg.body
-    );
+    ) };
     eprintln!("[{}] delivering message #{} → {}", now(), msg.id, msg.to);
+    type_prompt(pty, text);
+}
+
+/// Type a prompt into a session and send it.
+pub(super) fn type_prompt(pty: Arc<Pty>, text: String) {
     // bracketed paste keeps multi-line text as one prompt; Enter separately, once the paste has landed
     std::thread::spawn(move || {
         let mut paste = b"\x1b[200~".to_vec();
@@ -195,7 +264,7 @@ mod tests {
             inner.worktrees.insert(id.to_string(), Worktree { id: id.to_string(), path: p.to_string_lossy().into(), ..Default::default() });
         }
         let (tx, _) = tokio::sync::broadcast::channel(64);
-        Arc::new(Daemon { dev, inner: Mutex::new(inner), tx, next_conn: AtomicU64::new(1), watchers: Mutex::new(HashMap::new()), updates: Default::default(), platforms: Default::default(), metrics_wake: Default::default(), disk_wake: Default::default() })
+        Arc::new(Daemon { dev, inner: Mutex::new(inner), tx, next_conn: AtomicU64::new(1), watchers: Mutex::new(HashMap::new()), updates: Default::default(), platforms: Default::default(), metrics_wake: Default::default(), disk_wake: Default::default(), docs_port: None, peers: Default::default() })
     }
 
     fn send_from(d: &Arc<Daemon>, from: &str, to: &str) -> u64 {
@@ -217,6 +286,15 @@ mod tests {
         assert_eq!(state(&d, id), MessageState::Queued);
         assert_eq!(d.lock().store.messages[0].body, "edited");
         assert!(decide(&d, &json!({ "id": id, "approve": false })).is_err());
+    }
+
+    #[test]
+    fn what_the_user_sends_needs_no_approval() {
+        let d = daemon("user", &["r/feat/a"]);
+        let r = send(&d, &json!({ "from_user": true, "to": "r/feat/a", "body": "go on" })).unwrap();
+        assert_eq!((r["state"].as_str(), r["live"].as_bool()), (Some("queued"), Some(false)));
+        assert!(send(&d, &json!({ "to": "r/feat/a", "body": "no sender" })).is_err());
+        assert!(send(&d, &json!({ "from_user": true, "to": "r/nope", "body": "x" })).is_err());
     }
 
     #[test]

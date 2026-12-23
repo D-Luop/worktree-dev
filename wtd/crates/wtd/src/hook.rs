@@ -2,7 +2,7 @@
 //! `reviewing|reviewed`). Runs on every tool call of every agent, so it does the minimum: read the
 //! hook JSON, apply the status machine to the worktree's files, ping the daemon, exit 0.
 
-use std::io::{IsTerminal, Read, Write};
+use std::io::{IsTerminal, Read};
 use std::path::PathBuf;
 
 use serde::Deserialize;
@@ -26,6 +26,8 @@ struct HookInput {
     last_assistant_message: Option<String>,
     #[serde(default)]
     error_details: Option<String>,
+    #[serde(default)]
+    notification_type: Option<String>,
 }
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -54,6 +56,9 @@ fn run(args: &[String]) -> anyhow::Result<()> {
             input = serde_json::from_str(&buf).unwrap_or_default();
         }
     }
+    if word == "session-start" {
+        return crate::isolated::session_start(&paths::dev_root()?);
+    }
     // Claude: tool_input.file_path. Codex edits through apply_patch: the path is inside the patch.
     let mut path = input
         .tool_input
@@ -80,6 +85,8 @@ fn run(args: &[String]) -> anyhow::Result<()> {
             .find_map(|t| crate::limit::parse_reset(t, now, off))
             .unwrap_or(0);
     }
+    // the turn has paused on a question, which looks like any other pause otherwise
+    let asking = word == "stop" && matches!(input.notification_type.as_deref(), Some("permission_prompt" | "elicitation_dialog"));
     let session = input.session_id.take().unwrap_or_default();
 
     let dir: PathBuf = std::env::var("CLAUDE_PROJECT_DIR")
@@ -90,6 +97,7 @@ fn run(args: &[String]) -> anyhow::Result<()> {
         .unwrap_or(std::env::current_dir()?);
     let dev = paths::dev_root()?;
     let Some(wt) = paths::resolve_worktree(&dev, &dir) else { return Ok(()) }; // not ours
+    crate::linked::note_session(&dev, &wt.id, &wt.root, &session);
     let Some(ev) = ev else { return crate::nudge::hook(&dev, &wt, &session, &path) };
 
     let old = statusfile::read(&wt.root);
@@ -104,7 +112,7 @@ fn run(args: &[String]) -> anyhow::Result<()> {
     if let Ok(Some(mut c)) = Client::connect() {
         let _ = c.notify(method::HOOK, HookParams {
             dir: wt.root.to_string_lossy().into(),
-            event: word.into(),
+            event: if asking { "ask" } else { word }.into(),
             status: new.status,
             changed,
             resets_at: new.resets_at,
@@ -112,9 +120,7 @@ fn run(args: &[String]) -> anyhow::Result<()> {
     }
     // Turn ended: ring the terminal bell so VSCode badges the session's tab while it's unfocused.
     if matches!(ev, Event::Stop | Event::Limited { .. }) {
-        if let Ok(mut con) = std::fs::OpenOptions::new().write(true).open("CONOUT$") {
-            let _ = con.write_all(b"\x07");
-        }
+        crate::sys::ring_terminal_bell();
     }
     Ok(())
 }

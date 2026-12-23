@@ -21,7 +21,7 @@ use windows_sys::Win32::System::Threading::{
     INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
 
-use crate::win::{self, Handle};
+use crate::sys::{self, Handle};
 
 const PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE: usize = 0x0002_0016;
 
@@ -85,7 +85,7 @@ fn env_block(env: &[(String, String)]) -> Vec<u16> {
 
 impl Pty {
     /// Start `exe args…` in a new pseudo console of `cols`×`rows`. `on_output` gets every chunk the
-    /// console writes; `on_exit` runs once with the exit code after the process (and its output) ends.
+    /// console writes and says whether a terminal is attached (unused: conpty answers queries itself); `on_exit` runs once with the exit code after the process (and its output) ends.
     pub fn spawn(
         exe: &Path,
         args: &[String],
@@ -94,7 +94,7 @@ impl Pty {
         cols: u16,
         rows: u16,
         tag: &str,
-        on_output: impl Fn(&[u8]) + Send + 'static,
+        on_output: impl Fn(&[u8]) -> bool + Send + Sync + 'static,
         on_exit: impl FnOnce(i32) + Send + 'static,
     ) -> Result<std::sync::Arc<Pty>> {
         unsafe {
@@ -171,8 +171,8 @@ impl Pty {
             let (process, thread) = (Handle(pi.hProcess), Handle(pi.hThread));
 
             // job before the first instruction runs, so every descendant is tracked and killable
-            let job_name = win::job_name(&format!("host-{}", pi.dwProcessId));
-            let job = win::new_kill_on_close_job(&job_name)?;
+            let job_name = sys::job_name(&format!("host-{}", pi.dwProcessId));
+            let job = sys::new_kill_on_close_job(&job_name)?;
             if AssignProcessToJobObject(job.0, process.0) == FALSE {
                 eprintln!("[pty] AssignProcessToJobObject failed ({}) for {tag}", GetLastError());
             }
@@ -249,13 +249,18 @@ impl Pty {
         self.resize(cols, rows);
     }
 
+    /// Unknown here: no copy of the screen is kept.
+    pub fn menu_open(&self) -> bool {
+        false
+    }
+
     pub fn size(&self) -> (u16, u16) {
         *self.size.lock().unwrap()
     }
 
     /// Kill the whole process tree.
     pub fn kill(&self) {
-        win::terminate_own_job(&self.job);
+        sys::terminate_own_job(&self.job);
     }
 
     fn close(&self) {

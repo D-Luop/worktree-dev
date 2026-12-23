@@ -13,7 +13,7 @@ use serde_json::json;
 
 use super::{read_version, running_version, ApplyRecord, Layout, State};
 use crate::program::{copy_tree, is_link};
-use crate::{client::Client, daemon::now, program, settings, win};
+use crate::{client::Client, daemon::now, program, settings, sys};
 
 pub const VSIX: &str = "claude-status.vsix";
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(30);
@@ -193,6 +193,7 @@ impl Host for RealHost {
         let mut was = Running { daemon: false, tray: owns_tray() && crate::tray::is_running() };
         if let Some(mut c) = Client::connect()? {
             was.daemon = true;
+            crate::daemon::hold_off_peers(); // one asking for us now would start the old program again
             let _ = c.request(wtd_core::protocol::method::SHUTDOWN, json!({ "force": true }));
             wait_for(Duration::from_secs(15), || Client::connect().is_ok_and(|c| c.is_none()));
         }
@@ -206,21 +207,21 @@ impl Host for RealHost {
     fn start(&mut self, l: &Layout, was: Running) -> Result<()> {
         let bin = l.current().join("bin");
         // the health check needs the daemon, so it starts even if it wasn't running
-        let st = win::no_window(Command::new(bin.join("wtd.exe")).args(["daemon", "start"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())).status()?;
+        let st = sys::no_window(Command::new(bin.join(crate::paths::EXE)).args(["daemon", "start"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())).status()?;
         if !st.success() {
             bail!("`wtd daemon start` exited with {st}");
         }
         if owns_tray() && (was.tray || crate::tray::start_at_logon()) {
-            let tray = bin.join("wtd-tray.exe");
+            let tray = bin.join(crate::paths::TRAY_EXE);
             let mut cmd = if tray.is_file() {
                 Command::new(tray)
             } else {
-                let mut c = Command::new(bin.join("wtd.exe"));
+                let mut c = Command::new(bin.join(crate::paths::EXE));
                 c.arg("tray");
                 c
             };
             cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-            let _ = win::spawn_detached(&mut cmd);
+            let _ = sys::spawn_detached(&mut cmd);
         }
         Ok(())
     }
@@ -233,7 +234,7 @@ impl Host for RealHost {
         if !pipe_ok || Instant::now() > deadline {
             return false;
         }
-        let out = win::no_window(Command::new(l.current().join("bin").join("wtd.exe")).arg("version").stdin(Stdio::null())).output();
+        let out = sys::no_window(Command::new(l.current().join("bin").join(crate::paths::EXE)).arg("version").stdin(Stdio::null())).output();
         out.is_ok_and(|o| o.status.success() && serde_json::from_slice::<serde_json::Value>(&o.stdout).is_ok_and(|v| v["version"].as_str() == Some(ver)))
     }
 
@@ -241,7 +242,7 @@ impl Host for RealHost {
         if settings::which("code").is_none() {
             bail!("VS Code (`code`) isn't on PATH");
         }
-        let out = win::no_window(Command::new("cmd").arg("/c").arg("code").arg("--install-extension").arg(vsix).arg("--force")).stdin(Stdio::null()).output()?;
+        let out = sys::code_command().arg("--install-extension").arg(vsix).arg("--force").stdin(Stdio::null()).output()?;
         if !out.status.success() {
             bail!("code --install-extension: {}", String::from_utf8_lossy(&out.stderr).trim());
         }
@@ -279,7 +280,7 @@ pub fn spawn_helper(l: &Layout, ver: &str, wait: bool) -> Result<i32> {
     }
     let log = std::fs::OpenOptions::new().create(true).append(true).open(l.log_file())?;
     cmd.stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
-    win::spawn_detached(&mut cmd)?;
+    sys::spawn_detached(&mut cmd)?;
     Ok(0)
 }
 
@@ -310,7 +311,7 @@ pub(crate) mod tests {
         let d = l.version_dir(v);
         std::fs::create_dir_all(d.join("bin")).unwrap();
         std::fs::create_dir_all(d.join("templates")).unwrap();
-        std::fs::write(d.join("bin").join("wtd.exe"), format!("wtd {v}")).unwrap();
+        std::fs::write(d.join("bin").join(crate::paths::EXE), format!("wtd {v}")).unwrap();
         std::fs::write(d.join("templates").join(format!("only-{v}.md")), "x").unwrap();
         std::fs::write(d.join("version.txt"), format!("{v}\n")).unwrap();
         std::fs::write(d.join(VSIX), format!("vsix {v}")).unwrap();
@@ -420,6 +421,7 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(&l.root).ok();
     }
 
+    #[cfg(windows)]
     #[test]
     fn plain_copy_current_moves_a_running_exe_aside() {
         let l = Layout::new(temp("copy"));
@@ -427,7 +429,7 @@ pub(crate) mod tests {
         copy_tree(&l.version_dir("1.0.0"), &l.current()).unwrap();
         settings::remove_tree(&l.version_dir("1.0.0")).unwrap();
         // a real running program at current\bin\wtd.exe
-        let exe = l.current().join("bin").join("wtd.exe");
+        let exe = l.current().join("bin").join(crate::paths::EXE);
         std::fs::copy(PathBuf::from(std::env::var("SystemRoot").unwrap()).join("System32").join("PING.EXE"), &exe).unwrap();
         let mut child = Command::new(&exe).args(["-n", "30", "127.0.0.1"]).stdout(Stdio::null()).spawn().unwrap();
         std::thread::sleep(Duration::from_millis(300));

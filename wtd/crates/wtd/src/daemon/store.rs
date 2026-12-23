@@ -28,6 +28,12 @@ pub struct Store {
     /// Deferred `wtd <kind> <args…>` runs (review retries after a usage-limit reset).
     #[serde(default)]
     pub jobs: Vec<Job>,
+    /// worktree id → URLs of merged PRs already acted on
+    #[serde(default)]
+    pub merged_prs: BTreeMap<String, Vec<String>>,
+    /// worktree id → when the user last put it back in progress (unix seconds)
+    #[serde(default)]
+    pub reopened: BTreeMap<String, i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

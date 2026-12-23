@@ -33,8 +33,8 @@ fn strs(v: Option<&Value>, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn my_login() -> String {
-    gh_json(&["api", "user"]).ok().and_then(|u| u.get("login").and_then(Value::as_str).map(String::from)).unwrap_or_default()
+fn my_login(owner: Option<&str>) -> String {
+    crate::settings::gh_json_as(owner, &["api", "user"]).ok().and_then(|u| u.get("login").and_then(Value::as_str).map(String::from)).unwrap_or_default()
 }
 
 /// The repo's issue source; unconfigured = the linked (or detected) GitHub repo's issues.
@@ -45,6 +45,9 @@ fn source_for(slug: &str) -> Result<Value> {
     if let Some(src) = gh.get("issueSource").filter(|v| v.is_object()) {
         return Ok(src.clone());
     }
+    if let Some(crate::boards::Board::Project(owner, number)) = crate::boards::of(&dev, slug) {
+        return Ok(json!({ "kind": "project", "owner": owner, "number": number, "hide": ["done", "won't do"] }));
+    }
     let repo = crate::repos::github_repo(&dev, slug);
     match repo {
         Some(r) => Ok(json!({ "kind": "repo", "repo": r, "labels": [], "assignee": "" })),
@@ -54,7 +57,7 @@ fn source_for(slug: &str) -> Result<Value> {
 
 pub(crate) fn list(slug: &str) -> Result<Value> {
     let src = source_for(slug)?;
-    let me = my_login();
+    let me = my_login(src.get("owner").and_then(Value::as_str).or_else(|| src.get("repo")?.as_str()?.split('/').next()));
     let mut items = match src.get("kind").and_then(Value::as_str) {
         Some("repo") => {
             let repo = src.get("repo").and_then(Value::as_str).context("issue source has no repo")?;
@@ -94,7 +97,8 @@ pub(crate) fn list(slug: &str) -> Result<Value> {
             let num = src.get("number").and_then(Value::as_u64).context("project source has no number")?.to_string();
             let field = src.get("statusField").and_then(Value::as_str).unwrap_or("Status").to_lowercase();
             let offer: Vec<String> = strs(src.get("offer"), "name").iter().map(|s| s.to_lowercase()).collect();
-            let v = gh_json(&["project", "item-list", &num, "--owner", owner, "--format", "json", "--limit", "300"])?;
+            let hide = strs(src.get("hide"), "name");
+            let v = gh_json(&["project", "item-list", &num, "--owner", owner, "--format", "json", "--limit", "1000"])?;
             v.get("items")
                 .and_then(Value::as_array)
                 .cloned()
@@ -109,6 +113,9 @@ pub(crate) fn list(slug: &str) -> Result<Value> {
                     // `gh project item-list` flattens single-select fields to lower-cased keys
                     let status = it.get(&field).and_then(Value::as_str).map(String::from);
                     if !offer.is_empty() && !status.as_ref().is_some_and(|s| offer.contains(&s.to_lowercase())) {
+                        return None;
+                    }
+                    if status.as_ref().is_some_and(|s| hide.contains(&s.to_lowercase())) {
                         return None;
                     }
                     let assignees = strs(it.get("assignees"), "login");

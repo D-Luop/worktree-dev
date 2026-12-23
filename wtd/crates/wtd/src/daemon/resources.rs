@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use wtd_core::model::{DiskUsage, Metrics, ProcUsage, SessionUsage, WorktreeDisk};
 
-use crate::win::{self, JobSample, ProcSample};
+use crate::sys::{self, JobSample, ProcSample};
 
 const TOP_PER_SESSION: usize = 8;
 const TOP_OTHERS: usize = 6;
@@ -61,10 +61,10 @@ impl Sampler {
     /// Query the OS and build a sample. Blocking (a few ms); call off the async runtime.
     pub fn sample(&mut self, sessions: &[SessionRef], ncpu: u32) -> Metrics {
         let now = Instant::now();
-        let sys = win::system_times();
-        let jobs: Vec<Option<JobSample>> = sessions.iter().map(|s| if s.job.is_empty() { None } else { win::job_sample(&s.job) }).collect();
-        let procs = win::processes();
-        let (total, used) = win::system_memory_mb();
+        let sys = sys::system_times();
+        let jobs: Vec<Option<JobSample>> = sessions.iter().map(|s| if s.job.is_empty() { None } else { sys::job_sample(&s.job) }).collect();
+        let procs = sys::processes();
+        let (total, used) = sys::system_memory_mb();
         let mut m = self.build(now, sys, sessions, jobs, procs, ncpu, total);
         m.sys_total_mb = total;
         m.sys_used_mb = used;
@@ -213,7 +213,7 @@ pub fn tree_size(root: &Path, skip: &HashSet<PathBuf>, seen: &mut HashSet<i64>) 
     let mut t = TreeSize::default();
     let mut stack = vec![(root.to_path_buf(), Bucket::Plain)];
     while let Some((dir, bucket)) = stack.pop() {
-        for e in win::list_dir(&dir) {
+        for e in sys::list_dir(&dir) {
             if e.reparse {
                 continue;
             }
@@ -260,7 +260,7 @@ pub fn scan_disk(dev: &Path, worktrees: &[(String, PathBuf, bool)]) -> DiskUsage
     }
     let rest = tree_size(dev, &skip, &mut seen).total;
     rows.sort_by(|a, b| b.bytes.cmp(&a.bytes).then(a.id.cmp(&b.id)));
-    let (free, total) = win::disk_space(dev);
+    let (free, total) = sys::disk_space(dev);
     DiskUsage { ts: super::now(), busy: false, dev_root_bytes: sum + rest, volume_free_bytes: free, volume_total_bytes: total, worktrees: rows }
 }
 

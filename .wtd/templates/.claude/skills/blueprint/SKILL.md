@@ -3,8 +3,8 @@ name: blueprint
 description: >
   Interactive planning workflow. Researches the codebase and docs, interviews the user one question
   at a time, then writes a sequential, commit-sized implementation plan to
-  .claude/plans/active-plan.md. Use when the user wants to create a plan, plan a task, scope a
-  feature, start a new task, or invokes /blueprint.
+  .claude/plans/active-plan.md, shown live in the Changes panel's Plan tab. Use when the user wants to
+  create a plan, plan a task, scope a feature, start a new task, or invokes /blueprint.
 allowed-tools: Read, Grep, Glob, Bash, Edit, Write
 ---
 
@@ -46,7 +46,8 @@ Write `.claude/plans/active-plan.md` using `references/plan-template.md`. Rules:
   gotchas the research turned up). It's what a replacement agent reads first, and `wtd` inlines it at
   the top of the account-switch handoff brief.
 - After each step the executing agent must: **commit + push** (user reviews in GitHub), **log
-  progress in the plan's Progress Log**, then **ask the user before continuing**. State this per step.
+  progress in the plan's Progress Log**, then **ask the user before continuing** (unless they ran `/approve`).
+  The template says this once, above the steps; don't repeat it in each.
 - The plan must instruct the agent to **actively log completed work in the Progress Log of this same
   file, and overwrite the Handoff section at every step boundary and before any long-running
   command** — context may be wiped, or the work handed to another agent, at any moment; a fresh agent
@@ -65,5 +66,20 @@ Write `.claude/plans/active-plan.md` using `references/plan-template.md`. Rules:
     needed it must come from / be added to the shared/common package — never duplicated in a domain
     module.
 
-After writing the file, tell the user the plan is ready at `.claude/plans/active-plan.md` and ask
-them to review before execution begins.
+- **Write it to be scanned.** The user reads this file rendered, in the Plan tab of the Changes panel:
+  - plain markdown, no HTML and no second copy of the plan anywhere;
+  - every step is a top-level `- [ ]` item with a **bold, imperative title that makes sense on its own**
+    (the tab's Start button sends just the item's text to this session), then at most
+    about five short sub-bullets (a table for mappings), never a paragraph;
+  - lead each bullet with the outcome, then the file; backtick only what matters;
+  - one line per paragraph or bullet, no hard wrapping; one line per Progress Log entry; trim stale detail;
+  - code as `path/to/file.ext:12`, which becomes a link.
+
+After writing the file, tell the user the plan is ready in the Plan tab (`.claude/plans/active-plan.md`)
+and ask them to review it. They can start it step by step, or run `/approve` to have all of it implemented without
+pauses or commits.
+
+## Keeping it current
+Whenever you finish a step, before handing back: tick its box, add the Progress Log line, overwrite
+Handoff, and add, split or reword steps if the scope moved. The tab follows the file. The user can tick
+boxes there too, so re-read the file before editing it.

@@ -51,15 +51,15 @@ _wtd_complete() {
   case "$cmd" in
     agent)
       if [ "$cw" -eq 1 ]; then
-        COMPREPLY=( $(compgen -W "$slugs ls stop done wip rm" -- "$cur") ); return
+        COMPREPLY=( $(compgen -W "$slugs list show tail send fresh stop done wip rm" -- "$cur") ); return
       fi
       case "${COMP_WORDS[1]}" in
-        rm|stop|kill)
+        rm|stop|kill|show|tail|send|fresh)
           [ "$cw" -eq 2 ] && COMPREPLY=( $(compgen -W "$slugs" -- "$cur") )
           [ "$cw" -eq 3 ] && COMPREPLY=( $(compgen -W "$(_wtd_worktrees "${COMP_WORDS[2]}")" -- "$cur") );;
         *)
           [ "$cw" -eq 2 ] && COMPREPLY=( $(compgen -W "$(_wtd_names "${COMP_WORDS[1]}")" -- "$cur") )
-          [ "$cw" -ge 3 ] && COMPREPLY=( $(compgen -W "--account --from --no-claude" -- "$cur") );;
+          [ "$cw" -ge 3 ] && COMPREPLY=( $(compgen -W "--account --from --no-claude --detach --prompt --prompt-file" -- "$cur") );;
       esac ;;
     archive|review)
       [ "$cw" -eq 1 ] && COMPREPLY=( $(compgen -W "$slugs" -- "$cur") )

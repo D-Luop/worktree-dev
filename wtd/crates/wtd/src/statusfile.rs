@@ -51,6 +51,10 @@ pub fn write(dev: &Path, id: &str, root: &Path, old: StatusState, new: StatusSta
         let mirror = crate::paths::state_dir(dev).join("status");
         std::fs::create_dir_all(&mirror)?;
         std::fs::write(mirror.join(id_to_key(id)), new.status.as_str())?;
+        // not when a turn on a finished worktree ends and its milestone comes back
+        if matches!(new.status, Status::Pr | Status::Ir | Status::Done) && old.stash != new.status {
+            crate::daylog::milestone(dev, id, new.status);
+        }
     }
     Ok(())
 }

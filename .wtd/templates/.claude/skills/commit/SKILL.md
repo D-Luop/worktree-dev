@@ -15,8 +15,10 @@ squash-merge PR title. Run for real — actually stage and commit; never just de
 
 ## 1. See what's changing
 - `git status --short` and `git diff` (staged + unstaged) to understand the *actual* change.
+- If something is already staged, the user chose it: commit just that.
 - If nothing is staged, stage the intended work: `git add -A` for one coherent change, or add
-  specific paths when only part of the tree belongs in this commit. Don't sweep in unrelated edits —
+  specific paths when only part of the tree belongs in this commit. Don't sweep in unrelated edits,
+  secrets or scratch files —
   **one commit = one coherent change**; split unrelated work into separate commits.
 
 ## 2. Write the message
@@ -50,6 +52,8 @@ CLAUDE.md, pr-notes.md and the .claude-status sentinels were getting
 committed from worktree sessions. Add them to .gitignore and git rm
 --cached the tracked copies so they stop showing up in diffs.
 ```
+
+If a commit hook fails, fix the cause and commit again; never `--no-verify`.
 
 ## 3. Report
 State the subject line and short hash (`git log --oneline -1`). Note any changes you deliberately left

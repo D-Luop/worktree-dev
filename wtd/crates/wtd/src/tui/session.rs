@@ -3,7 +3,6 @@
 
 use std::num::NonZeroU16;
 use std::sync::mpsc;
-use std::time::Duration;
 
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -11,12 +10,10 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::Widget;
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::windows::named_pipe::ClientOptions;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use wtd_core::protocol::method;
 
-use crate::attach::{frame, F_DATA, F_EXIT, F_RESIZE};
-use crate::paths;
+use crate::attach::{self, frame, F_DATA, F_EXIT, F_RESIZE};
 
 pub enum Out {
     Data(Vec<u8>),
@@ -94,25 +91,12 @@ impl Session {
     }
 }
 
-async fn pump(params: Value, out: mpsc::Sender<Out>, mut input: tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>) -> anyhow::Result<()> {
-    let name = paths::pipe_name();
-    let pipe = loop {
-        match ClientOptions::new().open(&name) {
-            Ok(p) => break p,
-            Err(e) if e.raw_os_error() == Some(231) => tokio::time::sleep(Duration::from_millis(20)).await,
-            Err(e) => anyhow::bail!("connecting to the daemon: {e}"),
-        }
-    };
-    let (r, mut w) = tokio::io::split(pipe);
-    let mut rd = BufReader::new(r);
-    let mut req = serde_json::to_vec(&json!({ "id": 1, "method": method::SESSION_ATTACH, "params": params }))?;
-    req.push(b'\n');
-    w.write_all(&req).await?;
-    let mut line = String::new();
-    rd.read_line(&mut line).await?;
-    let resp: Value = serde_json::from_str(line.trim())?;
-    if let Some(e) = resp.get("error").and_then(Value::as_str) {
-        anyhow::bail!("{e}");
+async fn pump(mut params: Value, out: mpsc::Sender<Out>, mut input: tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>) -> anyhow::Result<()> {
+    let (dest, id) = crate::peer::remote::dest(&crate::paths::dev_root()?, params["worktree"].as_str().unwrap_or(""))?;
+    params["worktree"] = json!(id);
+    let (mut rd, mut w, why) = attach::request(dest, method::SESSION_ATTACH, params).await?;
+    if attach::answer(&mut rd).await?.is_none() {
+        anyhow::bail!("{}", why());
     }
     let writer = tokio::spawn(async move {
         while let Some(f) = input.recv().await {
@@ -124,7 +108,7 @@ async fn pump(params: Value, out: mpsc::Sender<Out>, mut input: tokio::sync::mps
     let mut hdr = [0u8; 5];
     loop {
         if rd.read_exact(&mut hdr).await.is_err() {
-            let _ = out.send(Out::Closed("the daemon stopped".into()));
+            let _ = out.send(Out::Closed(why()));
             break;
         }
         let len = u32::from_le_bytes([hdr[1], hdr[2], hdr[3], hdr[4]]) as usize;

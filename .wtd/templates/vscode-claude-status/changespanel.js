@@ -1,15 +1,14 @@
-// The Changes panel — a webview docked in the right half of the editor area (the session's Claude chat
-// is the left half). It follows the focused session and shows that worktree's branch commits plus
+// The Changes panel — a webview view in VS Code's right (secondary) sidebar. It follows the focused session and shows that worktree's branch commits plus
 // uncommitted changes, with a live, VSCode-styled diff (inline or side-by-side, word-level highlights).
 //
-// Layout contract (extension.js ensureLayout): the left column is the session's Claude chat (top 80%)
-// over a plain shell in the worktree (bottom 20%); this panel is the right column, at an even 50/50.
+// Layout: the session's Claude chat has the editor area, its plain shell the bottom panel under it, and this
+// view the full height to their right.
 // Closing the panel only hides it until the next session is focused — it's meant to be always there
 // (setting: claudeStatus.changesPanel). Live: one recursive fs.watch on the shown worktree (debounced) plus the
 // daemon's git-state pushes for commits.
 //
-// Its bottom pane also hosts the worktree's staged previews (`preview <file> [label]` →
-// .wtd/state/previews/<slug>/<name>/<label>.html) as tabs beside the diff, each in a sandboxed iframe.
+// Its bottom pane also has a Plan tab (.claude/plans/active-plan.md) and one tab per preview (previews.js):
+// markdown is rendered into the page by markdown.js, HTML mockups go in a sandboxed iframe.
 
 const vscode = require('vscode');
 const cp = require('child_process');
@@ -18,11 +17,15 @@ const path = require('path');
 const gp = require('./gitparse.js');
 const { baseRef, revUri } = require('./gitview.js');
 const wsl = require('./wslpath.js');
+const pvs = require('./previews.js');
+const peers = require('./peers.js');
+const { render } = require('./markdown.js');
 
 const WORKING = '~working';
 const MAX_COMMITS = 200;
 const FALLBACK_COMMITS = 30;
-const PREVIEW_POLL_MS = 1000;   // VSCode's file watcher misses the .wtd/state copy on Windows
+const PREVIEW_POLL_MS = 1000;   // the plan and previews: VSCode's file watcher misses them on Windows and over \\wsl.localhost
+const MAX_MD = 2 * 1024 * 1024;
 const IGNORE = /(^|[\\/])(\.git|node_modules|target|dist|build|out|\.next|\.turbo|\.cache|__pycache__|\.venv)([\\/]|$)|\.claude-status|\.claude-ticket\.md/i;
 
 function git(wt, args) {
@@ -34,13 +37,9 @@ function git(wt, args) {
 }
 
 // A staged preview as an iframe srcdoc. srcdoc inherits the panel's nonce-only script-src, so the preview's
-// inline scripts get the nonce (external ones don't: no network). The bridge relays ▶ Start clicks and the
-// scroll offset to the panel — the only channel out of the sandbox.
+// inline scripts get the nonce (external ones don't: no network). The bridge relays the scroll offset to the
+// panel — the only channel out of the sandbox.
 const BRIDGE = '(function(){var P=parent;'
-  + 'document.addEventListener("click",function(e){var g=e.target.closest&&e.target.closest(".go");if(!g)return;e.preventDefault();e.stopPropagation();'
-  + 'var it=g.closest(".item");if(!it)return;var i=it.querySelector(".id"),t=it.querySelector(".ttl");'
-  + 'P.postMessage({__wtpv:"planAction",id:((i&&i.textContent)||"").trim(),title:((t&&t.textContent)||"").trim()},"*");'
-  + 'g.classList.add("go-fired");setTimeout(function(){g.classList.remove("go-fired");},1200);});'
   + 'var q;addEventListener("scroll",function(){clearTimeout(q);q=setTimeout(function(){P.postMessage({__wtpv:"scroll",y:scrollY},"*");},120);},{passive:true});'
   + 'addEventListener("message",function(e){var d=e.data;if(e.source===P&&d&&d.__wtpv==="scroll")scrollTo(0,d.y);});})();';
 function previewDoc(raw, nonce) {
@@ -55,55 +54,66 @@ function fileUri(fp) {
   return r ? vscode.Uri.parse(r) : vscode.Uri.file(fp);
 }
 
+const WIDENED = 'claudeStatus.changesWidened';
+
 class ChangesPanel {
   constructor(context, dev, testsFlag) {
     this.context = context; this.dev = dev; this.testsFlag = testsFlag;
     this.panel = null; this.target = null; this.sel = null;
     this._watch = null; this._deb = null; this._gen = 0;
-    this._pvLabels = '';   // '|'-joined preview labels last posted
-    this._pvLabel = null;  // the preview tab the webview shows (kept fresh by the poll)
-    this._pvSent = '';     // label + mtime of the preview html last posted
-    context.subscriptions.push({ dispose: () => { this._unwatch(); this._stopPoll(); if (this.panel) this.panel.dispose(); } });
-    context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((e) => {
-      if (e.affectsConfiguration('claudeStatus.changesPanel') && !this.enabled() && this.panel) this.panel.dispose();
-    }));
+    this._pvIds = '';      // the preview ids last posted
+    this._pvId = null;     // the document tab the webview shows, 'plan' or a preview id (kept fresh by the poll)
+    this._pvSent = '';     // id + mtime + size of the document last posted
+    this._pvText = null;   // its markdown: a ticked checkbox is only written over the line it was rendered from
+    context.subscriptions.push({ dispose: () => { this._unwatch(); this._stopPoll(); } });
+    context.subscriptions.push(vscode.window.registerWebviewViewProvider('claudeStatus.changesView', this, { webviewOptions: { retainContextWhenHidden: true } }));
   }
   enabled() { return vscode.workspace.getConfiguration('claudeStatus').get('changesPanel', true); }
-  // the right-hand column (2, or 3 when the bottom-left shell group exists)
-  _col() { return (this.dev._cols && this.dev._cols().panel) || vscode.ViewColumn.Two; }
+  // files and native diffs open in a column beside the chat
+  _col() { return vscode.ViewColumn.Two; }
 
   // ---- docking ----
-  async _evenLayout() {
-    try {
-      await vscode.commands.executeCommand('vscode.setEditorLayout', { orientation: 0, groups: [{ size: 0.5 }, { size: 0.5 }] });
-    } catch {}
+  // called by VS Code when the view is first shown (and again if its container was closed for good)
+  resolveWebviewView(view) {
+    const media = vscode.Uri.joinPath(this.context.extensionUri, 'media'), w = view.webview;
+    w.options = { enableScripts: true, localResourceRoots: [media] };
+    const nonce = this._nonce = Math.random().toString(36).slice(2) + Date.now().toString(36);
+    const html = fs.readFileSync(path.join(this.context.extensionUri.fsPath, 'changes.html'), 'utf8');
+    w.onDidReceiveMessage((m) => this._onMsg(m).catch((e) => vscode.window.showErrorMessage('Changes: ' + e.message)));
+    w.html = html.split('__NONCE__').join(nonce).split('__CSP__').join(w.cspSource)
+      .replace('__CODICON_HREF__', w.asWebviewUri(vscode.Uri.joinPath(media, 'codicon.css')).toString());
+    view.onDidDispose(() => { if (this.panel === view) { this.panel = null; this._stopPoll(); } });
+    view.onDidChangeVisibility(() => { if (view.visible && this._stale) this.refresh(); });
+    this.panel = view;
+    this._stopPoll();
+    let tick = 0;   // every third time for a WSL worktree: each read crosses into the distro
+    this._pvTimer = setInterval(() => { if (tick++ % 3 === 0 || !this.target || !wsl.fromUnc(this.target.wt)) this._pollPreviews(); }, PREVIEW_POLL_MS);
+    if (this.target) this.refresh(true);
   }
-  // make sure the panel exists, docked in the right column, without taking focus
-  // → true when the panel was (re)created
+  // make sure the view is showing in the right sidebar, leaving the focus in the session
+  // → true when it was just created
   async ensure() {
     if (!this.enabled()) return false;
-    if (this.dev.ensureLayout) await this.dev.ensureLayout(); else if (vscode.window.tabGroups.all.length !== 2) await this._evenLayout();
-    if (this.panel) {
-      if (!this.panel.visible || this.panel.viewColumn !== this._col()) this.panel.reveal(this._col(), true);
-      return false;
+    await this.dev.ensureLayout();
+    if (this.panel) { if (!this.panel.visible) this.panel.show(true); return false; }
+    if (this._opening) { await this._opening; return false; }
+    this._opening = this._firstShow();
+    try { await this._opening; } finally { this._opening = null; }
+    return !!this.panel;
+  }
+  // a view can't be opened without focusing it, so hand the focus back
+  async _firstShow() {
+    const sized = new Promise((res) => { this._onSize = res; setTimeout(res, 3000); });
+    await vscode.commands.executeCommand('claudeStatus.changesView.focus').then(undefined, () => {});
+    const size = await sized; this._onSize = null;
+    // VS Code opens a new sidebar 300px wide and has no way to ask for more: widen it once, then it's yours
+    if (size && !this.context.globalState.get(WIDENED)) {
+      const steps = Math.min(20, Math.ceil((size.screen * 0.38 - size.width) / 60));
+      for (let i = 0; i < steps; i++) await vscode.commands.executeCommand('workbench.action.increaseViewSize');
+      this.context.globalState.update(WIDENED, true);
     }
-    const media = vscode.Uri.joinPath(this.context.extensionUri, 'media');
-    const p = vscode.window.createWebviewPanel('claudeStatus.changesPanel', 'Changes',
-      { viewColumn: this._col(), preserveFocus: true },
-      { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [media] });
-    p.iconPath = new vscode.ThemeIcon('git-compare');
-    const nonce = Math.random().toString(36).slice(2) + Date.now().toString(36);
-    this._nonce = nonce;
-    let html = fs.readFileSync(path.join(this.context.extensionUri.fsPath, 'changes.html'), 'utf8');
-    html = html.split('__NONCE__').join(nonce).split('__CSP__').join(p.webview.cspSource)
-      .replace('__CODICON_HREF__', p.webview.asWebviewUri(vscode.Uri.joinPath(media, 'codicon.css')).toString());
-    p.webview.html = html;
-    p.webview.onDidReceiveMessage((m) => this._onMsg(m).catch((e) => vscode.window.showErrorMessage('Changes: ' + e.message)));
-    p.onDidDispose(() => { this.panel = null; this._unwatch(); this._stopPoll(); });
-    p.onDidChangeViewState(() => { if (p.visible && this._stale) this.refresh(); });
-    this.panel = p;
-    this._pvTimer = setInterval(() => this._pollPreviews(), PREVIEW_POLL_MS);
-    return true;
+    const t = this.dev._current;
+    if (t && t.exitStatus === undefined) t.show();
   }
 
   // ---- targeting ----
@@ -113,9 +123,11 @@ class ChangesPanel {
     const created = await this.ensure();
     if (same && !created) return;
     const wt = this.dev._wtPath(slug, name);
+    const why = peers.noFiles(this.dev._row(slug, name));
+    if (why) { this.target = null; this._unwatch(); this._post({ type: 'clear', text: why }); return; }   // not the last one's changes
     if (!fs.existsSync(path.join(wt, '.git'))) return;
     this.target = { slug, name, wt }; this.sel = null; this._shown = null;
-    this._pvLabels = ''; this._pvLabel = null; this._pvSent = '';
+    this._pvIds = ''; this._pvId = null; this._pvSent = ''; this._pvText = null;
     this._watchTarget();
     this.refresh(true);
   }
@@ -131,18 +143,17 @@ class ChangesPanel {
     if (prev && JSON.stringify(prev.git) === JSON.stringify(w.git)) return;
     this.refresh();
   }
-  // bring the panel forward on one of a worktree's staged previews (the roster 🖼, ⋯ → Open design preview)
-  async showPreview(slug, name, label) {
+  // bring the panel forward on a worktree's first preview, or its plan (the roster 🖼, ⋯ → Open plan / previews)
+  async showPreview(slug, name) {
     if (!this.enabled()) {
-      vscode.window.showInformationMessage('Previews open in the Changes panel, which is turned off (setting: claudeStatus.changesPanel).');
+      vscode.window.showInformationMessage('The plan and previews open in the Changes panel, which is turned off (setting: claudeStatus.changesPanel).');
       return;
     }
-    const labels = this.dev._previewLabels(this.dev._scanPreviews(slug, name));
-    if (!labels.length) { vscode.window.showInformationMessage('No staged previews for ' + slug + '/' + name + '.'); return; }
+    const [first] = this.dev._scanPreviews(slug, name);
     await this.follow(slug, name);
     if (!this.panel) return;
-    this.panel.reveal(this._col(), true);
-    this._post({ type: 'tab', target: { slug, name }, tab: 'pv:' + (labels.includes(label) ? label : labels[0]) });
+    this.panel.show(true);
+    this._post({ type: 'tab', target: { slug, name }, tab: first ? first.id : 'plan' });
   }
   // select a specific commit (a SHA clicked in a session terminal)
   async showCommit(slug, name, sha) {
@@ -157,7 +168,7 @@ class ChangesPanel {
   _watchTarget() {
     this._unwatch();
     const t = this.target; if (!t) return;
-    if (wsl.fromUnc(t.wt)) return;   // no change notifications over UNC: the daemon's git pushes refresh it
+    if (wsl.fromUnc(t.wt) || wsl.windowsWorktree(t.wt)) return;   // no change notifications over UNC: the daemon's git pushes refresh it
     try {
       const w = fs.watch(t.wt, { recursive: true }, (ev, file) => {
         if (file && IGNORE.test(String(file))) return;
@@ -169,29 +180,72 @@ class ChangesPanel {
   }
   _unwatch() { if (this._watch) { try { this._watch.close(); } catch {} this._watch = null; } }
 
-  // ---- previews ----
-  _previews() { const t = this.target; return t ? this.dev._scanPreviews(t.slug, t.name) : {}; }
+  // ---- the plan and previews ----
+  _previews() { const t = this.target; return t ? this.dev._scanPreviews(t.slug, t.name) : []; }
+  // the document behind a tab: { kind, file, rel }
+  _doc(id) {
+    const t = this.target; if (!t || !id) return null;
+    const d = id === 'plan' ? { kind: 'md', file: pvs.planFile(t.wt) } : this._previews().find((p) => p.id === id);
+    if (!d) return null;
+    const rel = path.relative(t.wt, d.file).replace(/\\/g, '/');
+    return { kind: d.kind, file: d.file, rel: rel.startsWith('..') || path.isAbsolute(rel) ? path.basename(d.file) : rel };
+  }
   _postPreviews(force) {
     const t = this.target; if (!t) return;
-    const labels = this.dev._previewLabels(this._previews());
-    if (!force && labels.join('|') === this._pvLabels) return;
-    this._pvLabels = labels.join('|');
-    this._post({ type: 'previews', target: { slug: t.slug, name: t.name }, labels });
+    const items = this._previews().map(({ id, label, kind }) => ({ id, label, kind }));
+    const ids = JSON.stringify(items);
+    if (!force && ids === this._pvIds) return;
+    const changed = ids !== this._pvIds;
+    this._pvIds = ids;
+    this._post({ type: 'previews', target: { slug: t.slug, name: t.name }, items });
+    if (changed && this.dev._postRoster) this.dev._postRoster();   // the row's 🖼
   }
-  _sendPreview(label, force) {
-    const t = this.target; if (!t || !label) return;
-    const fp = this._previews()[label]; if (!fp) return;
-    let sig = '', raw;
-    try { sig = label + ':' + fs.statSync(fp).mtimeMs; raw = fs.readFileSync(fp, 'utf8'); } catch { return; }
-    if (!force && sig === this._pvSent) return;
-    this._pvSent = sig;
-    this._post({ type: 'preview', target: { slug: t.slug, name: t.name }, label, sig, html: previewDoc(raw, this._nonce) });
+  _sendPreview(id, force) {
+    const t = this.target, d = this._doc(id); if (!d) return;
+    const m = { type: 'preview', target: { slug: t.slug, name: t.name }, id, kind: d.kind, file: d.rel };
+    let raw = null;
+    try {
+      const st = fs.statSync(d.file);
+      m.sig = [id, st.mtimeMs, st.size].join(':');
+      if (!force && m.sig === this._pvSent) return;
+      if (d.kind === 'md' && st.size > MAX_MD) m.note = 'Too large to show here. Open the file instead.';
+      else raw = fs.readFileSync(d.file, 'utf8');
+    } catch (e) {
+      if (id !== 'plan') return;   // a preview that just went away: its tab goes on the next poll
+      m.sig = id + (e.code === 'ENOENT' ? ':none' : ':' + e.code);
+      if (!force && m.sig === this._pvSent) return;
+      if (e.code === 'ENOENT') m.missing = true; else m.note = 'Could not read ' + d.rel + ' (' + e.code + ')';
+    }
+    this._pvSent = m.sig;
+    this._pvText = d.kind === 'md' ? raw : null;
+    if (raw != null) m.html = d.kind === 'md' ? render(raw, { tasks: id === 'plan', start: id === 'plan' }) : previewDoc(raw, this._nonce);
+    this._post(m);
   }
-  // live-refresh: a new/removed tab, or the shown preview re-staged
+  // live-refresh: a new/removed tab, or the shown document changed
   _pollPreviews() {
     if (!this.panel || !this.panel.visible || !this.target) return;
     this._postPreviews();
-    if (this._pvLabel) this._sendPreview(this._pvLabel);
+    if (this._pvId) this._sendPreview(this._pvId);
+  }
+  _setTask(m) {
+    const d = this._doc('plan'); if (!d) return;
+    let ok = false;
+    if (this._pvId === 'plan' && m.sig === this._pvSent && this._pvText != null) {
+      try { ok = pvs.setTask(d.file, this._pvText, m.line, !!m.checked); }
+      catch (e) { vscode.window.showErrorMessage('Could not update the plan: ' + e.message); }
+      if (!ok) vscode.window.setStatusBarMessage('$(info) The plan changed in the meantime: reloaded, nothing written', 5000);
+    }
+    this._sendPreview('plan', true);
+  }
+  _hidePreview(id) {
+    const t = this.target, p = this._previews().find((x) => x.id === id); if (!p) return;
+    const to = pvs.hide(t.wt, p.file);
+    // a mockup kept in .claude/previews and staged as well: both go, or the tab would stay
+    const again = this._previews().find((x) => x.id === id);
+    if (again) pvs.hide(t.wt, again.file);
+    vscode.window.setStatusBarMessage('$(eye-closed) Moved to ' + path.relative(t.wt, to), 5000);
+    if (this._pvId === id) this._pvId = null;
+    this._postPreviews();
   }
   _stopPoll() { if (this._pvTimer) { clearInterval(this._pvTimer); this._pvTimer = null; } }
 
@@ -268,11 +322,28 @@ class ChangesPanel {
     if (!m) return;
     const t = this.target;
     switch (m.cmd) {
-      case 'ready': this.testsToggled(); if (t) { if (!this._watch) this._watchTarget(); this.refresh(true); } break;
+      case 'ready': if (this._onSize) this._onSize({ width: m.width, screen: m.screen });
+        this.testsToggled(); if (t) { if (!this._watch) this._watchTarget(); this.refresh(true); } break;
       case 'refresh': this.refresh(true); break;
       case 'select': if (t) await this._loadDiff(m.sel); break;
-      case 'preview': this._pvLabel = m.label || null; this._sendPreview(this._pvLabel, m.sig == null || m.sig !== this._pvSent); break;
-      case 'planAction': if (t && m.title) this.dev.startPlanItem(t.slug, t.name, m.id || '', m.title); break;
+      case 'preview': this._pvId = m.id || null; if (this._pvId) this._sendPreview(this._pvId, m.sig == null || m.sig !== this._pvSent); break;
+      case 'task': this._setTask(m); break;
+      case 'startTask': if (t && m.title) this.dev.startPlanItem(t.slug, t.name, String(m.title).replace(/[\x00-\x1f\x7f\s]+/g, ' ').trim().slice(0, 300)); break;
+      case 'copyDoc': {
+        const d = this._doc(m.id); if (!d) break;
+        await vscode.env.clipboard.writeText(fs.readFileSync(d.file, 'utf8'));
+        vscode.window.setStatusBarMessage('$(copy) Copied ' + d.rel, 2000);
+        break;
+      }
+      case 'hideDoc': this._hidePreview(m.id); break;
+      case 'openDoc': { const d = this._doc(m.id); if (d && fs.existsSync(d.file)) await this._open(fileUri(d.file), d.rel, d.file); break; }
+      case 'openRef': {
+        const d = this._doc(m.id); if (!d || !m.file) break;
+        const fp = pvs.resolveFile(t.wt, d.file, String(m.file));
+        if (fp) await this._open(fileUri(fp), String(m.file), fp, +m.line || 0);
+        else vscode.window.setStatusBarMessage('$(info) ' + m.file + ' is not in this worktree', 4000);
+        break;
+      }
       case 'pick': await this.pick(); break;
       case 'copy': await vscode.env.clipboard.writeText(m.text || ''); vscode.window.setStatusBarMessage('$(copy) Copied ' + String(m.text).slice(0, 12), 2000); break;
       case 'toggleTests': {
@@ -305,17 +376,22 @@ class ChangesPanel {
   // vscode.open lets VS Code pick the editor (text, image preview, binary placeholder) instead of
   // showTextDocument's "seems to be binary" error. A file gone from disk opens read-only at its last revision.
   async _openFile(sel, f) {
-    const wt = this.target.wt, fp = path.join(wt, f.path), opts = { viewColumn: this._col(), preview: true };
+    const wt = this.target.wt, fp = path.join(wt, f.path);
     let uri = null;
     if (f.status !== 'deleted' && fs.existsSync(fp)) uri = fileUri(fp);
     else if (f.status === 'deleted') uri = revUri(wt, f.path, sel === WORKING ? 'HEAD' : sel + '^');
     else if (sel !== WORKING) uri = revUri(wt, f.path, sel);
     if (!uri) { vscode.window.setStatusBarMessage('$(info) ' + f.path + ' is no longer on disk', 4000); return; }
+    await this._open(uri, f.path, fp);
+  }
+  async _open(uri, label, fp, line) {
+    const opts = { viewColumn: this._col(), preview: true };
+    if (line) opts.selection = new vscode.Range(line - 1, 0, line - 1, 0);
     try { await vscode.commands.executeCommand('vscode.open', uri, opts); }
     catch {
       if (uri.scheme === 'vscode-remote') { try { return await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(fp), opts); } catch {} }
       if (uri.scheme === 'file') await vscode.commands.executeCommand('revealInExplorer', uri).then(undefined, () => {});
-      vscode.window.setStatusBarMessage('$(warning) Could not open ' + f.path, 4000);
+      vscode.window.setStatusBarMessage('$(warning) Could not open ' + label, 4000);
     }
   }
   _sides(sel, f) {

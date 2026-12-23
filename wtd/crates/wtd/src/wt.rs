@@ -45,6 +45,7 @@ pub fn forget_worktree_state(dev: &Path, slug: &str, name: &str) {
     forget_state(dev, "session-ids", &key);
     forget_state(dev, "session-ids", &format!("{key}.codex"));
     forget_state(dev, "session-accounts", &key);
+    forget_state(dev, "identity-ok", &key);
     forget_state(dev, "status", &format!("{slug}__{}", name.replace('/', "__")));
     let pv = name.split('/').fold(state(dev, "previews").join(slug), |p, c| p.join(c));
     let _ = crate::settings::remove_tree(&pv);
@@ -79,6 +80,7 @@ pub fn remove(dev: &Path, slug: &str, name: &str, force: bool, delete_branch: bo
     if let Some(e) = crate::wsl_backend::find_any(dev, &format!("{slug}/{name}")) {
         return crate::wsl_backend::remove(dev, &e, force, delete_branch);
     }
+    crate::linked::require_closed(dev, &format!("{slug}/{name}"))?;
     let mut log = vec![];
     let wt = paths::worktree_path(dev, &format!("{slug}/{name}"));
     if wt.is_dir() {
@@ -144,7 +146,7 @@ pub fn remove(dev: &Path, slug: &str, name: &str, force: bool, delete_branch: bo
 
 /// Remove now-empty namespace folders (`worktrees/<slug>/feat/`) up to, not including, `worktrees/`.
 fn prune_empty_parents(dev: &Path, from: &Path) {
-    let stop = dev.join("worktrees");
+    let stop = crate::linked::roots(dev).into_iter().find(|r| from.starts_with(r)).unwrap_or_else(|| dev.to_path_buf()).join("worktrees");
     let mut p = from.parent().map(Path::to_path_buf);
     while let Some(d) = p {
         if d == stop || !d.starts_with(&stop) || std::fs::remove_dir(&d).is_err() {
@@ -158,7 +160,7 @@ fn prune_empty_parents(dev: &Path, from: &Path) {
 /// Close whatever still has its working directory in the worktree (a stray shell, an orphaned terminal
 /// from an editor reload): Windows refuses to move or delete a folder something is "in".
 fn release_folder(wt: &Path) {
-    let killed = crate::win::kill_processes_in(wt);
+    let killed = crate::sys::kill_processes_in(wt);
     if !killed.is_empty() {
         eprintln!("closed {} process(es) still working in {}", killed.len(), wt.display());
         std::thread::sleep(std::time::Duration::from_millis(500));
@@ -184,40 +186,28 @@ pub fn archive(dev: &Path, slug: &str, name: &str) -> Result<PathBuf> {
     if let Some(e) = crate::wsl_backend::find(dev, &format!("{slug}/{name}")) {
         return Ok(crate::wsl_backend::archive(dev, &e)?.unc());
     }
-    let bare = gitx::require_repo(dev, slug)?;
     let wt = paths::worktree_path(dev, &format!("{slug}/{name}"));
     if !wt.is_dir() {
         bail!("no worktree '{name}' in '{slug}'");
     }
-    let arc = name.split('/').fold(dev.join("worktrees").join(slug).join("archive"), |p, c| p.join(c));
+    let home = crate::linked::home_of(dev, &format!("{slug}/{name}"));
+    let arc = name.split('/').fold(home.join("worktrees").join(slug).join("archive"), |p, c| p.join(c));
     if arc.exists() {
         bail!("archive target already exists: {}", arc.display());
     }
+    crate::linked::require_closed(dev, &format!("{slug}/{name}"))?;
     std::fs::create_dir_all(arc.parent().unwrap())?;
     release_folder(&wt);
-    retry_while_busy(|| gitx::out(&["-C", &s(&bare), "worktree", "move", &s(&wt), &s(&arc)]))
-        .context("git worktree move failed (worktree locked, or a process is using it?)")?;
+    if paths::repo_less(slug) {
+        retry_while_busy(|| Ok(std::fs::rename(&wt, &arc)?)).context("moving the folder failed (a process is using it?)")?;
+    } else {
+        let bare = gitx::require_repo(dev, slug)?;
+        retry_while_busy(|| gitx::out(&["-C", &s(&bare), "worktree", "move", &s(&wt), &s(&arc)]))
+            .context("git worktree move failed (worktree locked, or a process is using it?)")?;
+    }
     crate::wt::forget_state(dev, "status", &format!("{slug}__{}", name.replace('/', "__")));
     prune_empty_parents(dev, &wt);
     Ok(arc)
-}
-
-/// Move an archived worktree back into the active rotation.
-pub fn restore(dev: &Path, slug: &str, name: &str) -> Result<PathBuf> {
-    let bare = gitx::require_repo(dev, slug)?;
-    let arc = name.split('/').fold(dev.join("worktrees").join(slug).join("archive"), |p, c| p.join(c));
-    let wt = paths::worktree_path(dev, &format!("{slug}/{name}"));
-    std::fs::create_dir_all(wt.parent().unwrap())?;
-    gitx::out(&["-C", &s(&bare), "worktree", "move", &s(&arc), &s(&wt)])?;
-    // tidy now-empty archive/ parents
-    let mut p = arc.parent().map(Path::to_path_buf);
-    while let Some(d) = p {
-        if std::fs::remove_dir(&d).is_err() {
-            break;
-        }
-        p = d.parent().map(Path::to_path_buf);
-    }
-    Ok(wt)
 }
 
 /// Merge `.wtd/repo-hooks/<slug>.json` (Claude hook fragments) into the worktree's project settings.

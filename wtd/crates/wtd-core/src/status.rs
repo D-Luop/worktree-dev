@@ -1,8 +1,8 @@
 //! A worktree's Claude status: the state machine formerly in `.wtd/hooks/wt-status.sh`.
 //!
 //! States: working (busy) · input (your turn) · limited (waiting for a usage-limit reset) · reviewing
-//! · pr · done · stopped · none.
-//! `pr` and `done` are sticky milestones that don't freeze live activity: a new turn shows `working`
+//! · pr · ir · done · hold · stopped · none.
+//! `pr`, `ir` (in review), `done` and `hold` (parked) are sticky milestones that don't freeze live activity: a new turn shows `working`
 //! while stashing the milestone, a read-only turn restores it, and a real source edit drops it.
 //! `reviewing` is owned by the reviewer and survives agent turns. `limited` is live like `working`: it
 //! holds through turn-end notifications and clears on the next prompt or tool call.
@@ -19,7 +19,11 @@ pub enum Status {
     Limited,
     Reviewing,
     Pr,
+    /// In review: the PR is up and waiting for a reviewer.
+    Ir,
     Done,
+    /// Parked: its session is ended and it's listed under Held.
+    Hold,
     Stopped,
 }
 
@@ -31,7 +35,9 @@ impl Status {
             "limited" => Status::Limited,
             "reviewing" => Status::Reviewing,
             "pr" => Status::Pr,
+            "ir" => Status::Ir,
             "done" => Status::Done,
+            "hold" => Status::Hold,
             "stopped" => Status::Stopped,
             _ => Status::None,
         }
@@ -46,13 +52,15 @@ impl Status {
             Status::Limited => "limited",
             Status::Reviewing => "reviewing",
             Status::Pr => "pr",
+            Status::Ir => "ir",
             Status::Done => "done",
+            Status::Hold => "hold",
             Status::Stopped => "stopped",
         }
     }
 
     fn is_milestone(self) -> bool {
-        matches!(self, Status::Pr | Status::Done)
+        matches!(self, Status::Pr | Status::Ir | Status::Done | Status::Hold)
     }
 }
 
@@ -70,6 +78,8 @@ pub enum Event {
     Reviewed,
     Done,
     Pr,
+    Ir,
+    Hold,
     /// A new prompt (UserPromptSubmit).
     Working,
     /// Any tool call (PreToolUse).
@@ -93,6 +103,8 @@ impl Event {
             "reviewed" => Event::Reviewed,
             "done" => Event::Done,
             "pr" => Event::Pr,
+            "ir" => Event::Ir,
+            "hold" => Event::Hold,
             "working" => Event::Working,
             "tool" => Event::Tool,
             "limited" => Event::Limited { resets_at: 0 },
@@ -154,6 +166,8 @@ fn transition(status: Status, stash: Status, ev: &Event) -> (Status, Status) {
         Event::Reviewed => (Status::Input, stash),
         Event::Done => (Status::Done, none),
         Event::Pr => (Status::Pr, none),
+        Event::Ir => (Status::Ir, none),
+        Event::Hold => (Status::Hold, none),
         Event::Working | Event::Tool | Event::Limited { .. } => {
             let next = if matches!(ev, Event::Limited { .. }) { Status::Limited } else { Status::Working };
             match status {
@@ -168,7 +182,7 @@ fn transition(status: Status, stash: Status, ev: &Event) -> (Status, Status) {
             if stash != none {
                 return (stash, none);
             }
-            let keep = matches!(status, Status::Reviewing | Status::Done | Status::Pr);
+            let keep = status == Status::Reviewing || status.is_milestone();
             match (ev, keep) {
                 (_, true) => cur,
                 (Event::Stop, false) => (Status::Input, stash),
@@ -209,7 +223,7 @@ mod tests {
 
     #[test]
     fn milestone_survives_read_only_turn() {
-        for m in [Done, Pr] {
+        for m in [Done, Pr, Ir, Hold] {
             let s = run(st(m, None), &[Event::Working, Event::Tool]);
             assert_eq!(s, st(Working, m));
             assert_eq!(apply(s, &Event::Stop), st(m, None));
@@ -273,7 +287,7 @@ mod tests {
 
     #[test]
     fn limit_stashes_milestone_like_working() {
-        for m in [Done, Pr] {
+        for m in [Done, Pr, Ir, Hold] {
             assert_eq!(apply(st(m, None), &limited(7)), lim(7, m));
             let s = run(st(m, None), &[Event::Working, limited(7)]);
             assert_eq!(s, lim(7, m));
