@@ -706,6 +706,7 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
         v
     } else {
         let cfg = acct.claude_dir.clone().unwrap_or(paths::home_dir()?.join(".claude"));
+        set_subagent_model();
         let mut v = vec!["claude".to_string()];
         v.extend(crate::isolated::claude_args(dev, &cfg)?);
         v.extend(["--permission-mode".to_string(), pmode]);
@@ -731,6 +732,12 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
         return Ok(0);
     }
     crate::attach::host_main(&hargs)
+}
+
+fn set_subagent_model() {
+    for (k, v) in crate::session_env::subagent_vars() {
+        std::env::set_var(k, v);
+    }
 }
 
 /// The delegator `agent` is being run from. `WTD_WORKTREE` (set on every session `agent` launches,
@@ -825,6 +832,7 @@ pub fn assistant_main(args: &[String]) -> Result<i32> {
     };
     std::env::set_current_dir(&dev)?;
     crate::identity::session::enter(&dev, None, None)?; // it works across repos: each keeps its own git email
+    set_subagent_model();
     std::env::set_var("WTD_SESSION", "assistant");
     std::env::set_var("WTD_WORKTREE", wtd_core::model::DEV_ID);
     let mut hargs = vec!["--kind".to_string(), "assistant".into(), "--account".into(), account.clone().unwrap_or_else(|| "default".into()), "--".into(),

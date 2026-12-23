@@ -47,9 +47,35 @@ pub fn current() -> Vec<(String, String)> {
     scrub(std::env::vars_os().map(|(k, v)| (k.to_string_lossy().into(), v.to_string_lossy().into())))
 }
 
+/// Runs every subagent of a Claude session on one model, whatever the session or the subagent's own
+/// definition asks for. Without FORCE the built-in Explore and Plan agents ignore the model.
+pub const SUBAGENT_VARS: [&str; 2] = ["CLAUDE_CODE_SUBAGENT_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL_FORCE"];
+
+/// What a Claude session is launched with: `AGENT_SUBAGENT_MODEL`, or sonnet. Keep
+/// `.wtd/scripts/platform-lib.sh` (`wtd_subagent_model`) in step.
+pub fn subagent_vars() -> Vec<(&'static str, String)> {
+    subagent_vars_for(std::env::var("AGENT_SUBAGENT_MODEL").ok().as_deref())
+}
+
+/// Empty or `inherit` leaves the choice to Claude (Windows can't hold an empty variable).
+fn subagent_vars_for(choice: Option<&str>) -> Vec<(&'static str, String)> {
+    match choice.unwrap_or("sonnet").trim() {
+        "" | "inherit" => vec![],
+        m => SUBAGENT_VARS.into_iter().zip([m.to_string(), "1".into()]).collect(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subagents_run_on_sonnet_unless_told_otherwise() {
+        let on = |m: &str| vec![("CLAUDE_CODE_SUBAGENT_MODEL", m.to_string()), ("CLAUDE_CODE_SUBAGENT_MODEL_FORCE", "1".to_string())];
+        assert_eq!(subagent_vars_for(None), on("sonnet"));
+        assert_eq!(subagent_vars_for(Some("haiku")), on("haiku"));
+        assert!(subagent_vars_for(Some("")).is_empty() && subagent_vars_for(Some("inherit")).is_empty());
+    }
 
     fn env(keys: &[&str]) -> Vec<(String, String)> {
         keys.iter().map(|k| (k.to_string(), "x".to_string())).collect()

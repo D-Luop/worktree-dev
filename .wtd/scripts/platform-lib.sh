@@ -72,9 +72,23 @@ WTD_SESSION_ENV_VARS="CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_CHILD_SESSIO
 # shellcheck disable=SC2086
 wtd_scrub_session_env() { unset $WTD_SESSION_ENV_VARS; }
 
+# wtd_subagent_model  → the model every subagent of a claude session runs on, or nothing to let claude
+# choose. Mirrors subagent_vars in wtd/crates/wtd/src/session_env.rs, which says why it's forced.
+wtd_subagent_model() {
+  local m="${AGENT_SUBAGENT_MODEL-sonnet}"
+  [ "$m" = inherit ] || printf '%s' "$m"
+}
+
 # wtd_exec_claude <claude args…> / wtd_exec_agent <program> <args…>  → exec the agent CLI in this terminal.
 wtd_exec_claude() { wtd_exec_agent claude "$@"; }
-wtd_exec_agent() { wtd_scrub_session_env; exec "$@"; }
+wtd_exec_agent() {
+  wtd_scrub_session_env
+  local m; m="$(wtd_subagent_model)"
+  if [ "$1" = claude ] && [ -n "$m" ]; then
+    export CLAUDE_CODE_SUBAGENT_MODEL="$m" CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1
+  fi
+  exec "$@"
+}
 
 # wtd_git_perf_config <bare>  → cheaper `git status` in every worktree of this bare (config is shared):
 # untrackedCache + manyFiles (index v4). Deliberately NOT core.fsmonitor: on a ~3k-file repo it measured

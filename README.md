@@ -364,6 +364,11 @@ Each worktree's `CLAUDE.md` is seeded with the team's working rules:
 
 No AI attribution is added to commits or PRs: a `commit-msg` hook strips it.
 
+Subagents of a Claude session run on Sonnet, while the session itself keeps its own model. Set
+`AGENT_SUBAGENT_MODEL` to use another model, or to `inherit` (or empty) to let Claude choose again. It
+overrides a subagent's own `model:` and any model the session asks for; only forks, and skills set to
+inherit, still use the session's model. Needs Claude Code 2.1.257 or later. Codex sessions aren't affected.
+
 ## Session continuity
 
 Each worktree has a durable session id (`.wtd/state/session-ids/`). Reopening a worktree resumes

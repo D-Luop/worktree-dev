@@ -547,6 +547,8 @@ if ! tmux has-session -t "=$session" 2>/dev/null; then
   if [ "$launch_claude" = 1 ]; then
     if command -v claude >/dev/null 2>&1; then
       cli="claude --permission-mode $(printf %q "$pmode")"
+      submodel="$(wtd_subagent_model)"
+      [ -n "$submodel" ] && cli="CLAUDE_CODE_SUBAGENT_MODEL=$(printf %q "$submodel") CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1 $cli"
       [ -n "$ccdir" ] && cli="CLAUDE_CONFIG_DIR=$(printf %q "$ccdir") $cli"
       # the tmux server may have been started from inside a Claude session
       tmux send-keys -t "$main_pane" "unset $WTD_SESSION_ENV_VARS; $cli" C-m

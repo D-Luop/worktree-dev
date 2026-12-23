@@ -226,4 +226,5 @@ Set them under *Settings → Secrets and variables → Actions*, or with
 |---|---|
 | `WTD_DEV` | Use this dev root instead of the one `wtd.exe` lives in. |
 | `WTD_PIPE` | Use this pipe name instead of `wtd-<user>`, for running a test daemon beside the real one. The extension honours it too. |
+| `AGENT_SUBAGENT_MODEL` | The model all subagents of a Claude session run on (default `sonnet`). `inherit` lets Claude choose. |
 | `WTD_REVIEW_NO_OPEN=1` | `review` leaves its reports on disk instead of opening them in VS Code. |
