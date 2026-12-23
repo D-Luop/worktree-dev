@@ -394,6 +394,23 @@ pub fn local_offset() -> i64 {
     off
 }
 
+/// The same at another moment (unix seconds): daylight saving may have differed.
+pub fn local_offset_at(t: i64) -> i64 {
+    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime};
+    let ticks = ((t + 11_644_473_600) * 10_000_000) as u64;
+    let ft = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+    unsafe {
+        let (mut utc, mut local): (SYSTEMTIME, SYSTEMTIME) = (std::mem::zeroed(), std::mem::zeroed());
+        let mut back: FILETIME = std::mem::zeroed();
+        if FileTimeToSystemTime(&ft, &mut utc) == 0 || SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) == 0 || SystemTimeToFileTime(&local, &mut back) == 0 {
+            return local_offset();
+        }
+        let there = (back.dwHighDateTime as i64) << 32 | back.dwLowDateTime as i64;
+        there / 10_000_000 - 11_644_473_600 - t
+    }
+}
+
 /// Ring the bell of the terminal this process runs in (its stdout may be captured).
 pub fn ring_terminal_bell() {
     if let Ok(mut con) = std::fs::OpenOptions::new().write(true).open("CONOUT$") {
@@ -418,6 +435,11 @@ pub fn unlink_dir(link: &std::path::Path) -> std::io::Result<()> {
 }
 
 #[allow(dead_code)]
+/// Is this process part of an agent session? Here only the environment tells (see `fleet::caller`).
+pub fn in_session() -> bool {
+    false
+}
+
 pub fn is_null(h: HANDLE) -> bool {
     h.is_null()
 }

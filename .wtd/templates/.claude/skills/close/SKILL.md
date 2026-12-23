@@ -1,19 +1,18 @@
 ---
 name: close
 description: >
-  Close THIS worktree's tmux session (end all its panes), keeping the worktree on disk. Use when the
-  user says close / stop / "end this session" / "close the terminal" or invokes /close. Does NOT
-  remove the worktree or branch — that's `agent rm`.
+  End THIS worktree's session and keep the worktree. Use when the user says close / stop / "end this
+  session", or invokes /close. Does not remove the worktree or its branch.
 allowed-tools: Bash
 ---
 
-# Close this tmux session
+# Close this session
 
-Run the command:
+Say it's closing first: the command ends this session, so nothing you write afterwards is seen.
+
 ```
 close
 ```
-It ends the current session (all panes) but keeps the worktree, branch, and uncommitted changes on
-disk — reopen later with `agent <slug> <name>`. The session (and this Claude process) terminates
-immediately, so don't expect to report anything afterward. Do NOT use `agent rm` (that deletes the
-worktree).
+
+The worktree, branch and uncommitted changes stay, and opening it again resumes the conversation. Don't use
+`agent rm`; that deletes the worktree.

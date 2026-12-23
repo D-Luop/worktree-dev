@@ -289,6 +289,10 @@ impl App {
             self.status = format!("{}'s files can't be reached from here", w.id);
             return;
         }
+        if w.peer.is_some() && w.platform != wtd_core::model::Platform::host() {
+            self.status = format!("for its changes, run: wtd changes {}", w.id); // its own git reads it right
+            return;
+        }
         let wt = PathBuf::from(&w.path);
         self.changes = Some(ChangesView { id: w.id.clone(), summary: changes::summary(&wt), wt, sel: 0, files: vec![], shown: None, scroll: (0, 0), focus_diff: false, loaded: Instant::now() });
         self.view = View::Changes;
@@ -488,7 +492,7 @@ impl App {
             ListItem::new(vec![
                 Line::from(vec![Span::raw(indent), Span::styled(format!("{g} "), Style::default().fg(col)), Span::styled(w.name.clone(), Style::default().add_modifier(if attached { Modifier::BOLD } else { Modifier::empty() }))]),
                 Line::from(Span::styled(format!("{indent}  {}{}{}{}", w.slug, if w.git.dirty { " ●" } else { "" }, if w.git.ahead > 0 { format!(" ↑{}", w.git.ahead) } else { String::new() },
-                    if w.status == Status::Limited { format!(" · {}", crate::limit::label_now(w.limit_resets_at)) } else { String::new() }), Style::default().fg(Color::DarkGray))),
+                    if w.status == Status::Limited { format!(" · {}", crate::limit::label_now(w.limit_resets_at, w.resume_at)) } else { String::new() }), Style::default().fg(Color::DarkGray))),
             ])
         }).collect();
         let title = Line::from(vec![Span::styled(" WorkTreeDev ", Style::default().add_modifier(Modifier::BOLD)), Span::styled(if up { "" } else { "daemon down " }, Style::default().fg(Color::Red))]);

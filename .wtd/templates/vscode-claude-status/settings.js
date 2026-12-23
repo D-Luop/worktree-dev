@@ -4,6 +4,7 @@
 // module in plain node to parse-check the page script (settingsHtml).
 
 const cp = require('child_process');
+const identities = require('./identities');
 
 // a customization layer from a webview message: { repo?, platform? }
 const layerArgs = (m) => (m.repo ? ['--repo', m.repo] : []).concat(m.platform ? ['--platform', m.platform] : []);
@@ -58,7 +59,7 @@ class SettingsPanel {
 
   async reload(refreshPlatforms) {
     if (!this.panel) return;
-    const [repos, accounts, env, config, custom, update, platforms, platformConfig, installs] = await Promise.all([
+    const [repos, accounts, env, config, custom, update, platforms, platformConfig, installs, automation] = await Promise.all([
       this.wtd(['repo', 'ls']).catch((e) => ({ error: e.message })),
       this.wtd(['account', 'ls']).catch((e) => ({ error: e.message })),
       this.wtd(['env']).catch((e) => ({ error: e.message })),
@@ -68,9 +69,13 @@ class SettingsPanel {
       this.wtd(['platforms'].concat(refreshPlatforms ? ['--refresh'] : [])).then((l) => l.filter((p) => p.kind !== 'peer')).catch(() => []),
       this.wtd(['config', 'platform']).catch(() => ({})),
       this.wtd(['migrate', 'scan']).catch((e) => ({ error: e.message })),
+      this.wtd(['automation', 'ls']).catch(() => null),
     ]);
-    this.post({ type: 'data', repos, accounts, env, config, custom, update, platforms, platformConfig, installs, peers: (this.d.daemon && this.d.daemon.peers) || [], os: process.platform, daemon: this._daemonState(), usage: this._usage() });
+    identities.load(this._ids());
+    this.post({ type: 'data', repos, accounts, env, config, custom, update, platforms, platformConfig, installs, automation, peers: (this.d.daemon && this.d.daemon.peers) || [], os: process.platform, daemon: this._daemonState(), usage: this._usage() });
   }
+
+  _ids() { return { wtd: (a) => this.wtd(a), post: (m) => this.post(m), exe: () => this.d.wtdExe() }; }
 
   terminal(name, env, command, why) {
     const vscode = this.d.vscode;
@@ -169,6 +174,10 @@ class SettingsPanel {
       }
       case 'reposDirClear': return run(['repo', 'set-dir', '--clear']);
 
+      case 'identity':
+        return identities.onMsg(this._ids(), m, async (name) => await vscode.window.showWarningMessage('Remove the identity "' + name + '"?',
+          { modal: true, detail: 'Its repos are no longer guarded. No repo or login is touched.' }, 'Remove') === 'Remove');
+
       // --- guardrails ---
       case 'guardSave': return run(['repo', 'set-guardrails', m.slug, JSON.stringify(m.value)]);
 
@@ -210,6 +219,8 @@ class SettingsPanel {
       case 'daemonToggle': this.d.toggleDaemon(m.want); return;
       case 'trayLogon': return run(['tray', '--logon', m.on ? 'on' : 'off']);
       case 'traySpawn': return run(['tray', '--spawn'], null, false);
+
+      case 'autoSet': return run(['automation', 'set', m.name, m.on ? 'on' : 'off']);
 
       // --- updates ---
       case 'updConfig': return run(['update', 'config', m.flag, m.value]);
@@ -318,11 +329,13 @@ function settingsHtml() {
     <a data-to="accounts"><i class="codicon codicon-account"></i>Accounts</a>
     <a data-to="migrate"><i class="codicon codicon-history"></i>Migrate</a>
     <a data-to="defaults"><i class="codicon codicon-settings"></i>Defaults</a>
+    <a data-to="identities"><i class="codicon codicon-person"></i>Identities</a>
     <a data-to="guardrails"><i class="codicon codicon-shield"></i>PR guardrails</a>
     <a data-to="custom"><i class="codicon codicon-extensions"></i>Customizations</a>
     <a data-to="platforms"><i class="codicon codicon-vm"></i>Platforms</a>
     <a data-to="peers"><i class="codicon codicon-remote"></i>Other side</a>
     <a data-to="github"><i class="codicon codicon-github"></i>GitHub</a>
+    <a data-to="automation"><i class="codicon codicon-zap"></i>Automation</a>
     <a data-to="daemon"><i class="codicon codicon-server-process"></i>Daemon<span id="navTray"> &amp; tray</span></a>
     <a data-to="updates"><i class="codicon codicon-cloud-download"></i>Updates</a>
   </nav>
@@ -694,6 +707,19 @@ function settingsHtml() {
       + '<div class="help">Only the icon starts — not the daemon. New icons land in the taskbar’s ^ overflow; drag it onto the taskbar to keep it visible.</div></div></div>');
   }
 
+  // ---------- Automation ----------
+  function automationSection(){
+    const s=D.automation;
+    if(!s) return '<div class="empty">Unavailable: this needs a newer wtd.</div>';
+    const row=(key,label,help)=>'<label class="toggle"><input type="checkbox" data-act="autoSet" data-name="'+key+'"'+(s[key]?' checked':'')+'> '+label+'</label><div class="help">'+help+'</div>';
+    return '<div class="card"><div class="body">'
+      + row('doneOnMerge','Mark a worktree done when its PR is merged','Checks GitHub every few minutes. Leaves it alone if it is working or on hold, or has uncommitted changes or newer commits. Nothing is archived or deleted.')
+      + row('resumeAfterLimit','Continue sessions after a usage limit resets','A minute or two after the reset, sends “continue where you left off” to each Claude session the limit stopped. <b>This uses your quota while you may be away.</b> Skipped if you typed in the session, or it is waiting for an answer. The row shows when it will happen.')
+      + row('dailyLog','Keep a daily log','Your commits, PRs, tickets and finished worktrees, per day. Stays on this machine. Open it with <span class="mono">wtd daylog</span> or Daily log in the panel’s … menu.')
+      + row('dailyLogSummaries','Have Claude sum up each finished day','Sends that day’s log to Claude (Haiku), which uses your quota. Only for repo owners with their own login under Defaults → Reviews, and only through that login.')
+      + '</div></div>';
+  }
+
   // ---------- Updates ----------
   function updatesSection(){
     const u=D.update;
@@ -731,6 +757,7 @@ function settingsHtml() {
     document.getElementById('main').innerHTML =
         section('repos','repo','Repositories','Each repo is cloned once; worktrees branch off it. Link a repo to GitHub to pick issues when starting a session.',
           (D.repos&&D.repos.error?'<div class="note err">'+esc(D.repos.error)+'</div>':'')+reposDirCard()+(repos.length?repos.map(repoCard).join(''):'<div class="empty">No repositories yet.</div>')+addRepoCard())
+      + section('identities','person','Identities','Keep git identities apart, e.g. personal and work: commits and pushes that would mix them are refused, and each session gets its owner’s email and logins. Off until you add one.', identitiesHtml())
       + section('guardrails','shield','PR guardrails','Checks a worktree must pass before it can be marked PR-ready (<span class="mono">agent pr</span> / <span class="mono">/pr</span>), and branches nothing may push. Enforced by wtd and a git pre-push hook — not just instructions to the agent.', guardrailsSection())
       + section('custom','extensions','Customizations','Presets for Claude and Codex (skills, subagents, commands, rules, tools, CLAUDE.md / AGENTS.md and hooks) for every worktree, one repo’s, or one platform’s. Kept in <span class="mono">.wtd/custom</span> (yours, not in git) and applied each time a session opens.', customSection())
       + section('accounts','account','Accounts','Claude and Codex logins. Usage and billing follow the account a session runs under.', accountsSection())
@@ -739,6 +766,7 @@ function settingsHtml() {
       + section('platforms','vm','Platforms','Run a worktree on Windows or inside a WSL distro (its own clone in the distro’s filesystem). Pick per session in New Session; set the defaults here.', platformsSection())
       + section('peers','remote','Other side','A second WorkTreeDev on this machine (Windows from WSL, or a WSL distro from Windows), managed from here too.', peersSection())
       + section('github','github','GitHub','Used to list issues and project items in New Session.', githubSection())
+      + section('automation','zap','Automation','What the daemon does by itself while it runs.', automationSection())
       + section('daemon','server-process',HOST(D)==='Linux'?'Daemon':'Daemon & tray','', daemonSection())
       + section('updates','cloud-download','Updates','', updatesSection());
     document.getElementById('navTray').hidden=HOST(D)==='Linux';
@@ -770,6 +798,7 @@ function settingsHtml() {
     else if(t.dataset.act==='platformSet') send({op:'platformSet', repo:t.dataset.repo||null, value:t.value});
     else if(t.dataset.act==='boardSet'||t.dataset.act==='baseSet'){ delete ui.results['set:'+t.dataset.slug]; send({op:t.dataset.act, key:'set:'+t.dataset.slug, slug:t.dataset.slug, value:t.value.trim()}); }
     else if(t.dataset.act==='reviewFor') send({op:'reviewFor', owner:t.dataset.owner, value:t.value});
+    else if(t.dataset.act==='autoSet') send({op:'autoSet', name:t.dataset.name, on:t.checked});
     else if(t.dataset.act==='trayLogon') send({op:'trayLogon', on:t.checked});
     else if(t.dataset.act==='updAuto') send({op:'updConfig', flag:'--auto', value:t.checked?'on':'off'});
     else if(t.dataset.act==='updChannel') send({op:'updConfig', flag:'--channel', value:t.value});
@@ -797,7 +826,7 @@ function settingsHtml() {
     const n=e.target.closest('[data-to]'); if(n){ document.getElementById(n.dataset.to).scrollIntoView({behavior:'smooth'}); return; }
     const b=e.target.closest('[data-act]'); if(!b||b.disabled) return;
     const a=b.dataset.act, k=b.dataset.k;
-    if(a==='role'||a==='trayLogon'||a==='updAuto'||a==='updChannel'||a==='updLive'||a==='customAddRepo'||a==='customAddPlatform'||a==='customDisable'||a==='platformSet'||a==='boardSet'||a==='baseSet'||a==='reviewFor') return;   // handled on change
+    if(a==='role'||a==='autoSet'||a==='trayLogon'||a==='updAuto'||a==='updChannel'||a==='updLive'||a==='customAddRepo'||a==='customAddPlatform'||a==='customDisable'||a==='platformSet'||a==='boardSet'||a==='baseSet'||a==='reviewFor') return;   // handled on change
     if(a==='toggle'){ ui.open[k]=!ui.open[k]; render(); }
     else if(a==='kind'){ const f=ui.forms[k]; const v=b.dataset.v; const slug=k.slice(5); const r=D.repos.find(x=>x.slug===slug)||{};
       f.issueSource = v==='none'?null:(v==='repo'?{kind:'repo',repo:(f.repo||r.github_detected||''),labels:[],assignee:''}:{kind:'project'});
@@ -844,7 +873,7 @@ function settingsHtml() {
   });
 
   // nav highlight follows scroll
-  function spy(){ const ids=['repos','guardrails','custom','accounts','defaults','migrate','platforms','peers','github','daemon','updates']; let cur=ids[0];
+  function spy(){ const ids=['repos','identities','guardrails','custom','accounts','defaults','migrate','platforms','peers','github','automation','daemon','updates']; let cur=ids[0];
     for(const id of ids){ const s=document.getElementById(id); if(s && s.getBoundingClientRect().top<120) cur=id; }
     document.querySelectorAll('nav a').forEach(a=>a.classList.toggle('on', a.dataset.to===cur)); }
   window.addEventListener('scroll', spy, {passive:true});
@@ -890,8 +919,9 @@ function settingsHtml() {
       render();
     }
   });
+  const identitiesHtml = __IDENTITIES__(esc, ico, send, render, () => (Array.isArray(D&&D.accounts)?D.accounts:[]).filter(a=>a.provider==='claude').map(a=>a.name));
   send({op:'ready'});
-</script></body></html>`;
+</script></body></html>`.replace('__IDENTITIES__', () => identities.pageScript());
 }
 
 module.exports = { SettingsPanel, settingsHtml };

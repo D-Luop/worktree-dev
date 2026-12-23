@@ -2,7 +2,7 @@
 //! `app/feat/x` of the peer `windows`: the command runs on that side, by that side's own `wtd`, and a
 //! terminal attaches to its session through a bridge of its own.
 
-use std::io::{Read, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::path::Path;
 use std::time::Duration;
 
@@ -14,7 +14,7 @@ use wtd_core::protocol::method;
 
 use super::{Peer, Wire};
 use crate::wsl_backend::path::{from_mnt, to_mnt, unc};
-use crate::{agent, attach, client::Client, console, paths};
+use crate::{agent, attach, client::Client, console, fleet, paths};
 
 /// Creating a worktree may fetch a large repo first.
 const RUN_TIMEOUT: Duration = Duration::from_secs(600);
@@ -37,7 +37,7 @@ pub fn intercept(cmd: &str, rest: &[String]) -> Option<Result<i32>> {
     let at = |i: usize| rest.get(i).and_then(|s| split_peer(s)).map(|(p, id)| (i, p.to_string(), id));
     let verb = rest.first().map(String::as_str).unwrap_or("");
     let hit = match cmd {
-        "agent" if matches!(verb, "stop" | "kill" | "hold" | "rm") => (1..rest.len()).find(|i| !rest[*i].starts_with('-')).and_then(at),
+        "agent" if matches!(verb, "stop" | "kill" | "hold" | "rm" | "show" | "tail" | "fresh") => (1..rest.len()).find(|i| !rest[*i].starts_with('-')).and_then(at),
         "agent" => {
             if let Some(p) = platform_peer(rest) {
                 return Some(launch(&p, rest));
@@ -60,7 +60,12 @@ pub fn intercept(cmd: &str, rest: &[String]) -> Option<Result<i32>> {
         args.extend(rest.iter().cloned());
         args[i + 1] = id;
         match (cmd, verb) {
-            ("agent", "stop" | "kill" | "hold") => {}
+            ("agent", "stop" | "kill" | "hold" | "show" | "tail") => {}
+            ("agent", "fresh") => {
+                if fleet::caller().is_some() {
+                    bail!("only the user can restart another worktree's agent");
+                }
+            }
             ("agent", "rm") => {
                 if !rest.iter().any(|a| a == "-y" || a == "--yes") {
                     println!("About to remove {} on {}", args[2..].iter().filter(|a| !a.starts_with('-')).cloned().collect::<Vec<_>>().join("/"), peer.name);
@@ -92,10 +97,28 @@ pub fn run_through(dev: &Path, peer: &Peer, args: &[String], issue: Option<Strin
         m => anyhow::anyhow!("{}: {m}", peer.name),
     })?;
     // what it says about attaching is for a terminal on its own side
-    print!("{}", r["stdout"].as_str().unwrap_or("").split_inclusive('\n').filter(|l| !(l.starts_with("started ") && l.contains("`wtd attach "))).collect::<String>());
+    let mut out = r["stdout"].as_str().unwrap_or("").split_inclusive('\n').filter(|l| !(l.starts_with("started ") && l.contains("`wtd attach "))).collect::<String>();
+    if let (Some("stop" | "kill" | "hold" | "show" | "tail" | "fresh"), Some(slug)) = (args.get(1).map(String::as_str), args.get(2)) {
+        out = in_our_terms(&out, slug, args.get(3).map(String::as_str).unwrap_or(""), &peer.name);
+    }
+    print!("{out}");
     std::io::stdout().flush()?;
     eprint!("{}", r["stderr"].as_str().unwrap_or(""));
     Ok(r["code"].as_i64().unwrap_or(1) as i32)
+}
+
+/// Its output names the worktree as that side does, where the same words here would mean one of ours. Only
+/// what heads a line and the command to reopen it are ours to change: the rest may be quoted text.
+fn in_our_terms(out: &str, slug: &str, name: &str, peer: &str) -> String {
+    let theirs = if slug.contains('/') { slug.to_string() } else { format!("{slug}/{name}") };
+    let Some((s, n)) = theirs.split_once('/') else { return out.into() };
+    let ours = peer_id(&theirs, peer);
+    let line = |l: &str| match l.strip_prefix(&theirs) {
+        Some(rest) if rest.trim_end().is_empty() || rest.starts_with([':', ' ']) => format!("{ours}{rest}"),
+        _ if l.starts_with("stopped the session for ") => l.replacen(&theirs, &ours, 1).replacen(&format!("agent {s} {n}"), &format!("agent {s}@{peer} {n}"), 1),
+        _ => l.into(),
+    };
+    out.split_inclusive('\n').map(line).collect()
 }
 
 /// What `wtd agent` was asked, split into what the peer runs and what stays here.
@@ -107,6 +130,7 @@ struct Launch {
     issue: Option<String>,
     /// A delegator of this side nests it here; the peer knows nothing about it.
     parent: Option<String>,
+    prompt: Option<String>,
     attach: bool,
     plain: bool,
 }
@@ -133,11 +157,12 @@ fn parse(rest: &[String], read: impl Fn(&str) -> Result<String>) -> Result<Launc
                 l.attach = false;
                 l.args.push(a.clone());
             }
-            "--no-auto" => l.args.push(a.clone()),
+            "--no-auto" | "--any-account" => l.args.push(a.clone()),
             "--parent" => l.parent = Some(value()?),
             "--issue-file" => l.issue = Some(read(&value()?)?), // files are ours: send what's in them
-            "--prompt-file" => l.args.extend(["--prompt".into(), read(&value()?)?]),
-            "--from" | "--account" | "-a" | "--ticket" | "--mode" | "--project-item" | "--prompt" => l.args.extend([flag.to_string(), value()?]),
+            "--prompt-file" => l.prompt = Some(read(&value()?)?),
+            "--prompt" => l.prompt = Some(value()?),
+            "--from" | "--account" | "-a" | "--ticket" | "--mode" | "--project-item" => l.args.extend([flag.to_string(), value()?]),
             _ => bail!("unknown option '{a}'"),
         }
     }
@@ -153,23 +178,36 @@ fn parse(rest: &[String], read: impl Fn(&str) -> Result<String>) -> Result<Launc
 fn launch(peer: &str, rest: &[String]) -> Result<i32> {
     let dev = paths::dev_root()?;
     let peer = super::find(&dev, peer)?;
-    let l = parse(rest, |f| std::fs::read_to_string(paths::normalize(f)).with_context(|| f.to_string()))?;
+    let mut l = parse(rest, |f| std::fs::read_to_string(paths::normalize(f)).with_context(|| f.to_string()))?;
     let theirs = format!("{}/{}", l.slug, l.name);
     let ours = peer_id(&theirs, &peer.name);
+    let caller = fleet::caller();
+    let launches = !l.args.iter().any(|a| a == "--no-claude");
+    l.attach &= caller.is_none() || std::io::stdin().is_terminal(); // an agent's shell can't show the session
     // the usual case, reopening a running session: nothing to set up first
-    if l.plain && std::env::var_os("WTD_DETACH").is_none() {
+    if l.plain && l.attach && std::env::var_os("WTD_DETACH").is_none() {
         match attach_to(&peer, &theirs) {
             Err(e) if e.to_string().contains("no hosted session") => {}
             r => return r,
         }
     }
-    let known = Client::connect().ok().flatten().is_some_and(|mut c| c.request(method::FLEET_GET, json!({ "id": ours })).is_ok());
+    let row = Client::connect().ok().flatten().and_then(|mut c| c.request(method::FLEET_GET, json!({ "id": ours })).ok());
+    let known = row.is_some();
+    let live = row.is_some_and(|w| w["live"] == true);
+    if let Some(p) = l.prompt.take().filter(|_| launches) {
+        // as for our own: what an agent wants said in an existing session, the user approves first
+        if live || (known && caller.is_some()) {
+            println!("{}", fleet::send(&dev, &ours, &p)?);
+        } else {
+            l.args.extend(["--prompt".into(), p]);
+        }
+    }
     if !known {
         println!("creating {theirs} on {}…", peer.name);
     }
     let mut args = vec!["agent".to_string(), l.slug.clone(), l.name.clone()];
     args.extend(l.args.iter().cloned());
-    if !l.args.iter().any(|a| a == "--no-claude") {
+    if launches {
         args.push("--detach".into());
     }
     let code = run_through(&dev, &peer, &args, l.issue.clone())?;
@@ -178,6 +216,9 @@ fn launch(peer: &str, rest: &[String]) -> Result<i32> {
     }
     if let Ok(Some(mut c)) = Client::connect() {
         let _ = c.request(method::PEER_RETRY, json!({ "name": peer.name })); // it is up now, if it wasn't
+        if let Some(by) = caller.as_ref().filter(|_| launches && !live && !l.attach) {
+            let _ = c.request(method::SESSION_STARTED, json!({ "id": ours, "by": by }));
+        }
     }
     let started_from = agent::delegator_of(&dev, std::env::var("WTD_WORKTREE").ok().as_deref(), &std::env::current_dir()?);
     match l.parent.as_deref() {
@@ -191,7 +232,7 @@ fn launch(peer: &str, rest: &[String]) -> Result<i32> {
         None => {}
     }
     if !l.attach || std::env::var_os("WTD_DETACH").is_some() {
-        if !l.args.iter().any(|a| a == "--no-claude") {
+        if launches {
             println!("{ours} runs in the background on {} (open it from the roster, or `wtd attach {ours}`)", peer.name);
         }
         return Ok(0);
@@ -310,7 +351,8 @@ mod tests {
         let read = |f: &str| Ok(format!("<{f}>"));
         let l = parse(&v("app@win feat/x --from=main --issue-file i.md --prompt-file p.md --parent delegate/app --detach api@dev"), read).unwrap();
         assert_eq!((l.slug.as_str(), l.name.as_str(), l.attach, l.plain), ("app", "feat/x", false, false));
-        assert_eq!(l.args, ["--from", "main", "--prompt", "<p.md>", "api@dev"]);
+        assert_eq!(l.args, ["--from", "main", "api@dev"]);
+        assert_eq!(l.prompt.as_deref(), Some("<p.md>"));
         assert_eq!((l.issue.as_deref(), l.parent.as_deref()), (Some("<i.md>"), Some("delegate/app")));
         let l = parse(&v("app feat/x --platform peer:win"), read).unwrap();
         assert!(l.plain && l.attach && l.args.is_empty());
@@ -321,8 +363,16 @@ mod tests {
     }
 
     #[test]
+    fn output_names_the_worktree_as_we_do() {
+        let say = |o: &str| in_our_terms(o, "app", "feat/x", "win");
+        assert_eq!(say("app/feat/x: last 1\n  path /w/app/feat/x\n"), "app@win/feat/x: last 1\n  path /w/app/feat/x\n");
+        assert_eq!(say("stopped the session for app/feat/x (kept). Reopen: agent app feat/x\n"), "stopped the session for app@win/feat/x (kept). Reopen: agent app@win feat/x\n");
+        assert_eq!(in_our_terms("app/feat/xy: no\n", "app/feat/x", "", "win"), "app/feat/xy: no\n");
+    }
+
+    #[test]
     fn local_commands_are_left_alone() {
-        for (c, a) in [("agent", "app feat/x api@dev"), ("agent", "stop app feat@2/x"), ("archive", "app x"), ("ask", "app@main why"), ("ticket", "show app/x"), ("agent", "ls"), ("agent", "rm --force app a@b"), ("account", "add claude me@home")] {
+        for (c, a) in [("agent", "app feat/x api@dev"), ("agent", "stop app feat@2/x"), ("archive", "app x"), ("ask", "app@main why"), ("ticket", "show app/x"), ("agent", "ls"), ("agent", "send app@win feat/x see a@b"), ("agent", "tail app x"), ("agent", "rm --force app a@b"), ("account", "add claude me@home")] {
             assert!(intercept(c, &v(a)).is_none(), "{c} {a}");
         }
     }

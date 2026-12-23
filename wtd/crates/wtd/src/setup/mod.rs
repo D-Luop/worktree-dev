@@ -733,7 +733,7 @@ impl Setup {
         self.step("a", "commands, PATH, bash completion", Self::remove_commands);
         self.step("i", "repo hooks", |s| {
             for r in s.registered_repos() {
-                for h in ["commit-msg", "pre-push"] {
+                for h in ["commit-msg", "pre-push"].iter().chain(crate::identity::guard::HOOKS) {
                     let p = r.admin.join("hooks").join(h);
                     if read_text(&p).is_some_and(|t| t.contains("worktree-dev")) {
                         std::fs::remove_file(&p)?;

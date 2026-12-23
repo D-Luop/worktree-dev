@@ -144,6 +144,7 @@ pub(super) fn for_peer(p: Push) -> Option<Push> {
         Push::Upsert { rev, worktree } => own(&worktree).then_some(Push::Upsert { rev, worktree }),
         Push::Remove { rev, id } => split_peer(&id).is_none().then_some(Push::Remove { rev, id }),
         Push::Release { id } => split_peer(&id).is_none().then_some(Push::Release { id }),
+        Push::Started { id, by } => (split_peer(&id).is_none() && split_peer(&by).is_none()).then_some(Push::Started { id, by }),
         Push::Shutdown => Some(Push::Shutdown),
         _ => None,
     }
@@ -512,6 +513,11 @@ fn apply(d: &Daemon, v: &View, no: u64, push: Push) -> Option<u32> {
         Push::Release { id } => {
             // it's about to move or delete the folder: editors here let go of it too
             let _ = d.tx.send(Push::Release { id: peer_id(&id, &v.name) });
+            return Some(count(&d.lock(), &v.name));
+        }
+        Push::Started { id, by } => {
+            let by = if by.contains('/') { peer_id(&by, &v.name) } else { by };
+            let _ = d.tx.send(Push::Started { id: peer_id(&id, &v.name), by });
             return Some(count(&d.lock(), &v.name));
         }
         _ => return Some(count(&d.lock(), &v.name)),

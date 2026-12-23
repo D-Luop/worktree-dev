@@ -127,6 +127,9 @@ pub struct Worktree {
     /// While `limited`: unix seconds the usage limit resets (0 = unknown).
     #[serde(default)]
     pub limit_resets_at: i64,
+    /// While `limited`: unix seconds the daemon will continue the session (0 = it won't).
+    #[serde(default)]
+    pub resume_at: i64,
     /// A `wtd run` session is attached (an agent process is alive).
     pub live: bool,
     /// Claude account the live session runs under (`default` = ~/.claude).
@@ -243,11 +246,12 @@ pub enum MessageState {
     Expired,
 }
 
-/// A prompt one agent asked to send to another worktree's agent. Never delivered without approval.
+/// A prompt one agent asked to send to another worktree's agent (never delivered without approval), or one
+/// the user sent from their own terminal.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct Message {
     pub id: u64,
-    /// Sender worktree id.
+    /// Sender worktree id, or `user`.
     pub from: String,
     /// Target worktree id.
     pub to: String,

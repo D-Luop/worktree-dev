@@ -238,7 +238,7 @@ fn ask_daemon(method: &str, params: Value) -> Result<String> {
 }
 
 /// From the daemon when it's up (includes git state); straight from disk otherwise.
-fn list(dev: &Path) -> Result<Vec<Worktree>> {
+pub(crate) fn list(dev: &Path) -> Result<Vec<Worktree>> {
     if let Ok(Some(mut c)) = Client::connect() {
         if let Ok(v) = c.request(method::FLEET_LIST, json!({})) {
             return Ok(serde_json::from_value(v)?);
@@ -247,7 +247,7 @@ fn list(dev: &Path) -> Result<Vec<Worktree>> {
     Ok(daemon::scan::scan(dev))
 }
 
-fn git_in(w: &Worktree, args: &[&str]) -> String {
+pub(crate) fn git_in(w: &Worktree, args: &[&str]) -> String {
     match (w.platform.distro(), &w.wsl_path) {
         (Some(d), Some(p)) => {
             let argv: Vec<&str> = ["git", "--no-optional-locks"].into_iter().chain(args.iter().copied()).collect();

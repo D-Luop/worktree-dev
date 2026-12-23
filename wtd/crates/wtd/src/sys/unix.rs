@@ -58,6 +58,21 @@ pub fn foreign_session_in(dev: &Path, dir: &Path) -> Option<u32> {
     })
 }
 
+/// Is this process part of an agent session: one we host, or any `claude` / `codex` further up?
+pub fn in_session() -> bool {
+    if std::env::var_os(JOB_VAR).is_some() {
+        return true;
+    }
+    let mut pid = std::process::id();
+    while let Some((name, f)) = stat(pid) {
+        if matches!(name.as_str(), "claude" | "codex") {
+            return true;
+        }
+        pid = match f.first() { Some(p) if *p > 1 => *p as u32, _ => return false };
+    }
+    false
+}
+
 fn signal(pids: &[u32], sig: i32) {
     for p in pids {
         unsafe { libc::kill(*p as i32, sig) };
@@ -238,8 +253,13 @@ pub fn code_command() -> Command {
 
 /// Seconds the local clock is ahead of UTC.
 pub fn local_offset() -> i64 {
+    local_offset_at(unsafe { libc::time(std::ptr::null_mut()) } as i64)
+}
+
+/// The same at another moment (unix seconds): daylight saving may have differed.
+pub fn local_offset_at(t: i64) -> i64 {
     unsafe {
-        let now = libc::time(std::ptr::null_mut());
+        let now = t as libc::time_t;
         let mut tm: libc::tm = std::mem::zeroed();
         if libc::localtime_r(&now, &mut tm).is_null() {
             return 0;

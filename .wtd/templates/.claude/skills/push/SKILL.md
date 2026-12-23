@@ -15,10 +15,11 @@ allowed-tools: Bash
    ```
    git push -u origin HEAD
    ```
+   If it's rejected because the remote has newer commits, say so and offer to merge them. Never force-push
+   unless the user asks for it.
 3. Report the result concisely: the branch name and that it's pushed (or "everything up to date").
    - If `git status --porcelain` shows **uncommitted** changes, note that they were NOT pushed (only
      committed work is) — don't auto-commit.
-   - PR hint by host: for GitHub repos suggest `gh pr create`; for other hosts (e.g. Bitbucket,
-     GitLab) open the PR via the web/API — `gh pr create` won't work there.
+   - If they want a pull request next: `/pr` prepares it.
 
 That's it — just the push. Don't run a review or build unless the user asks.

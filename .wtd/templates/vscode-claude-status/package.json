@@ -343,6 +343,11 @@
           "type": "boolean",
           "default": true,
           "description": "Give each session a plain shell terminal in its worktree, in VS Code's bottom panel."
+        },
+        "claudeStatus.shellLog": {
+          "type": "boolean",
+          "default": true,
+          "description": "Record what you run in a session's shell (commands and output, on this machine, never in git) so its agent can read it with `wtd term`."
         }
       }
     }

@@ -184,8 +184,39 @@ pub fn prepare(dev: &Path, repo: &Repo) -> Result<()> {
     std::fs::create_dir_all(&hooks)?;
     let strip = crate::paths::asset_in(dev, "hooks/strip-claude-attribution.sh").to_string_lossy().replace('\\', "/");
     install_hook(&hooks.join("commit-msg"), &format!("#!/bin/sh\n# worktree-dev: strip AI attribution lines from commit messages\nexec \"{strip}\" \"$@\"\n"))?;
-    let exe = crate::paths::wtd_exe().to_string_lossy().replace('\\', "/");
-    install_hook(&hooks.join("pre-push"), &format!("#!/bin/sh\n# worktree-dev: PR guardrails (blocked push branches) — configure in Settings → Guardrails\nexec \"{exe}\" guard pre-push \"$@\"\n"))?;
+    install_hook(&hooks.join("pre-push"), &pre_push())?;
+    identity_hooks(dev, repo)
+}
+
+fn exe() -> String {
+    crate::paths::wtd_exe().to_string_lossy().replace('\\', "/")
+}
+
+fn pre_push() -> String {
+    format!("#!/bin/sh\n# worktree-dev: PR guardrails (blocked push branches) — configure in Settings → Guardrails\nexec \"{}\" guard pre-push \"$@\"\n", exe())
+}
+
+/// The hooks that keep git identities apart, there only while identities are configured. A clone shared
+/// with another install gets none; its sessions are guarded through their environment instead.
+pub fn identity_hooks(dev: &Path, repo: &Repo) -> Result<()> {
+    if crate::isolated::name(dev).is_some() && !repo.admin.starts_with(dev) {
+        return Ok(());
+    }
+    let hooks = repo.admin.join("hooks");
+    let on = crate::identity::configured(dev);
+    if on {
+        std::fs::create_dir_all(&hooks)?;
+        install_hook(&hooks.join("pre-push"), &pre_push())?;
+    }
+    for h in crate::identity::guard::HOOKS {
+        let p = hooks.join(h);
+        if on {
+            let exe = crate::identity::session::sh(&exe());
+            install_hook(&p, &format!("#!/bin/sh\n# worktree-dev: keeps git identities apart — see `wtd identity`\n[ -x {exe} ] || exit 0\nexec {exe} guard {h} \"$@\"\n"))?;
+        } else if std::fs::read_to_string(&p).is_ok_and(|t| t.contains("worktree-dev")) {
+            std::fs::remove_file(&p)?;
+        }
+    }
     Ok(())
 }
 
@@ -194,15 +225,28 @@ pub const WORKTREE_LOCAL: &[&str] =
     &["CLAUDE.md", "pr-notes.md", ".claude-status", ".claude-status.resume", ".claude-status.limit", ".claude-session", ".claude-account", ".codex-session", ".codex-account", ".claude-base", ".claude-board", ".claude-project-item", ".claude-pr-review", ".claude/issue.md", ".claude/skills/", ".claude-ticket.md",
       // ours too: the session's plans and previews, and the hooks we merge. info/exclude only hides UNTRACKED files, so a
       // repo that commits its own .claude/settings.json still sees its changes.
-      ".claude/plans/", ".claude/previews/", ".claude/settings.json", ".claude/settings.local.json", ".zed/tasks.json"];
+      ".claude/plans/", ".claude/previews/", ".claude/reviews/", ".claude/term.log", ".claude/settings.json", ".claude/settings.local.json", ".zed/tasks.json"];
 
 fn install_hook(p: &Path, body: &str) -> Result<()> {
     match std::fs::read_to_string(p) {
         Ok(cur) if !cur.contains("worktree-dev") => return Ok(()), // the user's own hook
-        Ok(cur) if cur == body => return Ok(()),
+        Ok(cur) if cur == body => return executable(p),
         _ => {}
     }
     std::fs::write(p, body)?;
+    executable(p)
+}
+
+/// Git skips a hook without the executable bit.
+pub fn executable(p: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if std::fs::metadata(p)?.permissions().mode() & 0o111 != 0o111 {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755))?;
+        }
+    }
+    let _ = p;
     Ok(())
 }
 

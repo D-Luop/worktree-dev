@@ -23,24 +23,26 @@
 <!-- Each step = one meaningful, self-contained, independently-reviewable unit of behavior. Err
      toward FEWER, LARGER steps, not micro-steps: bundle tightly-coupled changes into one step (if
      two would always be reviewed/reverted together, merge them). Each step is exactly one commit.
-     After completing a step the agent MUST commit + push, append a Progress Log entry, then ask the
-     user before continuing. -->
-- [ ] **Step 1 — <name>:** <what to do>. _Commit → push → log → ask._
-- [ ] **Step 2 — <name>:** <what to do>. _Commit → push → log → ask._
-- [ ] **Step 3 — <name>:** <what to do>. _Commit → push → log → ask._
+     -->
+After each step: commit, push, log it, then ask before continuing. (`/approve`: no commits, no pauses.)
+
+- [ ] **Step 1 — <outcome, in plain words>**
+  - <what changes> — `path/to/file`
+  - <how to tell it works>
+- [ ] **Step 2 — <outcome>**
+  - <what changes> — `path/to/file`
 
 ## Fixed tail steps (always run, in order)
 - [ ] **A. Tests:** write tests per the repo's own test conventions for this kind of change.
-      _Commit → push → log → ask._
 - [ ] **B. Green build:** run whichever of the repo's build/codegen/lint/test commands apply and make
       them pass. Fix every failure UNLESS pre-existing to the branch (check
-      `git merge-base HEAD <default-branch>`) — note those, don't fix them. _Commit → push → log → ask._
+      `git merge-base HEAD <default-branch>`) — note those, don't fix them.
 - [ ] **C. Comment hygiene:** remove unnecessary / redundant comments from the code you added or
       touched, per CLAUDE.md "Comment discipline" — cut any comment the code already conveys, that
       explains how a library/framework works, or that names a parity source; keep only genuinely
-      non-obvious domain intent (one line). _Commit → push → log → ask._
+      non-obvious domain intent (one line).
 - [ ] **D. No stray generic helpers:** confirm no generic (non-domain) helper was created locally; any
-      such helper must come from / be added to the shared/common package. _Commit → push → log → ask._
+      such helper must come from / be added to the shared/common package.
 
 ## Context
 - **Goal:** <one-line outcome>
@@ -55,4 +57,4 @@
 
 ## Progress Log
 <!-- Append-only. One entry per completed step. Format:
-     - YYYY-MM-DD — Step N (name): what was done. Commit <sha>, pushed. Follow-ups: … -->
+     - YYYY-MM-DD HH:MM — Step N: what was done, commit <sha>. One line. -->

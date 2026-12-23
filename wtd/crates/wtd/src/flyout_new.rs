@@ -651,9 +651,10 @@ pub fn load_branches(repo: &Path) -> Result<Vec<String>> {
 }
 
 fn platform_label(id: &str) -> String {
-    match id.strip_prefix("wsl:") {
-        Some(d) => format!("WSL · {d}"),
-        None => "Windows".into(),
+    match (id.strip_prefix("wsl:"), id.strip_prefix("peer:")) {
+        (Some(d), _) => format!("WSL · {d}"),
+        (_, Some(p)) => p.into(),
+        _ => "Windows".into(),
     }
 }
 

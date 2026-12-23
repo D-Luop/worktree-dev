@@ -10,6 +10,7 @@ const { SettingsPanel } = require('./settings.js');   // the WorkTreeDev Setting
 const { ResourcesPanel } = require('./resources.js'); // per-session CPU / memory / disk editor tab
 const { Boards } = require('./boards.js');   // roster sections from GitHub projects
 const peers = require('./peers.js');
+const termlog = require('./termlog.js');   // the session shell, recorded for `wtd term`
 const wsl = require('./wslpath.js');   // WSL worktrees: git and shells through wsl.exe
 
 const STATUS_FILE = '.claude-status';
@@ -312,6 +313,7 @@ class DaemonClient {
         break;
       }
       case 'remove': this.wts.delete(m.id); this.onChange('fleet'); break;
+      case 'started': this.onChange('started', m); break;
       case 'release': this.onChange('release', this.wts.get(m.id) || { id: m.id }); break;
       case 'accounts': this.accounts = m.accounts || []; this.onChange('accounts'); break;
       case 'metrics': this.metrics = m.metrics; this.onChange('metrics'); break;
@@ -762,6 +764,19 @@ class DevSummaryProvider {
     if (m) { const k = this._key(m[1], m[2]); if (!this._shells.has(k) && t.exitStatus === undefined) this._shells.set(k, t); return k; }
     return null;
   }
+  // where a session shell's commands are recorded for `wtd term` (null: not one of ours, or turned off)
+  _shellLog(t) {
+    const k = this._shellKey(t);
+    if (!k || !vscode.workspace.getConfiguration('claudeStatus').get('shellLog', true)) return null;
+    const i = k.indexOf('\x01'), wt = this._wtPath(k.slice(0, i), k.slice(i + 1));
+    return fs.existsSync(wt) ? path.join(wt, '.claude', 'term.log') : null;
+  }
+  // a session started another worktree in the background: its row is live; offer to open it
+  onStarted({ id, by }) {
+    const i = id.indexOf('/');
+    vscode.window.showInformationMessage((by === '_dev' ? 'An agent' : by) + ' started ' + id + ' in the background.', 'Open')
+      .then((c) => { if (c === 'Open') this.openOrFocus(id.slice(0, i), id.slice(i + 1)); });
+  }
   // show (creating on first use) the worktree's plain shell in the bottom panel
   async _showShell(slug, name, session) {
     if (!this._shellOn()) return;
@@ -1023,6 +1038,7 @@ class DevSummaryProvider {
       { label: '$(device-camera) Add image to focused session', description: 'clipboard screenshot or a file', run: () => this.pasteImage() },
       { label: '$(file-media) Open plan / previews', description: 'of the focused worktree', run: () => this.previewFocused() },
       { label: '$(book) Docs', description: 'open or create a local document', run: () => docsOpen() },
+      { label: '$(calendar) Daily log', description: 'what got done, day by day', run: () => daylogOpen() },
       { label: '$(beaker) Test files in diffs: ' + (testsExcluded ? 'excluded' : 'included'), description: 'click to ' + (testsExcluded ? 'include' : 'exclude'),
         run: () => this._onMsg && this._onMsg({ cmd: 'toggleTests' }) },
       { label: (muted ? '$(bell-slash)' : '$(bell)') + ' Turn-end sound: ' + (muted ? 'off' : 'on'), description: 'click to ' + (muted ? 'enable' : 'mute'), run: () => this.toggleBell() },
@@ -1309,7 +1325,7 @@ class DevSummaryProvider {
       if (w.kind === 'dev') continue;   // the assistant has its own pinned row
       const slug = w.slug, name = w.name;
       rows.push({ id: w.id, path: w.path || this._wtPath(slug, name), peer: w.peer || '', unreachable: !!w.unreachable, badge: peers.badge(w), group: w.group || null, parent: w.parent || null, slug, name, status: w.status === 'none' ? '' : w.status, dirty: !!(w.git && w.git.dirty), ahead: (w.git && w.git.ahead) || 0,
-                  branch: (w.git && w.git.branch) || '', plan: w.plan_title || '', account: w.account || '', live: !!w.live, kind: w.kind || '', program: w.program || '', platform: w.platform || 'windows', msgPending: pendingFrom[w.id] || 0, limitResetsAt: w.limit_resets_at || 0, ticket: w.peer ? null : ticketOf(w.path) });
+                  branch: (w.git && w.git.branch) || '', plan: w.plan_title || '', account: w.account || '', live: !!w.live, kind: w.kind || '', program: w.program || '', platform: w.platform || 'windows', msgPending: pendingFrom[w.id] || 0, limitResetsAt: w.limit_resets_at || 0, resumeAt: w.resume_at || 0, ticket: w.peer ? null : ticketOf(w.path) });
       if (w.status === 'hold' && !w.peer) { try { rows[rows.length - 1].since = Math.floor(fs.statSync(path.join(w.path, '.claude-status')).mtimeMs / 1000); } catch {} }
       if (w.live) live.add(slug + '-' + name);
     }
@@ -1650,7 +1666,8 @@ class DevSummaryProvider {
   function esc(s){ return String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
   function col(p){ return p>=90?'var(--vscode-charts-red,#e5534b)':p>=70?'var(--vscode-charts-yellow,#d2a000)':'var(--vscode-charts-green,#3fb950)'; }
   function rel(ts){ if(!ts) return ''; const s=ts-Math.floor(Date.now()/1000); if(s<=0) return 'resetting'; const h=Math.floor(s/3600),m=Math.floor((s%3600)/60); return h>0?(h+'h'+m+'m'):(m+'m'); }
-  function limTxt(ts){ if(!ts) return 'limit'; const s=ts-Math.floor(Date.now()/1000); if(s<=0) return 'limit · reset passed';
+  function limTxt(ts,resume){ if(resume) return 'limit · resumes '+(resume>Date.now()/1000?limTxt(resume).replace(/^limit · resets /,''):'soon');
+    if(!ts) return 'limit'; const s=ts-Math.floor(Date.now()/1000); if(s<=0) return 'limit · reset passed';
     const d=new Date(ts*1000); return 'limit · resets '+(s>86400?d.toLocaleDateString([],{weekday:'short'})+' ':'')+d.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}); }
   function ago(ts){ if(!ts) return 0; return Math.max(0, Math.floor(Date.now()/1000)-ts); }
   function agoTxt(s){ const m=Math.floor(s/60); return m>=60?(Math.floor(m/60)+'h'+(m%60)+'m'):(m>0?(m+'m'):(s+'s')); }
@@ -1734,7 +1751,7 @@ class DevSummaryProvider {
     const role = w.kind==='delegate' ? '<span class="badge" title="Delegator for '+esc(w.name)+': keeps its docs and research, and starts worktrees">delegator</span>' : '';
     const distro = (w.platform||'').indexOf('wsl:')===0 ? w.platform.slice(4) : '';
     const plat = w.badge ? '<span class="badge" title="'+esc(w.badge.tip)+'">'+esc(w.badge.text)+'</span>' : distro ? '<span class="badge" title="Runs in WSL ('+esc(distro)+')">🐧 WSL</span>' : '';
-    const lim = w.status==='limited' ? limTxt(w.limitResetsAt) : '';
+    const lim = w.status==='limited' ? limTxt(w.limitResetsAt,w.resumeAt) : '';
     const tip = w.slug+'/'+w.name+' — '+s[1]+(lim?' · '+lim:'')+(distro?' · WSL '+distro:'')+(w.active?' · live session':'')+(w.branch?' · '+w.branch:'')+(w.plan?'\\n'+w.plan:'')+'\\nclick to open';
     const drag = groupsData && canEditGroups;
     const tk = w.ticket;
@@ -2006,6 +2023,9 @@ async function docsOpen() {
     const it = await vscode.window.showQuickPick(items, { title: 'Open a document', placeHolder: 'Opens in the browser', matchOnDescription: true, matchOnDetail: true });
     if (it) it.d ? docsShow(it.d.url) : await docsNew();
   } catch (e) { vscode.window.showErrorMessage('Docs: ' + e.message); }
+}
+function daylogOpen() {
+  wtdRun(['docs', 'url', 'daylog'], {}, (e, so) => docsShow(e ? '' : so.trim()));
 }
 async function docsNew() {
   const title = ((await vscode.window.showInputBox({ title: 'New document (1/2)', prompt: 'Title' })) || '').trim();
@@ -2383,6 +2403,7 @@ function activate(context) {
     if (kind === 'fleet' && !wt && !dev._dockedOnce && vscode.window.activeTerminal) { dev._dockedOnce = true; dev.onTermActive(vscode.window.activeTerminal); }
     if (settings && (kind === 'daemon' || kind === 'accounts' || kind === 'peers')) settings.onDaemonChange();
     if (kind === 'release' && wt) { dev.releaseWorktree(wt).catch(() => {}); return; }
+    if (kind === 'started' && wt) { dev.onStarted(wt); return; }
     if (kind === 'messages') { dev._onMessages(); kick('fleet'); }
     if (kind === 'update') { dev._onUpdate(); if (settings) settings.onDaemonChange(); }
     kick(kind);
@@ -2523,6 +2544,7 @@ function activate(context) {
   // the dev base is derived from the open folders — re-resolve it (and repaint) if they change
   context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => { refreshDevRoot(); dev._postRoster(); }));
   // keep the roster's terminal map + unread flags in sync with the actual terminals
+  context.subscriptions.push(termlog.watch(vscode, (t) => dev._shellLog(t)));
   context.subscriptions.push(vscode.window.onDidCloseTerminal((t) => dev.onTermClosed(t)));
   context.subscriptions.push(vscode.window.onDidChangeActiveTerminal((t) => dev.onTermActive(t)));
   // Status changes arrive through ONE central folder the status hook mirrors into: $WTD/state/status/<key>

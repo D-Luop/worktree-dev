@@ -3,6 +3,7 @@
 //! review.sh: pass 1 (reviewer, Sonnet) writes review.md + highlights.md; pass 2 (adversarial skeptic,
 //! Opus) appends what pass 1 missed. Both run headless, READ-ONLY on the worktree, from a neutral
 //! workspace (.wtd/reviews). Reports land in <worktree>/.claude/reviews/<timestamp>/.
+//! `wtd review --repo …` audits a whole repo instead of a diff (see repo_review.rs).
 //! A WSL worktree is reviewed inside its distro: git and both passes run there through `wsl.exe`,
 //! reading the Windows-side inputs through `/mnt`.
 
@@ -42,7 +43,7 @@ pub(crate) fn stamp(secs: i64, fmt: &str) -> String {
 
 /// Where the review runs: on this machine, or inside the distro holding a WSL worktree.
 #[derive(Debug, Clone, PartialEq)]
-enum Host {
+pub(crate) enum Host {
     Local,
     Wsl { distro: String, wsl_path: String },
 }
@@ -50,7 +51,7 @@ enum Host {
 impl Host {
     /// A Windows path as the reviewer sees it: a worktree's `\wsl.localhost` view → its Linux path,
     /// `D:\x` → `/mnt/d/x`.
-    fn path(&self, p: &Path) -> String {
+    pub(crate) fn path(&self, p: &Path) -> String {
         match self {
             Host::Local => s(p),
             Host::Wsl { .. } => {
@@ -60,7 +61,7 @@ impl Host {
         }
     }
 
-    fn git(&self, wt: &Path, args: &[&str]) -> String {
+    pub(crate) fn git(&self, wt: &Path, args: &[&str]) -> String {
         match self {
             Host::Local => {
                 let mut a = vec!["-C", wt.to_str().unwrap_or(".")];
@@ -109,6 +110,9 @@ impl Host {
 /// `claude` args shared by both passes and the interactive reviewer.
 fn reviewer_args(agent: &str, model: &str, add_dirs: &[String]) -> Vec<String> {
     let mut v: Vec<String> = ["--agent", agent, "--model", model].map(String::from).to_vec();
+    if agent.is_empty() {
+        v.drain(..2); // the prompt says it all (repo audits)
+    }
     for d in add_dirs {
         v.extend(["--add-dir".to_string(), d.clone()]);
     }
@@ -116,7 +120,7 @@ fn reviewer_args(agent: &str, model: &str, add_dirs: &[String]) -> Vec<String> {
 }
 
 /// Write/Edit denied on the worktree and the reference checkouts, in the reviewer's own paths.
-fn deny_rules(wt: &str, refs: &str) -> Vec<String> {
+pub(crate) fn deny_rules(wt: &str, refs: &str) -> Vec<String> {
     vec![format!("Write({wt}/**)"), format!("Edit({wt}/**)"), format!("Edit({refs}/**)")]
 }
 
@@ -240,15 +244,15 @@ fn activity(ev: &Value) -> Vec<String> {
     out
 }
 
-struct PassResult {
-    text: String,
-    usage: [f64; 5], // input, output, cache read, cache write, cost
-    limit_hit: bool,
-    reset_epoch: Option<i64>,
+pub(crate) struct PassResult {
+    pub text: String,
+    pub usage: [f64; 5], // input, output, cache read, cache write, cost
+    pub limit_hit: bool,
+    pub reset_epoch: Option<i64>,
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run_pass(host: &Host, config_dir: Option<&str>, label: &str, model: &str, agent: &str, prompt: &str, add_dirs: &[String], deny: &[String], cwd: &Path, stream_file: &Path) -> Result<PassResult> {
+pub(crate) fn run_pass(host: &Host, config_dir: Option<&str>, label: &str, model: &str, agent: &str, prompt: &str, add_dirs: &[String], deny: &[String], cwd: &Path, stream_file: &Path) -> Result<PassResult> {
     let mut argv = vec!["-p".to_string(), prompt.to_string()];
     argv.extend(reviewer_args(agent, model, add_dirs));
     argv.extend(["--permission-mode", "acceptEdits", "--allowedTools", "Read", "Grep", "Glob", "Bash", "TodoWrite", "Write", "Edit", "--disallowedTools"].map(String::from));
@@ -296,6 +300,111 @@ fn run_pass(host: &Host, config_dir: Option<&str>, label: &str, model: &str, age
     Ok(PassResult { text, usage, limit_hit, reset_epoch })
 }
 
+/// The login a review runs under.
+pub(crate) struct Login {
+    /// The reviewer's CLAUDE_CONFIG_DIR as it sees it (None: that side's default login).
+    pub config_dir: Option<String>,
+    /// This machine's view of it, for the usage-limit reset.
+    pub usage_dir: PathBuf,
+    /// Where reference checkouts live, as the reviewer sees them.
+    pub refs_root: String,
+}
+
+/// Cost routing: --account > $REVIEW_ACCOUNT > the repo owner's review account > the 'review' role >
+/// default ~/.claude.
+pub(crate) fn login(dev: &Path, home: &Path, slug: &str, account: Option<String>, host: &Host) -> Result<Login> {
+    let racc = account.or_else(|| std::env::var("REVIEW_ACCOUNT").ok().filter(|v| !v.is_empty()))
+        .or_else(|| crate::settings::review_account(dev, home, slug))
+        .filter(|a| a != "default");
+    Ok(match host {
+        Host::Local => {
+            let d = racc.as_ref().map(|a| home.join(".claude-accounts").join(a));
+            if let (Some(a), Some(d)) = (&racc, &d) {
+                if !d.is_dir() {
+                    bail!("no Claude account '{a}'");
+                }
+            }
+            Login { config_dir: d.as_deref().map(s), usage_dir: d.unwrap_or_else(|| home.join(".claude")), refs_root: s(&dev.join("refs")) }
+        }
+        Host::Wsl { distro, .. } => {
+            let lhome = wsl_backend::home(dev, distro)?;
+            let a = wsl_backend::launch::account_for(distro, &lhome, racc.as_deref().unwrap_or("default"));
+            let dir = a.claude_dir.clone().unwrap_or_else(|| path::join(&lhome, ".claude"));
+            if a.claude_dir.is_some() && !path::unc(distro, &dir).is_dir() {
+                bail!("no Claude account '{}' in '{distro}' (log in there first: wsl -d {distro} -- claude /login)", a.label);
+            }
+            Login { config_dir: a.claude_dir, usage_dir: path::unc(distro, &dir), refs_root: path::join(&wsl_backend::layout(dev, distro)?.root, "refs") }
+        }
+    })
+}
+
+/// Shows a worktree as 'reviewing' (purple) until dropped, unless it's already done.
+pub(crate) struct Reviewing {
+    dev: PathBuf,
+    r: paths::WtRef,
+}
+
+impl Reviewing {
+    pub(crate) fn start(dev: &Path, r: paths::WtRef) -> Option<Reviewing> {
+        let me = Reviewing { dev: dev.to_path_buf(), r };
+        if statusfile::read(&me.r.root).status == Status::Done {
+            std::mem::forget(me);
+            return None;
+        }
+        me.set(Event::Reviewing, "reviewing");
+        Some(me)
+    }
+
+    fn set(&self, ev: Event, word: &str) {
+        let wt = &self.r.root;
+        let old = statusfile::read(wt);
+        let new = apply(old, &ev);
+        if new != old {
+            let _ = statusfile::write(&self.dev, &self.r.id, wt, old, new);
+        }
+        if let Ok(Some(mut c)) = Client::connect() {
+            let _ = c.notify(method::HOOK, wtd_core::protocol::HookParams { dir: s(wt), event: word.into(), status: new.status, resets_at: new.resets_at, changed: new != old });
+        }
+    }
+}
+
+impl Drop for Reviewing {
+    fn drop(&mut self) {
+        self.set(Event::Reviewed, "reviewed");
+    }
+}
+
+/// A new `<parent>/<timestamp>` for a run's reports.
+pub(crate) fn report_dir(parent: &Path) -> PathBuf {
+    let ts = local_stamp("%Y-%m-%d__%H.%M");
+    (1..).map(|k| parent.join(if k == 1 { ts.clone() } else { format!("{ts}-{k}") })).find(|p| !p.exists()).unwrap()
+}
+
+/// What each pass cost, appended to the report.
+pub(crate) fn usage_table(rows: &[(String, String, [f64; 5])]) -> String {
+    let t: [f64; 5] = rows.iter().fold([0.0; 5], |mut a, (_, _, u)| { for k in 0..5 { a[k] += u[k]; } a });
+    let mut body = "\n---\n\n## Token usage\n\n| pass | model | input | cache write | cache read | output | est. API cost |\n|---|---|--:|--:|--:|--:|--:|\n".to_string();
+    for (l, m, u) in rows {
+        body.push_str(&format!("| {l} | {m} | {:.0} | {:.0} | {:.0} | {:.0} | ${:.4} |\n", u[0], u[3], u[2], u[1], u[4]));
+    }
+    body.push_str(&format!("| **total** | | **{:.0}** | **{:.0}** | **{:.0}** | **{:.0}** | **${:.4}** |\n", t[0], t[3], t[2], t[1], t[4]));
+    body.push_str("\n_Est. API cost = pay-as-you-go list price of these tokens (informational). On a Claude subscription this is **not billed** — it counts against your plan's usage limits instead._\n");
+    println!("tokens: {:.0} in (+{:.0} cache write) / {:.0} out   est. API cost: ${:.4} (not billed on a subscription)", t[0], t[3], t[1], t[4]);
+    body
+}
+
+/// The placeholder at the top of a report, which the worktree's agent replaces (see the wt-review skill).
+pub(crate) fn triage_header(name: &str) -> String {
+    format!("## Agent triage — {name}\n\n> _Pending — the worktree agent fills this in after reading the review below: a **Fix** list\n> and an **Ignore** list, each finding one line with `**[SEVERITY]** file:line — rationale`._\n\n---\n\n")
+}
+
+/// Show reports in VS Code, unless WTD_REVIEW_NO_OPEN=1 (scheduled retries, tests).
+pub(crate) fn open_reports(files: &[PathBuf]) {
+    if std::env::var_os("WTD_REVIEW_NO_OPEN").is_none() {
+        let _ = crate::sys::code_command().args(files).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    }
+}
+
 pub fn wt_review_main(args: &[String]) -> Result<i32> {
     let dev = paths::dev_root()?;
     let r = paths::resolve_worktree(&dev, &std::env::current_dir()?)
@@ -308,6 +417,9 @@ pub fn wt_review_main(args: &[String]) -> Result<i32> {
 }
 
 pub fn main(args: &[String]) -> Result<i32> {
+    if args.iter().any(|a| a == "--repo") {
+        return crate::repo_review::main(args);
+    }
     let dev = paths::dev_root()?;
     let home = paths::home_dir()?;
     let wtd = dev.join(".wtd");
@@ -329,7 +441,7 @@ pub fn main(args: &[String]) -> Result<i32> {
         }
     }
     let (Some(slug), Some(name)) = (pos.first().cloned(), pos.get(1).cloned()) else {
-        bail!("usage: review <slug> <name> [-i] [--main] [--base <ref>] [--model <m>] [--deep] [--account <a>] [ref…]");
+        bail!("usage: review <slug> <name> [-i] [--main] [--base <ref>] [--model <m>] [--deep] [--account <a>] [ref…]\n       review --repo [<slug>[@<branch>] | <slug> <name>]   (audit a whole repo)");
     };
     let refs = pos[2..].to_vec();
     let id = format!("{slug}/{name}");
@@ -340,32 +452,7 @@ pub fn main(args: &[String]) -> Result<i32> {
     if !wt.is_dir() {
         bail!("no worktree at {} (create one with: agent {slug} {name})", wt.display());
     }
-    // cost routing: --account > $REVIEW_ACCOUNT > the repo owner's review account > the 'review' role > default ~/.claude
-    let racc = account.or_else(|| std::env::var("REVIEW_ACCOUNT").ok().filter(|v| !v.is_empty()))
-        .or_else(|| crate::settings::review_account(&dev, &home, &slug))
-        .filter(|a| a != "default");
-    // the reviewer's CLAUDE_CONFIG_DIR as it sees it (None: that side's default login), its Windows
-    // view (for the usage-limit reset), and where reference checkouts live
-    let (config_dir, usage_dir, refs_root) = match &host {
-        Host::Local => {
-            let d = racc.as_ref().map(|a| home.join(".claude-accounts").join(a));
-            if let (Some(a), Some(d)) = (&racc, &d) {
-                if !d.is_dir() {
-                    bail!("no Claude account '{a}'");
-                }
-            }
-            (d.as_deref().map(s), d.unwrap_or_else(|| home.join(".claude")), s(&dev.join("refs")))
-        }
-        Host::Wsl { distro, .. } => {
-            let lhome = wsl_backend::home(&dev, distro)?;
-            let a = wsl_backend::launch::account_for(distro, &lhome, racc.as_deref().unwrap_or("default"));
-            let dir = a.claude_dir.clone().unwrap_or_else(|| path::join(&lhome, ".claude"));
-            if a.claude_dir.is_some() && !path::unc(distro, &dir).is_dir() {
-                bail!("no Claude account '{}' in '{distro}' (log in there first: wsl -d {distro} -- claude /login)", a.label);
-            }
-            (a.claude_dir, path::unc(distro, &dir), path::join(&wsl_backend::layout(&dev, distro)?.root, "refs"))
-        }
-    };
+    let Login { config_dir, usage_dir, refs_root } = login(&dev, &home, &slug, account, &host)?;
 
     // base: --base, else --main → the default branch, else the upstream, else the default branch
     let (default_br, has_origin) = match &host {
@@ -396,14 +483,8 @@ pub fn main(args: &[String]) -> Result<i32> {
     let branch = { let b = host.git(&wt, &["rev-parse", "--abbrev-ref", "HEAD"]); if b.is_empty() { "(detached)".into() } else { b } };
 
     // per-run dirs: staging under .wtd/reviews/.scratch, final reports inside the worktree
-    let mut ts = local_stamp("%Y-%m-%d__%H.%M");
-    let revdest = wt.join(".claude").join("reviews");
-    let mut k = 2;
-    while revdest.join(&ts).exists() {
-        ts = format!("{}-{k}", local_stamp("%Y-%m-%d__%H.%M"));
-        k += 1;
-    }
-    let wtout = revdest.join(&ts);
+    let wtout = report_dir(&wt.join(".claude").join("reviews"));
+    let ts = wtout.file_name().unwrap().to_string_lossy().to_string();
     let revdir = wtd.join("reviews");
     let scratch = revdir.join(".scratch").join(format!("{slug}-{}-{ts}", name.replace('/', "-")));
     let (indir, outdir) = (scratch.join("in"), scratch.join("out"));
@@ -499,29 +580,7 @@ Then print a short summary with the verdict, finding counts, and the report path
 
     println!("reviewing {slug}/{name}  (base: {base_ref} @ {})  models: review={review_model} skeptic={skeptic_model}", base.chars().take(12).collect::<String>());
     println!("  inputs : {}\n  reports: {}\n", indir.display(), wtout.display());
-    // the row turns 'reviewing' (purple) unless the worktree is already done
-    let wref = paths::WtRef { id: format!("{slug}/{name}"), root: wt.clone() };
-    let reviewing = statusfile::read(&wt).status != Status::Done;
-    let set_status = |ev: Event, word: &str| {
-        let old = statusfile::read(&wt);
-        let new = apply(old, &ev);
-        if new != old {
-            let _ = statusfile::write(&dev, &wref.id, &wt, old, new);
-        }
-        if let Ok(Some(mut c)) = Client::connect() {
-            let _ = c.notify(method::HOOK, wtd_core::protocol::HookParams { dir: s(&wt), event: word.into(), status: new.status, resets_at: new.resets_at, changed: new != old });
-        }
-    };
-    if reviewing {
-        set_status(Event::Reviewing, "reviewing");
-    }
-    struct Done<F: FnMut()>(F);
-    impl<F: FnMut()> Drop for Done<F> {
-        fn drop(&mut self) {
-            (self.0)();
-        }
-    }
-    let _restore = Done(|| if reviewing { set_status(Event::Reviewed, "reviewed") });
+    let _reviewing = Reviewing::start(&dev, paths::WtRef { id: id.clone(), root: wt.clone() });
 
     let stream = indir.join("activity.jsonl");
     let mut usage_rows: Vec<(String, String, [f64; 5])> = vec![];
@@ -567,18 +626,8 @@ the file if pass 1 missed nothing material.",
 
     let review_md = outdir.join("review.md");
     if review_md.is_file() {
-        let mut body = std::fs::read_to_string(&review_md)?;
-        let t: [f64; 5] = usage_rows.iter().fold([0.0; 5], |mut a, (_, _, u)| { for k in 0..5 { a[k] += u[k]; } a });
-        body.push_str("\n---\n\n## Token usage\n\n| pass | model | input | cache write | cache read | output | est. API cost |\n|---|---|--:|--:|--:|--:|--:|\n");
-        for (l, m, u) in &usage_rows {
-            body.push_str(&format!("| {l} | {m} | {:.0} | {:.0} | {:.0} | {:.0} | ${:.4} |\n", u[0], u[3], u[2], u[1], u[4]));
-        }
-        body.push_str(&format!("| **total** | | **{:.0}** | **{:.0}** | **{:.0}** | **{:.0}** | **${:.4}** |\n", t[0], t[3], t[2], t[1], t[4]));
-        body.push_str("\n_Est. API cost = pay-as-you-go list price of these tokens (informational). On a Claude subscription this is **not billed** — it counts against your plan's usage limits instead._\n");
-        // the worktree agent fills in its Fix / Ignore triage at the top (see the wt-review skill)
-        let triage = format!("## Agent triage — {name}\n\n> _Pending — the worktree agent fills this in after reading the review below: a **Fix** list\n> and an **Ignore** list, each finding one line with `**[SEVERITY]** file:line — rationale`._\n\n---\n\n");
-        std::fs::write(&review_md, format!("{triage}{body}"))?;
-        println!("tokens: {:.0} in (+{:.0} cache write) / {:.0} out   est. API cost: ${:.4} (not billed on a subscription)", t[0], t[3], t[1], t[4]);
+        let body = std::fs::read_to_string(&review_md)?;
+        std::fs::write(&review_md, format!("{}{body}{}", triage_header(&name), usage_table(&usage_rows)))?;
     }
     for (delta, target, title) in [
         (outdir.join("ledger-delta.md"), ledgerfile.clone(), format!("# Conventions ledger — {slug}\n\nMemoized full-repo standards counts established by past reviews. Each entry was counted across\nthe WHOLE repo; future reviews trust it (after a quick evidence spot-check) for the area a diff\ntouches, instead of re-counting. Newest evidence wins. Human-prunable — delete stale entries.\n\n")),
@@ -605,23 +654,19 @@ the file if pass 1 missed nothing material.",
     }
     let _ = crate::settings::remove_tree(&scratch);
     println!("\n\x1b[1;32m── reports ──\x1b[0m\n  review.md     : {}\n  highlights.md : {}", wtout.join("review.md").display(), wtout.join("highlights.md").display());
-    // WTD_REVIEW_NO_OPEN=1: leave the reports on disk (scheduled retries, tests) instead of opening them
-    if std::env::var_os("WTD_REVIEW_NO_OPEN").is_none() {
-        let _ = crate::sys::code_command().arg(wtout.join("review.md")).arg(wtout.join("highlights.md"))
-            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
-    }
+    open_reports(&[wtout.join("review.md"), wtout.join("highlights.md")]);
     Ok(0)
 }
 
 /// The reviewer account's 5-hour window reset (unix seconds), from the live usage endpoint.
-fn reset_epoch(config_dir: &Path) -> Option<i64> {
+pub(crate) fn reset_epoch(config_dir: &Path) -> Option<i64> {
     let mut last = std::collections::HashMap::new();
     let accts = crate::daemon::usage_fetch_dir(config_dir, &mut last);
     accts.and_then(|a| a.five_hour).map(|l| l.resets_at).filter(|e| *e > 0)
 }
 
 /// Queue a one-shot retry of this exact review with the daemon (it runs it after `at`).
-fn schedule_retry(args: &[String], wt: &Path, at: Option<i64>) {
+pub(crate) fn schedule_retry(args: &[String], wt: &Path, at: Option<i64>) {
     let Some(at) = at else {
         println!("  couldn't determine when the limit resets — re-run the review later.");
         return;
@@ -635,7 +680,7 @@ fn schedule_retry(args: &[String], wt: &Path, at: Option<i64>) {
     }
 }
 
-fn cancel_retry(wt: &Path) {
+pub(crate) fn cancel_retry(wt: &Path) {
     if let Ok(Some(mut c)) = Client::connect() {
         let _ = c.request(method::JOB_CANCEL, json!({ "key": s(wt), "kind": "review" }));
     }
