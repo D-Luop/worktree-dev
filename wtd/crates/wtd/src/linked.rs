@@ -339,7 +339,7 @@ mod tests {
         let t = std::env::temp_dir().join(format!("wtd-linked-{n}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&t);
         std::fs::create_dir_all(&t).unwrap();
-        std::fs::canonicalize(t).unwrap()
+        crate::updater::strip_verbatim(&std::fs::canonicalize(t).unwrap())
     }
 
     fn install(t: &Path, n: &str) -> PathBuf {

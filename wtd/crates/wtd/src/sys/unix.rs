@@ -345,11 +345,11 @@ mod tests {
     fn finds_a_claude_session_hosted_elsewhere() {
         let t = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("wtd-foreign-{}", std::process::id()));
         std::fs::create_dir_all(&t).unwrap();
-        std::fs::copy("/bin/sleep", t.join("claude")).unwrap();
+        std::fs::copy("/bin/sh", t.join("claude")).unwrap();
         let dev = Path::new("/ours");
         let run = |env: &[(&str, &str)]| {
             let mut c = Command::new(t.join("claude"));
-            c.arg("5").current_dir(&t).env_remove(JOB_VAR).env_remove(HOST_VAR).envs(env.iter().copied());
+            c.args(["-c", "read x"]).stdin(std::process::Stdio::piped()).current_dir(&t).env_remove(JOB_VAR).env_remove(HOST_VAR).envs(env.iter().copied());
             let mut p = c.spawn().unwrap();
             std::thread::sleep(Duration::from_millis(100));
             let found = foreign_session_in(dev, &t) == Some(p.id());

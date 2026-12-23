@@ -692,6 +692,7 @@ mod tests {
             assert_eq!(v.path(theirs), None, "{theirs}");
         }
         let here = std::env::temp_dir().canonicalize().unwrap();
+        #[cfg(unix)]
         assert_eq!(v.path(&wsl_backend::path::unc("Ubuntu", &here.to_string_lossy()).to_string_lossy()), Some(here.to_string_lossy().into()));
         // two Linux systems that aren't the same one
         assert_eq!(view(Platform::Linux, Platform::Linux).path(&here.to_string_lossy()), None);

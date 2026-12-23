@@ -204,20 +204,21 @@ fn eq_ci(a: &Path, b: &Path) -> bool {
     if cfg!(unix) {
         return a == b;
     }
-    a.to_string_lossy().trim_end_matches('\\').eq_ignore_ascii_case(b.to_string_lossy().trim_end_matches('\\'))
+    backslashed(a).eq_ignore_ascii_case(&backslashed(b))
+}
+
+/// A Windows path as text, with one kind of slash and none at the end.
+fn backslashed(p: &Path) -> String {
+    p.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_string()
 }
 
 fn starts_with_ci(p: &Path, base: &Path) -> Option<PathBuf> {
     if cfg!(unix) {
         return p.strip_prefix(base).ok().filter(|r| !r.as_os_str().is_empty()).map(PathBuf::from);
     }
-    let ps = p.to_string_lossy().to_string();
-    let bs = base.to_string_lossy().trim_end_matches('\\').to_string();
-    if ps.len() > bs.len() && ps[..bs.len()].eq_ignore_ascii_case(&bs) && ps.as_bytes()[bs.len()] == b'\\' {
-        Some(PathBuf::from(&ps[bs.len() + 1..]))
-    } else {
-        None
-    }
+    let (ps, bs) = (backslashed(p), backslashed(base));
+    let rest = ps.get(bs.len()..)?.strip_prefix('\\')?;
+    ps[..bs.len()].eq_ignore_ascii_case(&bs).then(|| PathBuf::from(rest))
 }
 
 /// A resolved worktree: its id and root folder.
