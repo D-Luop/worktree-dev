@@ -53,8 +53,11 @@ code -n ~/wtd-next
 ```
 
 The panel (*Dev workflow summary (next)*) only appears in windows opened on that folder. In a shell, its
-commands are in `~/wtd-next/.wtd/commands`. To remove it, run `~/wtd-next/.wtd/commands/wtd daemon stop`,
-`code --uninstall-extension local.claude-status-next`, and delete the folder.
+commands are in `~/wtd-next/.wtd/commands`. To remove it, run `wtd/target/release/wtd setup --uninstall --dev-root ~/wtd-next`,
+adding `--keep-data` to keep its repos and worktrees.
+
+On Windows, Setup offers the same choice (*Side by side*) and picks it by itself when another worktree-dev is
+already set up. It doesn't update itself: run a newer Setup.
 
 The command names are the same on both: `agent`, `archive`, `review`, `ask`, `account`, `ref`, and
 so on. On Windows each one is a `wtd.exe` subcommand (`wtd agent …`), with `~/.local/bin` shims so

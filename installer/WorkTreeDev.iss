@@ -2,7 +2,10 @@
 ;   iscc /DAppVersion=X.Y.Z /DPayloadDir=<payload> /O<outdir> WorkTreeDev.iss
 ; Lays the payload down at {app}\versions\<ver>, points {app}\current at it, then hands off to
 ; `wtd setup`, which does the rest of the install (shims, hooks, MCP, vsix, tray).
-; Silent installs take /DEVROOT=<dir> (default %USERPROFILE%\dev\worktree-dev).
+; A side-by-side install skips `current` and runs `wtd setup --isolated next` instead, which keeps
+; everything in its dev root and leaves another worktree-dev on this account alone.
+; Silent installs take /DEVROOT=<dir> (default %USERPROFILE%\dev\worktree-dev, or …\worktree-dev-next)
+; and /MODE=main|side (default: side if another worktree-dev is already set up here, else main).
 
 #ifndef AppVersion
   #error Pass /DAppVersion=X.Y.Z
@@ -46,7 +49,9 @@ RedirectionGuard=no
 Source: "{#PayloadDir}\*"; DestDir: "{app}\versions\{#AppVersion}"; Flags: recursesubdirs createallsubdirs ignoreversion
 
 [UninstallRun]
-Filename: "{app}\current\bin\wtd.exe"; Parameters: "setup --uninstall --keep-data --yes"; Flags: runhidden waituntilterminated; RunOnceId: "WtdSetupUninstall"
+; Check runs while installing: only the kinds that were installed get undone.
+Filename: "{app}\current\bin\wtd.exe"; Parameters: "setup --uninstall --keep-data --yes"; Flags: runhidden waituntilterminated; RunOnceId: "WtdSetupUninstall"; Check: not IsSide
+Filename: "{app}\versions\{#AppVersion}\bin\wtd.exe"; Parameters: "setup --uninstall --keep-data --yes --dev-root ""{code:DevRoot}"""; Flags: runhidden waituntilterminated; RunOnceId: "WtdSideUninstall"; Check: IsSide
 
 [UninstallDelete]
 ; `current` first: it's a junction into versions\ (or a copy)
@@ -60,6 +65,7 @@ const
   PrereqCount = 3;
 
 var
+  ModePage: TInputOptionWizardPage;
   DevRootPage: TInputDirWizardPage;
   PrereqPage: TInputOptionWizardPage;
   PrereqNames: array[0..PrereqCount - 1] of String;
@@ -113,19 +119,73 @@ begin
     Result := '';
 end;
 
+function IsSide: Boolean;
+begin
+  Result := ModePage.Values[1];
+end;
+
+function DevRoot(Param: String): String;
+begin
+  Result := RemoveBackslashUnlessRoot(DevRootPage.Values[0]);
+end;
+
+function DefaultDevRoot(Side: Boolean): String;
+begin
+  Result := ExpandConstant('{%USERPROFILE}\dev\worktree-dev');
+  if Side then
+    Result := Result + '-next';
+end;
+
+// A worktree-dev that this Setup didn't install: its commands, or its hooks in Claude's settings.
+function HasOtherInstall: Boolean;
+var
+  Settings: AnsiString;
+begin
+  Result := FileExists(ExpandConstant('{%USERPROFILE}\.local\bin\agent'))
+    or (LoadStringFromFile(ExpandConstant('{%USERPROFILE}\.claude\settings.json'), Settings)
+      and ((Pos('wt-status.sh', String(Settings)) > 0) or (Pos('wtd.exe hook ', String(Settings)) > 0)));
+end;
+
+function DefaultMode: String;
+begin
+  Result := GetPreviousData('Mode', '');
+  if Result = '' then
+  begin
+    // before there was a choice, this Setup only made main installs
+    if (GetPreviousData('DevRoot', '') = '') and HasOtherInstall then
+      Result := 'side'
+    else
+      Result := 'main';
+  end;
+  Result := Lowercase(ExpandConstant('{param:MODE|' + Result + '}'));
+end;
+
 procedure InitializeWizard;
 var
   I: Integer;
   Hint: String;
 begin
-  DevRootPage := CreateInputDirPage(wpSelectDir, 'Dev root',
+  ModePage := CreateInputOptionPage(wpSelectDir, 'Kind of install',
+    'Should WorkTreeDev be this account''s main setup, or run beside another one?',
+    'Main: commands on your PATH, status hooks in every Claude session, tray icon at logon, automatic updates. ' +
+    'It replaces another worktree-dev set up on this account.' + #13#10#13#10 +
+    'Side by side: everything stays in its own folder, with its own VS Code extension. Your Claude settings, ' +
+    'commands and any other worktree-dev are left alone. Update it by running a newer Setup.',
+    True, False);
+  ModePage.Add('Main install');
+  ModePage.Add('Side by side');
+  ModePage.SelectedValueIndex := 0;
+  if DefaultMode = 'side' then
+    ModePage.SelectedValueIndex := 1;
+
+  DevRootPage := CreateInputDirPage(ModePage.ID, 'Dev root',
     'Where should WorkTreeDev keep your repositories and worktrees?',
     'Bare clones, worktrees, reference checkouts and WorkTreeDev''s state live under this folder. ' +
     'The program itself installs separately, under %LOCALAPPDATA%\WorkTreeDev.',
     False, '');
   DevRootPage.Add('');
   DevRootPage.Values[0] := ExpandConstant('{param:DEVROOT|' +
-    GetPreviousData('DevRoot', ExpandConstant('{%USERPROFILE}\dev\worktree-dev')) + '}');
+    GetPreviousData('DevRoot', DefaultDevRoot(IsSide)) + '}');
 
   PrereqNames[0] := 'Git (with Git Bash)';  PrereqIds[0] := 'Git.Git';
   PrereqNames[1] := 'Visual Studio Code';   PrereqIds[1] := 'Microsoft.VisualStudioCode';
@@ -166,18 +226,49 @@ begin
   end;
 end;
 
+// Each kind keeps to its own folders. '' = this one is fine.
+function DevRootProblem: String;
+var
+  Wtd: String;
+begin
+  Result := '';
+  Wtd := AddBackslash(DevRoot('')) + '.wtd';
+  if IsSide and DirExists(Wtd) and not FileExists(Wtd + '\isolated') then
+    Result := 'That folder already holds another worktree-dev. Choose a different one for the side-by-side install.';
+  if not IsSide and FileExists(Wtd + '\isolated') then
+    Result := 'That folder holds a side-by-side install. Choose a different one for the main install.';
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := DevRootProblem; // silent installs skip the pages
+end;
+
 function NextButtonClick(CurPageID: Integer): Boolean;
 begin
   Result := True;
+  if (CurPageID = ModePage.ID) and (DevRootPage.Values[0] = DefaultDevRoot(not IsSide)) then
+    DevRootPage.Values[0] := DefaultDevRoot(IsSide);
   if (CurPageID = DevRootPage.ID) and (Trim(DevRootPage.Values[0]) = '') then
   begin
     MsgBox('Choose a dev root folder.', mbError, MB_OK);
+    Result := False;
+  end
+  else if (CurPageID = DevRootPage.ID) and (DevRootProblem <> '') then
+  begin
+    SuppressibleMsgBox(DevRootProblem, mbError, MB_OK, IDOK);
     Result := False;
   end;
 end;
 
 procedure RegisterPreviousData(PreviousDataKey: Integer);
+var
+  Mode: String;
 begin
+  Mode := 'main';
+  if IsSide then
+    Mode := 'side';
+  SetPreviousData(PreviousDataKey, 'Mode', Mode);
   SetPreviousData(PreviousDataKey, 'DevRoot', DevRootPage.Values[0]);
 end;
 
@@ -186,7 +277,8 @@ function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoType
 var
   I: Integer;
 begin
-  Result := 'Program folder:' + NewLine + Space + ExpandConstant('{app}') + NewLine + NewLine +
+  Result := 'Kind of install:' + NewLine + Space + ModePage.CheckListBox.ItemCaption[ModePage.SelectedValueIndex] + NewLine + NewLine +
+            'Program folder:' + NewLine + Space + ExpandConstant('{app}') + NewLine + NewLine +
             'Dev root:' + NewLine + Space + DevRootPage.Values[0];
   for I := 0 to PrereqCount - 1 do
     if (PrereqOption[I] >= 0) and PrereqPage.Values[PrereqOption[I]] then
@@ -233,14 +325,19 @@ end;
 
 procedure RunWtdSetup(const From: String);
 var
-  Wtd, DevRoot, LogFile, Args: String;
+  Wtd, Root, LogFile, Args: String;
   Code: Integer;
 begin
-  Wtd := ExpandConstant('{app}\current\bin\wtd.exe');
-  DevRoot := DevRootPage.Values[0];
+  Root := DevRoot('');
   LogFile := ExpandConstant('{app}\setup.log');
-  ForceDirectories(DevRoot);
-  Args := 'setup --from "' + From + '" --dev-root "' + DevRoot + '" --yes';
+  ForceDirectories(Root);
+  Args := 'setup --from "' + From + '" --dev-root "' + Root + '" --yes';
+  Wtd := ExpandConstant('{app}\current\bin\wtd.exe');
+  if IsSide then
+  begin
+    Wtd := From + '\bin\wtd.exe';
+    Args := Args + ' --isolated next';
+  end;
   Log('wtd ' + Args);
   WizardForm.StatusLabel.Caption := 'Running wtd setup...';
   if not Exec(ExpandConstant('{cmd}'), '/S /C ""' + Wtd + '" ' + Args + ' > "' + LogFile + '" 2>&1"', '',
@@ -260,7 +357,8 @@ begin
   begin
     Version := ExpandConstant('{app}\versions\{#AppVersion}');
     InstallPrereqs;
-    PointCurrent(Version);
+    if not IsSide then
+      PointCurrent(Version);
     RunWtdSetup(Version);
     if SetupError <> '' then
       SuppressibleMsgBox(SetupError, mbError, MB_OK, IDOK);

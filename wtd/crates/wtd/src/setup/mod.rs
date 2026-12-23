@@ -16,7 +16,8 @@ use crate::program::{copy_tree, place_file};
 use crate::{codex, paths, program, repos, settings, tray, sys};
 
 const USAGE: &str = "usage: wtd setup [--dev-root <dir>] [--repair] [--uninstall [--keep-data]] [--from <payload dir>] [--yes] [--skip <step,…>]
-       wtd setup --isolated <name> --dev-root <dir>   a side-by-side install that touches nothing outside <dir>
+       wtd setup --isolated <name> --dev-root <dir> [--from <payload dir>]   a side-by-side install that touches
+         nothing outside <dir>, except to add its own VS Code extension; remove it with --uninstall --dev-root <dir>
        wtd setup --wsl <distro> [--skip <step,…>]   wire a WSL distro's Claude/Codex to this wtd.exe (steps wsl-c, wsl-mcp, wsl-a)
   steps: a (shims, PATH, completion)  a2 (binaries)  b (dependency check)  c (Claude status hooks)
          d (VS Code extension)  d2 (VS Code user settings)  e (statusline)  f (attribution)
@@ -63,8 +64,8 @@ fn parse(args: &[String]) -> Result<Opts> {
     if o.wsl.is_some() && (o.uninstall || o.from.is_some()) {
         bail!("--wsl can't be combined with --uninstall or --from");
     }
-    if o.isolated.is_some() && (o.uninstall || o.from.is_some() || o.wsl.is_some() || o.dev_root.is_none()) {
-        bail!("--isolated needs --dev-root <dir>, and can't be combined with --uninstall, --from or --wsl");
+    if o.isolated.is_some() && (o.uninstall || o.wsl.is_some() || o.dev_root.is_none()) {
+        bail!("--isolated needs --dev-root <dir>, and can't be combined with --uninstall or --wsl");
     }
     if o.uninstall && (o.repair || o.from.is_some()) {
         bail!("--uninstall can't be combined with --repair or --from");
@@ -130,12 +131,16 @@ pub fn main(args: &[String]) -> Result<i32> {
     let exe_dir = exe.parent().context("exe has no folder")?.to_path_buf();
     let isolated = opts.isolated.clone().or_else(|| crate::isolated::name(&dev));
     if let Some(name) = &isolated {
-        if opts.uninstall {
-            bail!("{} is an isolated install: stop its daemon (`wtd daemon stop`) and delete the folder", dev.display());
+        if !opts.uninstall {
+            let src = match &opts.from {
+                Some(p) if !is_payload(p) => bail!("{} isn't a payload (needs templates and bin/{})", p.display(), paths::EXE),
+                Some(p) => p.clone(),
+                None => crate::isolated::source().context("--isolated copies its program files from a checkout: run the wtd built in one, or pass --from <payload>")?,
+            };
+            std::fs::create_dir_all(&dev)?;
+            crate::isolated::create(&src, &dev, name)?;
         }
-        let src = crate::isolated::source().context("--isolated copies its program files from a checkout: run the wtd built in one")?;
-        std::fs::create_dir_all(dev.join(".wtd").parent().unwrap())?;
-        crate::isolated::create(&src, &dev, name)?;
+        std::env::set_var("WTD_DEV", &dev); // this exe lives elsewhere: everything below is about that install
     }
     let layout = match &isolated {
         Some(_) => Layout { bin: dev.join(".wtd").join("bin"), assets: dev.join(".wtd"), dev_mode: true },
@@ -145,7 +150,7 @@ pub fn main(args: &[String]) -> Result<i32> {
     if let Some(distro) = s.opts.wsl.clone() {
         s.wsl(&distro)?;
     } else if let Some(name) = isolated {
-        s.install_isolated(&name)?;
+        if s.opts.uninstall { s.uninstall_isolated(&name)? } else { s.install_isolated(&name)? }
     } else if s.opts.uninstall {
         s.uninstall()?;
     } else {
@@ -336,6 +341,11 @@ impl Setup {
         });
         self.step("d", "VS Code extension", |s| {
             let out = s.dev.join(format!("worktree-dev-{name}.vsix"));
+            if let Some(from) = &s.opts.from {
+                std::fs::copy(from.join(format!("claude-status-{name}.vsix")), &out).with_context(|| format!("the payload has no extension for '{name}'"))?;
+                s.install_vsix(&out);
+                return Ok(());
+            }
             let build = s.layout.template("vscode-claude-status").join("build-vsix.py");
             let ok = ["python3", "python", "py"].iter().filter_map(|p| find_on_path(p)).any(|py| {
                 quiet(Command::new(py).arg(&build).args(["--instance", name, "--out"]).arg(&out)).status().is_ok_and(|s| s.success())
@@ -575,13 +585,28 @@ impl Setup {
             println!("    {EXTENSION_ID} {ver} already installed");
             return Ok(());
         }
-        if quiet(Command::new(&code).arg("--install-extension").arg(&vsix).arg("--force")).status().is_ok_and(|s| s.success()) {
+        self.install_vsix(&vsix);
+        Ok(())
+    }
+
+    fn install_vsix(&self, vsix: &Path) {
+        let ok = find_on_path("code").is_some_and(|code| quiet(Command::new(code).arg("--install-extension").arg(vsix).arg("--force")).status().is_ok_and(|s| s.success()));
+        if ok {
             println!("    installed {} — reload VS Code windows to use it", vsix.display());
         } else {
-            println!("    WARN: 'code' could not reach a live VS Code. Run from a VS Code terminal, or:");
+            println!("    WARN: 'code' isn't on PATH or could not reach a live VS Code. Run from a VS Code terminal:");
             println!("          code --install-extension \"{}\" --force", vsix.display());
         }
-        Ok(())
+    }
+
+    fn uninstall_extension(id: &str) {
+        match find_on_path("code") {
+            Some(code) => {
+                let ok = quiet(Command::new(code).args(["--uninstall-extension", id])).status().is_ok_and(|s| s.success());
+                println!("    {}", if ok { format!("uninstalled {id}") } else { format!("{id} was not installed (or VS Code unreachable)") });
+            }
+            None => println!("    SKIPPED: 'code' not on PATH"),
+        }
     }
 
     // --- D2, J: VS Code settings -----------------------------------------------------------------------------
@@ -721,28 +746,11 @@ impl Setup {
         self.step("mcp", "MCP server registrations (Claude accounts + Codex)", Self::unregister_mcp);
         self.step("c", "Claude status hooks, statusline, refs grant", Self::unmerge_claude_settings);
         self.step("d", "VS Code extension", |_| {
-            match find_on_path("code") {
-                Some(code) => {
-                    let ok = quiet(Command::new(code).args(["--uninstall-extension", EXTENSION_ID])).status().is_ok_and(|s| s.success());
-                    println!("    {}", if ok { format!("uninstalled {EXTENSION_ID}") } else { format!("{EXTENSION_ID} was not installed (or VS Code unreachable)") });
-                }
-                None => println!("    SKIPPED: 'code' not on PATH"),
-            }
+            Self::uninstall_extension(EXTENSION_ID);
             Ok(())
         });
         self.step("a", "commands, PATH, bash completion", Self::remove_commands);
-        self.step("i", "repo hooks", |s| {
-            for r in s.registered_repos() {
-                for h in ["commit-msg", "pre-push"].iter().chain(crate::identity::guard::HOOKS) {
-                    let p = r.admin.join("hooks").join(h);
-                    if read_text(&p).is_some_and(|t| t.contains("worktree-dev")) {
-                        std::fs::remove_file(&p)?;
-                        println!("    [{}] removed {h}", r.slug);
-                    }
-                }
-            }
-            Ok(())
-        });
+        self.step("i", "repo hooks", |s| s.remove_repo_hooks(|_| true));
         if delete_data {
             self.step("data", "dev root data", Self::delete_data);
         } else {
@@ -752,6 +760,62 @@ impl Setup {
             self.step("program", "program files", Self::remove_program);
         }
         println!("==> left in place: VS Code user settings, attribution settings (your preferences)");
+        Ok(())
+    }
+
+    fn remove_repo_hooks(&self, ours: impl Fn(&repos::Repo) -> bool) -> Result<()> {
+        for r in self.registered_repos().iter().filter(|r| ours(r)) {
+            for h in ["commit-msg", "pre-push"].iter().chain(crate::identity::guard::HOOKS) {
+                let p = r.admin.join("hooks").join(h);
+                if read_text(&p).is_some_and(|t| t.contains("worktree-dev")) {
+                    std::fs::remove_file(&p)?;
+                    println!("    [{}] removed {h}", r.slug);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Only what this install added: another install's hooks, commands and extension aren't ours to remove.
+    fn uninstall_isolated(&mut self, name: &str) -> Result<()> {
+        let delete_data = !self.opts.keep_data && self.confirm_delete_data()?;
+        let exe = self.layout.exe();
+        if exe.is_file() {
+            println!("==> stopping its tray + daemon");
+            let _ = quiet(Command::new(&exe).args(["tray", "--quit"])).status();
+            let _ = quiet(Command::new(&exe).args(["daemon", "stop"])).status();
+            if quiet(Command::new(&exe).args(["daemon", "status"])).status().is_ok_and(|s| s.success()) {
+                bail!("the daemon still runs sessions, so nothing was removed: close them, or run `{} daemon stop --force`, then try again", exe.display());
+            }
+        }
+        tray::remove_start_at_logon();
+        self.step("d", "VS Code extension", |_| {
+            Self::uninstall_extension(&format!("{EXTENSION_ID}-{name}"));
+            Ok(())
+        });
+        self.step("i", "repo hooks", |s| {
+            let dev = s.dev.clone();
+            s.remove_repo_hooks(|r| r.admin.starts_with(&dev)) // a shared clone keeps the other install's
+        });
+        if delete_data {
+            // not `delete_data`: ~/.config/wtd belongs to the regular install
+            self.step("data", "the install's folder", |s| {
+                settings::remove_tree(&s.dev).with_context(|| format!("deleting {} (is a session or editor still using it?)", s.dev.display()))
+            });
+            return Ok(());
+        }
+        self.step("program", "program files", |s| {
+            let wtd = s.dev.join(".wtd");
+            for d in crate::isolated::PROGRAM_DIRS.into_iter().chain(["bin", "commands"]) {
+                let p = wtd.join(d);
+                if p.is_dir() {
+                    settings::remove_tree(&p)?;
+                }
+            }
+            let _ = std::fs::remove_file(s.dev.join(format!("worktree-dev-{name}.vsix")));
+            Ok(())
+        });
+        println!("==> kept your repos, worktrees and settings in {}", self.dev.display());
         Ok(())
     }
 
@@ -919,6 +983,9 @@ mod tests {
         assert!(parse(&args("--bogus")).is_err());
         assert_eq!(parse(&args("--wsl Ubuntu --skip wsl-a")).unwrap().wsl.as_deref(), Some("Ubuntu"));
         assert!(parse(&args("--wsl Ubuntu --uninstall")).is_err());
+        assert!(parse(&args("--isolated next --dev-root /d/x --from /d/p --yes")).is_ok());
+        assert!(parse(&args("--isolated next --from /d/p")).is_err());
+        assert!(parse(&args("--isolated next --dev-root /d/x --uninstall")).is_err());
     }
 
     #[test]

@@ -38,6 +38,14 @@ const PROMOTED: &str = "TrayPromoted";
 const HINT_SHOWN: &str = "TrayPinHintShown";
 /// Windows 11's per-icon taskbar settings, one subkey per (exe path, uID), written by Explorer
 const NOTIFY_SETTINGS: &str = r"Control Panel\NotifyIconSettings";
+/// Each install has its own tray: a side-by-side one adds its name to every machine-wide id.
+fn own(id: &str) -> String {
+    match paths::dev_root().ok().and_then(|d| crate::isolated::name(&d)) {
+        Some(n) => format!("{id}-{n}"),
+        None => id.to_string(),
+    }
+}
+
 const CLASS: &str = "wtd-tray";
 
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -128,7 +136,7 @@ pub fn main(args: &[String]) -> Result<i32> {
         }
         // open the running tray's flyout, as a click on its icon would
         Some("--open") => unsafe {
-            let hwnd = FindWindowW(sys::wide(CLASS).as_ptr(), std::ptr::null());
+            let hwnd = FindWindowW(sys::wide(&own(CLASS)).as_ptr(), std::ptr::null());
             if !hwnd.is_null() {
                 PostMessageW(hwnd, WM_TRAY, 0, WM_LBUTTONUP as isize);
             }
@@ -148,13 +156,13 @@ pub fn main(args: &[String]) -> Result<i32> {
     unsafe {
         windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         // one tray per user session
-        CreateMutexW(std::ptr::null(), 0, sys::wide("Local\\wtd-tray").as_ptr());
+        CreateMutexW(std::ptr::null(), 0, sys::wide(&own("Local\\wtd-tray")).as_ptr());
         if GetLastError() == ERROR_ALREADY_EXISTS {
             return Ok(0);
         }
         set_session_state(SessionState::Running);
         let hinst = GetModuleHandleW(std::ptr::null());
-        let class = sys::wide(CLASS);
+        let class = sys::wide(&own(CLASS));
         let wc = WNDCLASSW {
             lpfnWndProc: Some(wndproc),
             hInstance: hinst,
@@ -506,7 +514,7 @@ enum SessionState {
 }
 
 fn session_state() -> Option<SessionState> {
-    match sys::reg::get_sz(SESSION_KEY, "Tray")?.as_str() {
+    match sys::reg::get_sz(SESSION_KEY, &own("Tray"))?.as_str() {
         "running" => Some(SessionState::Running),
         "quit" => Some(SessionState::Quit),
         _ => None,
@@ -515,12 +523,12 @@ fn session_state() -> Option<SessionState> {
 
 fn set_session_state(s: SessionState) {
     if sys::reg::create(WTD_KEY, false) && sys::reg::create(SESSION_KEY, true) {
-        sys::reg::set_sz(SESSION_KEY, "Tray", if s == SessionState::Running { "running" } else { "quit" });
+        sys::reg::set_sz(SESSION_KEY, &own("Tray"), if s == SessionState::Running { "running" } else { "quit" });
     }
 }
 
 fn tray_alive() -> bool {
-    unsafe { !FindWindowW(sys::wide(CLASS).as_ptr(), std::ptr::null()).is_null() }
+    unsafe { !FindWindowW(sys::wide(&own(CLASS)).as_ptr(), std::ptr::null()).is_null() }
 }
 
 pub(crate) fn is_running() -> bool {
@@ -530,7 +538,7 @@ pub(crate) fn is_running() -> bool {
 /// Close a running tray (e.g. before replacing wtd.exe).
 pub(crate) fn quit() {
     unsafe {
-        let hwnd = FindWindowW(sys::wide(CLASS).as_ptr(), std::ptr::null());
+        let hwnd = FindWindowW(sys::wide(&own(CLASS)).as_ptr(), std::ptr::null());
         if !hwnd.is_null() {
             PostMessageW(hwnd, WM_CLOSE, 0, 0);
         }
@@ -557,17 +565,17 @@ pub fn ensure() {
 }
 
 pub fn start_at_logon() -> bool {
-    sys::reg::exists(RUN_KEY, RUN_VALUE)
+    sys::reg::exists(RUN_KEY, &own(RUN_VALUE))
 }
 
 /// The user's choice (⚙ menu, settings, `--logon on|off`). Off is remembered so installs don't undo it.
 pub fn set_start_at_logon(on: bool) {
     if on {
-        sys::reg::delete(WTD_KEY, LOGON_OFF);
+        sys::reg::delete(WTD_KEY, &own(LOGON_OFF));
         write_run_entry(&own_bin());
     } else {
-        sys::reg::set_dword(WTD_KEY, LOGON_OFF, 1);
-        sys::reg::delete(RUN_KEY, RUN_VALUE);
+        sys::reg::set_dword(WTD_KEY, &own(LOGON_OFF), 1);
+        sys::reg::delete(RUN_KEY, &own(RUN_VALUE));
     }
 }
 
@@ -578,14 +586,14 @@ pub fn refresh_start_at_logon() {
 
 /// Same, for the install whose binaries are in `bin` (`wtd setup` may run from elsewhere).
 pub fn refresh_start_at_logon_in(bin: &Path) {
-    if !sys::reg::exists(WTD_KEY, LOGON_OFF) {
+    if !sys::reg::exists(WTD_KEY, &own(LOGON_OFF)) {
         write_run_entry(bin);
     }
 }
 
 /// Uninstall: drop the Run entry without recording a user choice.
 pub fn remove_start_at_logon() {
-    sys::reg::delete(RUN_KEY, RUN_VALUE);
+    sys::reg::delete(RUN_KEY, &own(RUN_VALUE));
 }
 
 fn own_bin() -> PathBuf {
@@ -596,7 +604,7 @@ fn write_run_entry(bin: &Path) {
     // the windowless wtd-tray.exe, so signing in never opens a console window for the tray
     let tray = bin.join("wtd-tray.exe");
     let cmdline = if tray.is_file() { format!("\"{}\"", tray.display()) } else { format!("\"{}\" tray", bin.join("wtd.exe").display()) };
-    sys::reg::set_sz(RUN_KEY, RUN_VALUE, &cmdline);
+    sys::reg::set_sz(RUN_KEY, &own(RUN_VALUE), &cmdline);
 }
 
 // --- icon drawing: a 32×32 ring glyph, coloured by state -------------------------------------------

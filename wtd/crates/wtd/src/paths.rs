@@ -114,6 +114,11 @@ impl Layout {
 
     /// The `wtd.exe` that hooks, shims and spawned commands should run.
     pub fn wtd_exe(&self) -> PathBuf {
+        // `wtd setup --isolated` runs from a build or a package, but what it writes must name the install's own
+        let own = self.dev.as_deref().filter(|d| crate::isolated::name(d).is_some()).map(|d| d.join(".wtd").join("bin").join(EXE));
+        if let Some(own) = own.filter(|p| p.is_file()) {
+            return own;
+        }
         if !self.dev_mode() && self.installed() {
             self.current.join("bin").join(EXE)
         } else {
@@ -360,6 +365,17 @@ mod tests {
         assert!(l.dev_mode());
         assert_eq!(l.asset("templates/CLAUDE.md"), l.dev.clone().unwrap().join(".wtd").join("templates/CLAUDE.md"));
         assert_eq!(l.wtd_exe(), sibling_exe(EXE));
+        std::fs::remove_dir_all(&t).ok();
+    }
+
+    #[test]
+    fn an_isolated_install_names_its_own_exe() {
+        let (t, l) = layout("iso", true, true, true);
+        let own = l.dev.clone().unwrap().join(".wtd").join("bin").join(EXE);
+        touch(&own);
+        assert_ne!(l.wtd_exe(), own);
+        std::fs::write(crate::isolated::marker(l.dev.as_ref().unwrap()), "next\n").unwrap();
+        assert_eq!(l.wtd_exe(), own);
         std::fs::remove_dir_all(&t).ok();
     }
 

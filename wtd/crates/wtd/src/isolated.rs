@@ -93,7 +93,10 @@ pub fn source() -> Option<PathBuf> {
     exe.ancestors().map(|d| d.join(".wtd")).find(|w| w.join("templates").is_dir())
 }
 
-/// Program files from `src` (a checkout's `.wtd`) into `dev`, and the marker. Only shipped folders are
+/// Folders an install's program files live in, under `.wtd`.
+pub const PROGRAM_DIRS: [&str; 6] = ["templates", "hooks", "scripts", "completions", "expert/.claude", "reviews/.claude"];
+
+/// Program files from `src` (a checkout's `.wtd`, or a release payload) into `dev`, and the marker. Only shipped folders are
 /// copied, never the checkout's own config, state or customizations.
 pub fn create(src: &Path, dev: &Path, name: &str) -> Result<()> {
     if !valid_name(name) {
@@ -108,7 +111,7 @@ pub fn create(src: &Path, dev: &Path, name: &str) -> Result<()> {
     if src != wtd {
         // mirrored, so a skill that no longer ships stops being handed out (the user's own are in custom/)
         let _ = std::fs::remove_dir_all(wtd.join("templates").join(".claude").join("skills"));
-        for d in ["templates", "hooks", "scripts", "completions", "expert/.claude", "reviews/.claude"] {
+        for d in PROGRAM_DIRS {
             copy_program(&src.join(d), &wtd.join(d))?;
         }
     }
