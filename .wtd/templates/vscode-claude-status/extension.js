@@ -1736,7 +1736,16 @@ class DevSummaryProvider {
     el.querySelectorAll('.wt').forEach(x=>x.onclick=()=>vsc.postMessage({cmd:'open',slug:x.dataset.slug,name:x.dataset.name,glyph:x.dataset.glyph}));
     on('.arch','archive'); on('.del','delete'); on('.term','terminate'); on('.unr','markunread'); on('.acc','switchAccount'); on('.tkt','ticket'); on('.pv','preview');
     el.querySelectorAll('.msgp').forEach(x=>x.onclick=(ev)=>{ ev.stopPropagation(); vsc.postMessage({cmd:'reviewMessages', worktree:x.closest('.wt').dataset.id}); });
-    renderRes();
+    renderRes(); syncSpin(el);
+  }
+
+  // re-rendered spinners restart at 0°; offset each onto a shared clock so the rotation never jumps
+  function syncSpin(root){
+    const now=performance.now();
+    root.querySelectorAll('.codicon-modifier-spin').forEach(x=>{
+      const ms=parseFloat(getComputedStyle(x).animationDuration)*1000;
+      if(ms>0) x.style.animationDelay=-(now%ms)+'ms';
+    });
   }
 
   // inline cpu/mem on rows whose sessions use notable resources; idle rows stay clean
