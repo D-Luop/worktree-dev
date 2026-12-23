@@ -222,6 +222,17 @@ the same Claude conversation (`claude --resume`), even after a reboot. Codex ses
 `codex resume --last`. On Windows, a session also keeps running across VS Code window reloads while
 the daemon is up, and reopening the row re-attaches to it.
 
+## Claude Desktop app
+
+You can also work in the Claude Desktop app's **Code** tab instead of a terminal session:
+
+1. Create the worktree with `agent <slug> <name> --no-claude`.
+2. Open it in Desktop with `claude --desktop`.
+
+The session picks up the worktree's `CLAUDE.md`, skills, customizations, status hooks and fleet MCP
+tools. It uses the default account only. Setup, moving sessions between the terminal and Desktop,
+and the gaps: [docs/claude-desktop.md](docs/claude-desktop.md).
+
 ## How it's built
 
 - **`wtd.exe`** (Rust): one daemon per user, reached over the named pipe `\\.\pipe\wtd-<user>`. It
