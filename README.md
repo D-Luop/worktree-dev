@@ -22,6 +22,22 @@ dev root. Each repo is stored once as a bare clone.
 | Linux / WSL / macOS | The original bash tooling: one tmux session per worktree, with diff and commit panes. | `make install` |
 | Linux / WSL, **preview** | The same daemon, CLI and panel as Windows, built natively. So far only as a side-by-side install; not tried on macOS. | [below](#side-by-side-install) |
 
+### Windows and WSL from one place
+
+Each side can have its own WorkTreeDev, with its own daemon. Connect them and either one lists and drives
+both sides' sessions:
+
+```
+wtd peer detect            # the other installs on this machine
+wtd peer add windows       # or the name `detect` gave
+```
+
+Settings → *Other side* does the same. The other side's worktrees show up with a badge, as
+`<slug>@<peer>/<name>` on the command line; *New Session* offers it as a platform, and
+`wtd agent <slug>@<peer> <name>` creates one there. Add each side on the other if both should see everything, or if
+agents should be able to answer each other. How it works, and what doesn't cross over:
+[docs/design/peers.md](docs/design/peers.md).
+
 ### Side-by-side install
 
 An isolated install keeps everything in one folder, so it can run next to another worktree-dev without
@@ -315,6 +331,7 @@ On Windows: `wtd help`. Each command below also works as a bare name through its
 | `wtd changes <slug>/<name> [working\|<sha>]` | A worktree's commits, or one diff, as JSON (files → hunks → numbered lines). |
 | `wtd new [<slug>] [--in terminal\|zed]` | New Session in the console: pick a repo, name the branch, and the session starts there (or the worktree opens in Zed). |
 | `wtd open <slug>/<name> [--in vscode\|zed\|terminal]` · `wtd frontend [vscode\|zed\|terminal]` | Show a session in VS Code, Zed or a terminal (`wtd tui` in a Windows Terminal tab when available) · show or set the default. Zed opens the worktree with a `WorkTreeDev: session` task in `.zed/tasks.json`; press `alt-shift-w` to run it — `wtd tui` on that worktree, with its session and diffs — in Zed's terminal (Zed has no run-on-open). |
+| `wtd peer ls\|detect\|add\|rm\|test\|retry` | Another WorkTreeDev on this machine, managed from here (above). `wtd bridge` is the pipe it is reached through. |
 | `wtd daemon start\|stop\|status` · `wtd tray` · `wtd ls` | Daemon control, tray icon, and a fleet listing. |
 
 **In-session skills:**
