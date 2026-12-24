@@ -345,7 +345,8 @@ mod tests {
     fn finds_a_claude_session_hosted_elsewhere() {
         let t = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("wtd-foreign-{}", std::process::id()));
         std::fs::create_dir_all(&t).unwrap();
-        std::fs::copy("/bin/sh", t.join("claude")).unwrap();
+        // a link, not a copy: running a file just written fails if another test forks meanwhile
+        std::os::unix::fs::symlink("/bin/sh", t.join("claude")).unwrap();
         let dev = Path::new("/ours");
         let run = |env: &[(&str, &str)]| {
             let mut c = Command::new(t.join("claude"));
