@@ -5,7 +5,7 @@
 ; A side-by-side install skips `current` and runs `wtd setup --isolated next` instead, which keeps
 ; everything in its dev root and leaves another worktree-dev on this account alone.
 ; Silent installs take /DEVROOT=<dir> (default %USERPROFILE%\dev\worktree-dev, or …\worktree-dev-next)
-; and /MODE=main|side (default: side if another worktree-dev is already set up here, else main).
+; and /MODE=main|side (default: main, or the kind installed before).
 
 #ifndef AppVersion
   #error Pass /DAppVersion=X.Y.Z
@@ -148,31 +148,25 @@ end;
 
 function DefaultMode: String;
 begin
-  Result := GetPreviousData('Mode', '');
-  if Result = '' then
-  begin
-    // before there was a choice, this Setup only made main installs
-    if (GetPreviousData('DevRoot', '') = '') and HasOtherInstall then
-      Result := 'side'
-    else
-      Result := 'main';
-  end;
-  Result := Lowercase(ExpandConstant('{param:MODE|' + Result + '}'));
+  Result := Lowercase(ExpandConstant('{param:MODE|' + GetPreviousData('Mode', 'main') + '}'));
 end;
 
 procedure InitializeWizard;
 var
   I: Integer;
-  Hint: String;
+  Hint, Found: String;
 begin
+  Found := '';
+  if (GetPreviousData('DevRoot', '') = '') and HasOtherInstall then
+    Found := #13#10#13#10 + 'Another worktree-dev was found on this account: Main replaces it. To keep it, choose Side by side.';
   ModePage := CreateInputOptionPage(wpSelectDir, 'Kind of install',
     'Should WorkTreeDev be this account''s main setup, or run beside another one?',
     'Main: commands on your PATH, status hooks in every Claude session, tray icon at logon, automatic updates. ' +
     'It replaces another worktree-dev set up on this account.' + #13#10#13#10 +
     'Side by side: everything stays in its own folder, with its own VS Code extension. Your Claude settings, ' +
-    'commands and any other worktree-dev are left alone. Update it by running a newer Setup.',
+    'commands and any other worktree-dev are left alone. Update it by running a newer Setup.' + Found,
     True, False);
-  ModePage.Add('Main install');
+  ModePage.Add('Main install (recommended)');
   ModePage.Add('Side by side');
   ModePage.SelectedValueIndex := 0;
   if DefaultMode = 'side' then

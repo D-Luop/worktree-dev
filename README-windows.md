@@ -74,8 +74,8 @@ you want:
 Codex is the exception: starting a Codex session in either kind points the hooks and `wtd` MCP server in that
 login's `~/.codex` at the install that started it.
 
-The default is side by side when another worktree-dev is already set up, else main. Silent installs take
-`/MODE=main` or `/MODE=side`.
+The default is main; Setup says so when it finds another worktree-dev that this would replace. Silent installs
+take `/MODE=side` for the other kind.
 
 ### Program dir and dev root
 
