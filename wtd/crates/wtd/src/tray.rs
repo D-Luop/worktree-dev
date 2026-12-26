@@ -210,6 +210,7 @@ fn watch_daemon(hwnd: isize) {
             if c.hello("tray").is_ok() {
                 // before subscribing: a request on a subscribed connection drops the pushes it skips
                 set_update(c.request(method::UPDATE_STATUS, serde_json::json!({})).ok());
+                crash_balloon();
             }
             if c.request(method::SUBSCRIBE, serde_json::json!({})).is_ok() {
                 let mut wts: std::collections::BTreeMap<String, Worktree> = Default::default();
@@ -408,6 +409,24 @@ fn update_balloon(u: &serde_json::Value) {
     if *last != ver && balloon(&format!("WorkTreeDev {ver} is ready"), &format!("Restart to update from the ⚙ menu ({hosted} live session{} will end), or it installs once they've closed.", if hosted == 1 { "" } else { "s" })) {
         *last = ver.to_string();
     }
+}
+
+/// Once per crash: the daemon died and was started again (by this tray's watchdog or by hand).
+fn crash_balloon() {
+    let Ok(dev) = paths::dev_root() else { return };
+    let file = crate::daemon::health::crash_file(&dev);
+    let Some(c) = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str::<crate::daemon::health::Crash>(&t).ok()) else { return };
+    if balloon("wtd daemon restarted after a crash", &crash_summary(&c.tail)) {
+        let _ = std::fs::rename(&file, file.with_extension("seen.json"));
+    }
+}
+
+/// The log lines that say why: the runtime's own words (no `[time]` prefix, not a backtrace frame) first.
+fn crash_summary(tail: &[String]) -> String {
+    let why: Vec<&str> = tail.iter().filter(|l| !l.starts_with('[') && !l.starts_with(char::is_whitespace)).map(|l| l.trim()).collect();
+    let lines: Vec<&str> = if why.is_empty() { tail.iter().rev().take(2).rev().map(|l| l.trim()).collect() } else { why.into_iter().rev().take(2).rev().collect() };
+    let text = format!("{}\nIts sessions resume where they can. Log: .wtd/state/daemon.log", lines.join("\n"));
+    text.chars().take(250).collect()
 }
 
 fn balloon(title: &str, text: &str) -> bool {
@@ -673,7 +692,7 @@ fn argb(a: f32, r: u8, g: u8, b: u8) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{same_exe, should_promote, should_relaunch, SessionState::*};
+    use super::{crash_summary, same_exe, should_promote, should_relaunch, SessionState::*};
 
     #[test]
     fn promotes_only_when_the_user_has_not_chosen() {
@@ -699,5 +718,15 @@ mod tests {
         assert!(should_relaunch(false, None, true), "not started yet this sign-in, logon on");
         assert!(!should_relaunch(false, None, false), "never started, logon off");
         assert!(!should_relaunch(true, Some(Running), true), "already running");
+    }
+
+    #[test]
+    fn a_crash_balloon_says_why() {
+        let tail: Vec<String> = ["[1] hosted claude for r/a (pid 9)", "memory allocation of 1048576 bytes failed"].map(String::from).to_vec();
+        assert!(crash_summary(&tail).starts_with("memory allocation of 1048576 bytes failed
+"));
+        let panic: Vec<String> = ["[2] panic in tokio-runtime-worker: boom", "   0: std::backtrace::Backtrace::force_capture"].map(String::from).to_vec();
+        assert!(crash_summary(&panic).starts_with("[2] panic in tokio-runtime-worker: boom
+"), "only frames: fall back to the last lines");
     }
 }

@@ -128,10 +128,12 @@ pub fn open(d: &Arc<Daemon>, method: &str, p: &Value) -> Result<(Arc<Hosted>, Va
     {
         // (a brand-new worktree the scanner hasn't seen yet gets its liveness on the next rescan)
         let mut inner = d.lock();
+        let account = sp.account.filter(|a| !a.is_empty() && a != "default");
+        super::revive::hosted(&d.dev, &mut inner, &wt, &sp.kind, account.as_deref(), sp.program.as_deref());
         inner.sessions.insert(id, Session {
             wt: wt.clone(),
             kind: sp.kind,
-            account: sp.account.filter(|a| !a.is_empty() && a != "default"),
+            account,
             job: pty.job_name.clone(),
             program: sp.program,
             hosted: Some(hosted.clone()),
@@ -161,6 +163,7 @@ fn exited(d: &Arc<Daemon>, id: u64, wt: &str, code: i32) {
         let _ = statusfile::write(&d.dev, wt, &root, old, new);
     }
     let mut inner = d.lock();
+    super::revive::ended(&d.dev, &mut inner, wt, code);
     inner.sessions.remove(&id);
     if let Some(mut w) = inner.worktrees.get(wt).cloned() {
         w.status = new.status;

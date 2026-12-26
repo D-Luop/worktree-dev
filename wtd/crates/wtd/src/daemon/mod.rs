@@ -5,6 +5,7 @@
 
 pub mod git;
 pub mod scan;
+pub mod health;
 mod host;
 pub mod merged;
 mod messages;
@@ -14,6 +15,7 @@ mod peer;
 mod pty;
 mod resources;
 mod resume;
+mod revive;
 mod store;
 mod update;
 mod watch;
@@ -52,13 +54,15 @@ const GIT_CONCURRENCY: usize = 2;
 /// Lines (or attach frames) queued for one connection. A client that stops reading stalls its own
 /// forwarder at this point, and the broadcast behind it lags instead of the daemon buffering forever.
 const OUT_QUEUE: usize = 256;
+/// While shedding load, one metrics sample in this many ticks.
+const SHED_SAMPLE_EVERY: u32 = 5;
 
 pub fn main(args: &[String]) -> Result<i32> {
     match args.first().map(String::as_str) {
         Some("start") => start(),
         Some("stop") => stop(args.iter().any(|a| a == "--force" || a == "-f")),
         Some("restart") => {
-            stop(true)?;
+            stop_daemon(true, true)?;
             start()
         }
         Some("status") => status(),
@@ -115,11 +119,16 @@ pub fn launch() -> Result<()> {
 }
 
 fn stop(force: bool) -> Result<i32> {
+    stop_daemon(force, false)
+}
+
+/// `restart`: its hosted sessions are hosted again (resumed) by the next daemon.
+fn stop_daemon(force: bool, restart: bool) -> Result<i32> {
     let Some(mut c) = Client::connect()? else {
         println!("daemon not running");
         return Ok(0);
     };
-    c.request(method::SHUTDOWN, json!({ "force": force }))?;
+    c.request(method::SHUTDOWN, json!({ "force": force, "restart": restart }))?;
     hold_off_peers();
     for _ in 0..100 {
         if Client::connect()?.is_none() {
@@ -192,6 +201,8 @@ struct Inner {
     store: store::Store,
     /// Sessions to continue after a usage limit, and the `automation` switches.
     auto: resume::State,
+    /// Hosted sessions booked to come back after a restart, and lost ones.
+    revive: revive::State,
     merged: merged::State,
 }
 
@@ -211,6 +222,7 @@ struct Daemon {
     /// Where the docs site is served, if it is.
     docs_port: Option<u16>,
     peers: peer::Peers,
+    health: health::Health,
 }
 
 impl Daemon {
@@ -226,6 +238,8 @@ impl Daemon {
                 wt.limit_resets_at = usage::limit_reset(&inner.accounts, wt.account.as_deref().unwrap_or("default"));
             }
             wt.resume_at = resume::planned(inner, &wt);
+            wt.resumed_at = inner.revive.resumed.get(&wt.id).copied().unwrap_or(0);
+            wt.lost_at = inner.revive.book.lost.get(&wt.id).copied().unwrap_or(0);
         }
         if inner.worktrees.get(&wt.id) == Some(&wt) {
             return;
@@ -318,10 +332,17 @@ impl Daemon {
 async fn serve(dev: PathBuf) -> Result<()> {
     let mut listener = ipc::Listener::bind().context("another wtd daemon is already running")?;
 
+    health::install_panic_hook();
+    let crashed = health::previous_crash(&dev);
     let (tx, _) = broadcast::channel(1024);
-    let inner = Inner { store: store::Store::load(&dev), ..Default::default() };
-    let d = Arc::new(Daemon { dev: dev.clone(), inner: Mutex::new(inner), tx, next_conn: AtomicU64::new(1), watchers: Mutex::new(HashMap::new()), updates: Default::default(), platforms: Default::default(), metrics_wake: Notify::new(), disk_wake: Notify::new(), docs_port: crate::docs::start(&dev).await, peers: Default::default() });
+    let mut inner = Inner { store: store::Store::load(&dev), ..Default::default() };
+    inner.revive.book = revive::Book::load(&dev);
+    let revive = !inner.revive.book.hosted.is_empty();
+    let d = Arc::new(Daemon { dev: dev.clone(), inner: Mutex::new(inner), tx, next_conn: AtomicU64::new(1), watchers: Mutex::new(HashMap::new()), updates: Default::default(), platforms: Default::default(), metrics_wake: Notify::new(), disk_wake: Notify::new(), docs_port: crate::docs::start(&dev).await, peers: Default::default(), health: Default::default() });
     eprintln!("[{}] wtd daemon {} up: pid {}, dev {}", now(), env!("CARGO_PKG_VERSION"), std::process::id(), dev.display());
+    if let Some(at) = crashed {
+        eprintln!("[{}] the previous daemon ended without shutting down (last alive {}s earlier)", now(), now() - at);
+    }
 
     resume::reload(&d);
     rescan(&d).await;
@@ -337,6 +358,10 @@ async fn serve(dev: PathBuf) -> Result<()> {
     tokio::spawn(merged::run(d.clone()));
     tokio::spawn(resume::run(d.clone()));
     tokio::spawn(daylog_loop(d.clone()));
+    tokio::spawn(health::run(d.clone()));
+    if revive {
+        tokio::spawn(revive::run(d.clone(), crashed.unwrap_or_else(now)));
+    }
     // a test daemon (own pipe) must not start the real tray
     if std::env::var_os("WTD_PIPE").is_none() {
         tokio::spawn(tray_loop());
@@ -595,6 +620,9 @@ async fn dispatch(d: &Arc<Daemon>, conn: u64, req: &Request, out: &mpsc::Sender<
                 rescan(d).await;
             }
             let mut inner = d.lock();
+            if s.kind != "review" && s.kind != "ask" {
+                revive::found(&d.dev, &mut inner, &id);
+            }
             inner.sessions.insert(conn, Session { wt: id.clone(), kind: s.kind, account: s.account, job: s.job, program: s.program, hosted: None });
             let _ = out; // the session's own connection; `terminate` is pushed on it via session.stop
             d.refresh_liveness(&mut inner, &id);
@@ -665,7 +693,10 @@ async fn dispatch(d: &Arc<Daemon>, conn: u64, req: &Request, out: &mpsc::Sender<
             if hosted > 0 && !p.get("force").and_then(Value::as_bool).unwrap_or(false) {
                 bail!("{hosted} hosted session(s) are running and would end — stop with force to confirm");
             }
-            eprintln!("[{}] shutdown requested ({hosted} hosted session(s) end)", now());
+            let restart = p.get("restart").and_then(Value::as_bool).unwrap_or(false);
+            eprintln!("[{}] {} requested ({hosted} hosted session(s) end{})", now(), if restart { "restart" } else { "shutdown" }, if restart { ", to be resumed" } else { "" });
+            revive::closing(&d.dev, &mut d.lock(), restart);
+            health::clean_exit(&d.dev);
             let _ = d.tx.send(Push::Shutdown);
             tokio::spawn(async {
                 tokio::time::sleep(Duration::from_millis(200)).await;
@@ -1005,10 +1036,15 @@ async fn metrics_loop(d: Arc<Daemon>) {
     let ncpu = std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(1);
     let mut t = tokio::time::interval(METRICS_EVERY);
     t.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut n = 0u32;
     loop {
         tokio::select! {
             _ = t.tick() => {}
             _ = d.metrics_wake.notified() => t.reset(),
+        }
+        n = n.wrapping_add(1);
+        if d.health.shedding() && !n.is_multiple_of(SHED_SAMPLE_EVERY) {
+            continue;
         }
         let (sessions, mut sampler) = {
             let mut inner = d.lock();
@@ -1038,7 +1074,7 @@ async fn metrics_loop(d: Arc<Daemon>) {
         };
         let mut inner = d.lock();
         inner.sampler = Some(sampler);
-        let m = Metrics { disk: inner.disk.clone(), ..m };
+        let m = Metrics { disk: inner.disk.clone(), daemon_mb: d.health.private_mb.load(Ordering::Relaxed), ..m };
         inner.rev += 1;
         inner.metrics = Some(m.clone());
         let _ = d.tx.send(Push::Metrics { rev: inner.rev, metrics: m });
@@ -1057,6 +1093,10 @@ async fn disk_loop(d: Arc<Daemon>) {
             let mut inner = d.lock();
             let stale = inner.disk.as_ref().is_none_or(|x| now() - x.ts >= DISK_EVERY.as_secs() as i64);
             if !asked && !(stale && inner.metrics_subs > 0) {
+                continue;
+            }
+            if d.health.shedding() {
+                eprintln!("[{}] disk usage scan skipped: the daemon is over {} MB", now(), health::HIGH_MB);
                 continue;
             }
             let mut busy = inner.disk.clone().unwrap_or_default();
@@ -1111,7 +1151,9 @@ fn check_parent(dev: &std::path::Path, child: &str, parent: Option<&str>) -> Res
 /// End every session of a worktree (hosted: kill its pty's job; `wtd run`: terminate its named job).
 fn stop_sessions(d: &Daemon, id: &str) -> u64 {
     let (jobs, hosted): (Vec<String>, Vec<Arc<host::Hosted>>) = {
-        let inner = d.lock();
+        let mut inner = d.lock();
+        revive::stopping(&d.dev, &mut inner, id);
+        d.refresh_liveness(&mut inner, id);
         let mine: Vec<&Session> = inner.sessions.values().filter(|s| s.wt == id).collect();
         (mine.iter().filter(|s| s.hosted.is_none()).map(|s| s.job.clone()).collect(), mine.iter().filter_map(|s| s.hosted.clone()).collect())
     };

@@ -97,8 +97,9 @@ pub fn render(m: &Metrics) -> String {
     let mut o = String::new();
     let fleet_cpu: f64 = m.per_session.iter().map(|s| s.cpu_pct).sum();
     o += &format!(
-        "fleet  {:.1}% CPU · {} RAM · disk ↓{}/s ↑{}/s      system  {:.0}% CPU of {} cores · {}/{} RAM\n\n",
-        fleet_cpu, mb(m.mem_mb), size(m.read_bps), size(m.write_bps), m.sys_cpu_pct, m.ncpu, mb(m.sys_used_mb), mb(m.sys_total_mb)
+        "fleet  {:.1}% CPU · {} RAM · disk ↓{}/s ↑{}/s      system  {:.0}% CPU of {} cores · {}/{} RAM · daemon {}\n\n",
+        fleet_cpu, mb(m.mem_mb), size(m.read_bps), size(m.write_bps), m.sys_cpu_pct, m.ncpu, mb(m.sys_used_mb), mb(m.sys_total_mb),
+        if m.daemon_mb > 0 { mb(m.daemon_mb) } else { "?".into() }
     );
     o += &format!("{:<38} {:<9} {:>6} {:>7} {:>7} {:>5} {:>7} {:>7}  {}\n", "WORKTREE", "KIND", "CPU%", "MEM", "PRIV", "PROCS", "READ/s", "WRITE/s", "TOP PROCESSES");
     if m.per_session.is_empty() {
@@ -161,11 +162,13 @@ mod tests {
                 ..Default::default()
             }],
             others: vec![ProcUsage { name: "Code.exe".into(), pid: 3, cpu_pct: 2.0, mem_mb: 1500, count: 12 }],
+            daemon_mb: 37,
             disk: Some(DiskUsage { ts: 1, worktrees: vec![WorktreeDisk { id: "r/feat/x".into(), bytes: Some(5 << 30), target_bytes: 4 << 30, node_modules_bytes: 0 }], ..Default::default() }),
             ..Default::default()
         };
         let s = render(&m);
         assert!(s.contains("r/feat/x") && s.contains("rustc.exe ×2 40.0%, cargo.exe 0.5%") && s.contains("42.5"), "{s}");
+        assert!(s.contains("daemon 37M"), "{s}");
         assert!(s.contains("Code.exe ×12") && s.contains("target    4.0G"), "{s}");
         assert_eq!(size(1536), "2K");
         assert_eq!(size(300), "300B");

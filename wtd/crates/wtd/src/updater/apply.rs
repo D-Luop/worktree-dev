@@ -194,7 +194,7 @@ impl Host for RealHost {
         if let Some(mut c) = Client::connect()? {
             was.daemon = true;
             crate::daemon::hold_off_peers(); // one asking for us now would start the old program again
-            let _ = c.request(wtd_core::protocol::method::SHUTDOWN, json!({ "force": true }));
+            let _ = c.request(wtd_core::protocol::method::SHUTDOWN, json!({ "force": true, "restart": true }));
             wait_for(Duration::from_secs(15), || Client::connect().is_ok_and(|c| c.is_none()));
         }
         if was.tray {

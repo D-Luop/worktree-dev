@@ -152,6 +152,13 @@ pub struct Worktree {
     /// Agent program of the live session: `claude` | `codex`.
     #[serde(default)]
     pub program: Option<String>,
+    /// Unix seconds the daemon re-hosted this session after it restarted (0 = it didn't).
+    #[serde(default)]
+    pub resumed_at: i64,
+    /// Unix seconds its hosted session ended without the user ending it (0 = it didn't); the roster keeps
+    /// it under Active until it is resumed or dismissed.
+    #[serde(default)]
+    pub lost_at: i64,
     #[serde(default)]
     pub platform: Platform,
     /// For a WSL worktree: its path inside the distro (`/home/<user>/dev/worktree-dev/worktrees/…`).
@@ -327,6 +334,9 @@ pub struct Metrics {
     /// Cached; recomputed every few minutes or on `resources.disk_refresh`.
     #[serde(default)]
     pub disk: Option<DiskUsage>,
+    /// The daemon's own committed memory.
+    #[serde(default)]
+    pub daemon_mb: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

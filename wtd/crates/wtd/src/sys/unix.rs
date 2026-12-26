@@ -214,6 +214,12 @@ pub fn disk_space(path: &Path) -> (u64, u64) {
 }
 
 /// (total MB, used MB)
+/// This process's resident anonymous memory, in bytes.
+pub fn own_private_bytes() -> u64 {
+    let text = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    text.lines().find_map(|l| l.strip_prefix("RssAnon:")?.split_whitespace().next()?.parse::<u64>().ok()).unwrap_or(0) * 1024
+}
+
 pub fn system_memory_mb() -> (u64, u64) {
     let text = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
     let kb = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)?.split_whitespace().next()?.parse::<u64>().ok()).unwrap_or(0);
