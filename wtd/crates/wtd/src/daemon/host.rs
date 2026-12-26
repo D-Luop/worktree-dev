@@ -189,7 +189,7 @@ pub async fn attach(
     let mut rx = hosted.tx.subscribe();
     if !created {
         // a re-attaching terminal starts blank: clear it, then make conpty repaint the viewport
-        let _ = out.send(frame(F_DATA, b"\x1b[2J\x1b[3J\x1b[H"));
+        let _ = out.send(frame(F_DATA, b"\x1b[2J\x1b[3J\x1b[H")).await;
         hosted.pty.repaint(cols, rows);
     }
     let pty_lag = hosted.pty.clone();
@@ -209,7 +209,7 @@ pub async fn attach(
                 Err(broadcast::error::RecvError::Lagged(_)) => {
                     // we dropped output: repaint so the terminal shows the true screen again
                     let (c, r) = pty_lag.size();
-                    let _ = out_task.send(frame(F_DATA, b"\x1b[2J\x1b[H"));
+                    let _ = out_task.send(frame(F_DATA, b"\x1b[2J\x1b[H")).await;
                     pty_lag.repaint(c, r);
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
