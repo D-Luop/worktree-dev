@@ -49,6 +49,9 @@ const GIT_MAX_DELAY: Duration = Duration::from_secs(10);
 const GIT_SWEEP_LIVE: Duration = Duration::from_secs(300);
 const GIT_SWEEP_IDLE: Duration = Duration::from_secs(900);
 const GIT_CONCURRENCY: usize = 2;
+/// Lines (or attach frames) queued for one connection. A client that stops reading stalls its own
+/// forwarder at this point, and the broadcast behind it lags instead of the daemon buffering forever.
+const OUT_QUEUE: usize = 256;
 
 pub fn main(args: &[String]) -> Result<i32> {
     match args.first().map(String::as_str) {
@@ -359,7 +362,7 @@ fn line(msg: &ServerLine) -> Vec<u8> {
 async fn handle(d: Arc<Daemon>, conn: ipc::ServerStream) -> Result<()> {
     let id = d.next_conn.fetch_add(1, Ordering::Relaxed);
     let (r, mut w) = tokio::io::split(conn);
-    let (out, mut out_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    let (out, mut out_rx) = mpsc::channel::<Vec<u8>>(OUT_QUEUE);
     let writer = tokio::spawn(async move {
         while let Some(l) = out_rx.recv().await {
             if w.write_all(&l).await.is_err() {
@@ -423,11 +426,11 @@ async fn handle(d: Arc<Daemon>, conn: ipc::ServerStream) -> Result<()> {
                 Ok(v) => Response { id: rid, result: Some(v), error: None },
                 Err(e) => Response { id: rid, result: None, error: Some(format!("{e:#}")) },
             };
-            let _ = out.send(line(&ServerLine::Response(resp)));
+            let _ = out.send(line(&ServerLine::Response(resp))).await;
         }
         // after the response, so a client that waits for it never skips past the snapshot
         if start_sub {
-            forwarder = Some(subscribe(&d, out.clone(), metrics_on.clone(), from_peer));
+            forwarder = Some(subscribe(&d, out.clone(), metrics_on.clone(), from_peer).await);
         }
         if attach_to.is_some() {
             break; // the rest of this connection is the binary attach stream
@@ -479,29 +482,39 @@ fn watch_metrics(d: &Daemon, flag: &AtomicBool, counted: &mut bool, on: bool) {
 
 /// Send a snapshot, then forward every later push. Snapshot + subscribe happen under one lock so no
 /// change can slip between them.
-fn subscribe(d: &Arc<Daemon>, out: mpsc::UnboundedSender<Vec<u8>>, metrics: Arc<AtomicBool>, to_peer: bool) -> tokio::task::JoinHandle<()> {
+async fn subscribe(d: &Arc<Daemon>, out: mpsc::Sender<Vec<u8>>, metrics: Arc<AtomicBool>, to_peer: bool) -> tokio::task::JoinHandle<()> {
     let (mut rx, snap) = {
         let inner = d.lock();
         (d.tx.subscribe(), d.snapshot(&inner))
     };
-    let send = move |p: Push| match if to_peer { peer::for_peer(p) } else { Some(p) } {
-        Some(p) => out.send(line(&ServerLine::Push(p))).is_ok(),
-        None => true,
+    let send = move |p: Push| {
+        let out = out.clone();
+        async move {
+            match if to_peer { peer::for_peer(p) } else { Some(p) } {
+                Some(p) => out.send(line(&ServerLine::Push(p))).await.is_ok(),
+                None => true,
+            }
+        }
     };
-    send(Push::Snapshot { rev: snap.rev, snapshot: snap });
+    let sent = send(Push::Snapshot { rev: snap.rev, snapshot: snap }).await;
     let d = d.clone();
     tokio::spawn(async move {
+        if !sent {
+            return;
+        }
         loop {
             match rx.recv().await {
                 Ok(Push::Metrics { .. }) if !metrics.load(Ordering::Relaxed) => continue,
                 Ok(p) => {
-                    if !send(p) {
+                    if !send(p).await {
                         break;
                     }
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => {
                     let snap = d.snapshot(&d.lock());
-                    send(Push::Snapshot { rev: snap.rev, snapshot: snap });
+                    if !send(Push::Snapshot { rev: snap.rev, snapshot: snap }).await {
+                        break;
+                    }
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
             }
@@ -509,7 +522,7 @@ fn subscribe(d: &Arc<Daemon>, out: mpsc::UnboundedSender<Vec<u8>>, metrics: Arc<
     })
 }
 
-async fn dispatch(d: &Arc<Daemon>, conn: u64, req: &Request, out: &mpsc::UnboundedSender<Vec<u8>>) -> Result<Value> {
+async fn dispatch(d: &Arc<Daemon>, conn: u64, req: &Request, out: &mpsc::Sender<Vec<u8>>) -> Result<Value> {
     let p = &req.params;
     match req.method.as_str() {
         method::HELLO => {

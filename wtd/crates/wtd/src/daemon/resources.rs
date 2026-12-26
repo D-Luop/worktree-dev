@@ -12,6 +12,9 @@ use crate::sys::{self, JobSample, ProcSample};
 const TOP_PER_SESSION: usize = 8;
 const TOP_OTHERS: usize = 6;
 const MB: u64 = 1024 * 1024;
+/// File ids remembered for hard-link dedup (~16 MB). Past it a dev root of millions of files is still
+/// measured, only links first met after that may count twice.
+const SEEN_CAP: usize = 1 << 20;
 
 /// What the sampler needs to know about one live session.
 #[derive(Debug, Clone)]
@@ -209,6 +212,10 @@ enum Bucket {
     NodeModules,
 }
 
+fn first_sight(seen: &mut HashSet<i64>, id: i64) -> bool {
+    if seen.len() < SEEN_CAP { seen.insert(id) } else { !seen.contains(&id) }
+}
+
 pub fn tree_size(root: &Path, skip: &HashSet<PathBuf>, seen: &mut HashSet<i64>) -> TreeSize {
     let mut t = TreeSize::default();
     let mut stack = vec![(root.to_path_buf(), Bucket::Plain)];
@@ -228,7 +235,7 @@ pub fn tree_size(root: &Path, skip: &HashSet<PathBuf>, seen: &mut HashSet<i64>) 
                     (b, _) => b,
                 };
                 stack.push((p, b));
-            } else if seen.insert(e.file_id) {
+            } else if first_sight(seen, e.file_id) {
                 t.total += e.allocated;
                 match bucket {
                     Bucket::Target => t.target += e.allocated,
