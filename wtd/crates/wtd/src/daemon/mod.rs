@@ -54,6 +54,9 @@ const GIT_CONCURRENCY: usize = 2;
 /// Lines (or attach frames) queued for one connection. A client that stops reading stalls its own
 /// forwarder at this point, and the broadcast behind it lags instead of the daemon buffering forever.
 const OUT_QUEUE: usize = 256;
+/// Pushes kept for a subscriber that falls behind (each holds its copy until it reads it); past this
+/// it gets a fresh snapshot instead.
+const PUSH_BACKLOG: usize = 256;
 /// While shedding load, one metrics sample in this many ticks.
 const SHED_SAMPLE_EVERY: u32 = 5;
 
@@ -334,7 +337,7 @@ async fn serve(dev: PathBuf) -> Result<()> {
 
     health::install_panic_hook();
     let crashed = health::previous_crash(&dev);
-    let (tx, _) = broadcast::channel(1024);
+    let (tx, _) = broadcast::channel(PUSH_BACKLOG);
     let mut inner = Inner { store: store::Store::load(&dev), ..Default::default() };
     inner.revive.book = revive::Book::load(&dev);
     let revive = !inner.revive.book.hosted.is_empty();
