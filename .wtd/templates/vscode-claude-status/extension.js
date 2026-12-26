@@ -1156,6 +1156,11 @@ class DevSummaryProvider {
             setTimeout(() => this._postRoster(), 800);
           });
         });
+      } else if (m.cmd === 'dismissLost' && m.slug && m.name) {
+        wtdRun(['agent', 'stop', m.slug, m.name], { timeout: 15000 }, (e, so, se) => {
+          if (e) vscode.window.showErrorMessage('dismiss failed: ' + ((se || '').trim() || e.message));
+          setTimeout(() => this._postRoster(), 300);
+        });
       } else if (m.cmd === 'newAgent') {
         this.newAgent();
       } else if (m.cmd === 'daemonToggle') {
@@ -1325,7 +1330,7 @@ class DevSummaryProvider {
       if (w.kind === 'dev') continue;   // the assistant has its own pinned row
       const slug = w.slug, name = w.name;
       rows.push({ id: w.id, path: w.path || this._wtPath(slug, name), peer: w.peer || '', unreachable: !!w.unreachable, badge: peers.badge(w), group: w.group || null, parent: w.parent || null, slug, name, status: w.status === 'none' ? '' : w.status, dirty: !!(w.git && w.git.dirty), ahead: (w.git && w.git.ahead) || 0,
-                  branch: (w.git && w.git.branch) || '', plan: w.plan_title || '', account: w.account || '', live: !!w.live, kind: w.kind || '', program: w.program || '', platform: w.platform || 'windows', msgPending: pendingFrom[w.id] || 0, limitResetsAt: w.limit_resets_at || 0, resumeAt: w.resume_at || 0, ticket: w.peer ? null : ticketOf(w.path) });
+                  branch: (w.git && w.git.branch) || '', plan: w.plan_title || '', account: w.account || '', live: !!w.live, kind: w.kind || '', program: w.program || '', platform: w.platform || 'windows', msgPending: pendingFrom[w.id] || 0, limitResetsAt: w.limit_resets_at || 0, resumeAt: w.resume_at || 0, lostAt: (!w.live && w.lost_at) || 0, resumedAt: (w.live && w.resumed_at) || 0, ticket: w.peer ? null : ticketOf(w.path) });
       if (w.status === 'hold' && !w.peer) { try { rows[rows.length - 1].since = Math.floor(fs.statSync(path.join(w.path, '.claude-status')).mtimeMs / 1000); } catch {} }
       if (w.live) live.add(slug + '-' + name);
     }
@@ -1563,6 +1568,7 @@ class DevSummaryProvider {
   .row .sub{color:var(--vscode-descriptionForeground);font-size:12px;margin-left:4px;}
   .row .git{flex:none;color:var(--vscode-descriptionForeground);font-size:12px;font-variant-numeric:tabular-nums;display:flex;gap:4px;}
   .ahead{color:var(--vscode-charts-blue,#4aa3ff);} .dirty{color:var(--vscode-charts-yellow,#d2a000);}
+  .badge.lost{background:var(--vscode-inputValidation-warningBackground,#6b5300);color:var(--vscode-foreground);}
   .badge{flex:none;font-size:10px;padding:0 5px;border-radius:8px;line-height:15px;background:var(--vscode-badge-background);color:var(--vscode-badge-foreground);}
   .rb{flex:none;font-size:11px;color:var(--vscode-descriptionForeground);opacity:.85;}
   /* user-defined groups */
@@ -1704,7 +1710,7 @@ class DevSummaryProvider {
         : '<span class="rest">'+ico('circle-outline','dot')+'<span class="t">Stopped</span></span><span class="act">'+ico('play')+'<span class="t">Start</span></span>';
       d.title = daemon.running ? 'Daemon running — click to stop (sessions keep running)' : 'Daemon stopped — click to start (live status, git state, usage)';
     }
-    const n = ros.filter(w=>w.active).length;
+    const n = ros.filter(w=>w.active||w.lostAt).length;
     document.getElementById('activeTxt').textContent = 'Active · '+n;
     document.getElementById('active').classList.toggle('on', activeOnly);
     document.getElementById('filter').classList.toggle('on', statuses.size>0);
@@ -1731,7 +1737,7 @@ class DevSummaryProvider {
   }
 
   function matches(w){
-    if(activeOnly && !w.active) return false;
+    if(activeOnly && !w.active && !w.lostAt) return false;
     if(statuses.size && !statuses.has(w.status||'stopped')) return false;
     if(query){
       const hay=[w.slug,w.name,w.status,w.branch,w.plan,w.account,w.platform].join(' ').toLowerCase();
@@ -1759,6 +1765,8 @@ class DevSummaryProvider {
     return '<div class="row wt'+(child?' child':'')+(w.active?' live':'')+(w.unread?' unread':'')+(w.current?' current':'')+'" data-id="'+esc(w.id||'')+'" data-slug="'+esc(w.slug)+'" data-name="'+esc(w.name)+'" data-glyph="'+g+'" title="'+esc(tip)+'"'+(drag?' draggable="true"':'')+'>'
       +'<span class="st" style="color:'+s[3]+'">'+ico(s[2])+'</span>'
       +'<span class="nm">'+esc(w.name)+'</span>'+(groupsData&&w.kind!=='delegate'?'<span class="rb" title="repository">'+esc(w.slug.split('@')[0])+'</span>':'')+role+plat+acct
+      +(w.lostAt?'<span class="badge lost" title="Its session ended unexpectedly '+esc(agoTxt(ago(w.lostAt)))+' ago (the daemon went down, or the process was killed). Click to resume the conversation.">session ended — resume</span>':'')
+      +(w.resumedAt?'<span class="badge" title="Resumed '+esc(agoTxt(ago(w.resumedAt)))+' ago, after the daemon restarted">resumed</span>':'')
       +(lim?'<span class="badge" style="color:'+s[3]+'" title="'+esc(lim)+'">'+esc(lim.replace(/^limit · /,''))+'</span>':'')
       +(w.msgPending?'<i class="codicon codicon-comment-unresolved msgp" title="'+w.msgPending+' message'+(w.msgPending===1?'':'s')+' from this agent awaiting your approval — click to review"></i>':'')
       +(w.preview?'<i class="codicon codicon-file-media pv" title="Previews: open them in the Changes panel"></i>':'')
@@ -1772,6 +1780,7 @@ class DevSummaryProvider {
       +(multiAcct?'<i class="codicon codicon-arrow-swap acc" title="Continue on another account (Claude or Codex)…"></i>':'')
       +(w.status!=='hold'?'<i class="codicon codicon-debug-pause hold" title="Put on hold: ends the session and moves it to Held"></i>':'')
       +(w.active?'<i class="codicon codicon-debug-stop term danger" title="End session (worktree stays)"></i>':'')
+      +(w.lostAt?'<i class="codicon codicon-close dis" title="Dismiss: take it off Active (its conversation can still be resumed)"></i>':'')
       +'<i class="codicon codicon-archive arch" title="Archive"></i>'
       +'<i class="codicon codicon-trash del danger" title="Delete worktree"></i>'
       +'</span></div>';
@@ -1823,7 +1832,7 @@ class DevSummaryProvider {
     }
     const on=(sel,cmd)=>el.querySelectorAll(sel).forEach(x=>x.onclick=(ev)=>{ ev.stopPropagation(); const p=x.closest('.wt'); vsc.postMessage({cmd,slug:p.dataset.slug,name:p.dataset.name}); });
     el.querySelectorAll('.wt').forEach(x=>x.onclick=()=>vsc.postMessage({cmd:'open',slug:x.dataset.slug,name:x.dataset.name,glyph:x.dataset.glyph}));
-    on('.arch','archive'); on('.del','delete'); on('.term','terminate'); on('.unr','markunread'); on('.acc','switchAccount'); on('.tkt','ticket'); on('.pv','preview'); on('.hold','hold'); on('.prb','pr');
+    on('.arch','archive'); on('.del','delete'); on('.term','terminate'); on('.unr','markunread'); on('.acc','switchAccount'); on('.tkt','ticket'); on('.pv','preview'); on('.hold','hold'); on('.prb','pr'); on('.dis','dismissLost');
     el.querySelectorAll('.msgp').forEach(x=>x.onclick=(ev)=>{ ev.stopPropagation(); vsc.postMessage({cmd:'reviewMessages', worktree:x.closest('.wt').dataset.id}); });
     renderRes(); syncSpin(el);
   }
