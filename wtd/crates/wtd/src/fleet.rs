@@ -342,15 +342,10 @@ pub fn send_main(args: &[String]) -> Result<i32> {
     Ok(0)
 }
 
-/// Must a prompt for `id` go through [`send`] rather than on the new process's command line? A session
-/// that is already open would drop it; and for a conversation another agent started, it is a message to
-/// that agent.
-pub fn is_message(dev: &Path, id: &str) -> bool {
-    let live = Client::connect().ok().flatten().and_then(|mut c| c.request(method::FLEET_GET, json!({ "id": id })).ok()).is_some_and(|w| w["live"] == true);
-    let Some((slug, name)) = id.split_once('/') else { return live };
-    let key = wt::session_key(&wt::session_name(slug, name));
-    let started = || [key.clone(), format!("{key}.codex")].iter().any(|k| wt::read_state(dev, "session-ids", k).is_some());
-    live || (started() && caller().is_some())
+/// Is `id`'s session open? Then a prompt for it must go through [`send`]: the open session would drop one
+/// on a new process's command line.
+pub fn is_live(id: &str) -> bool {
+    Client::connect().ok().flatten().and_then(|mut c| c.request(method::FLEET_GET, json!({ "id": id })).ok()).is_some_and(|w| w["live"] == true)
 }
 
 // --- fresh ------------------------------------------------------------------------------------------
