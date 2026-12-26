@@ -256,6 +256,7 @@ class DaemonClient {
       this._pending.clear();
       const was = this.running; this.running = false;
       if (was) this.onChange('daemon');
+      if (this.messages.length) { this.messages = []; this.onChange('messages'); }   // the next snapshot brings them back
       clearTimeout(this._retry);
       // a failed open on a missing pipe costs microseconds — no process is spawned
       if (!this._stopped) this._retry = setTimeout(() => this._connect(), 2000);
@@ -304,7 +305,8 @@ class DaemonClient {
         this.groups = m.snapshot.groups || [];
         this.messages = m.snapshot.messages || [];
         this.peers = m.snapshot.peers || [];
-        this.onChange('fleet'); this.onChange('accounts'); this.onChange('metrics'); this.onChange('messages');
+        // one failing listener must not swallow the rest: 'messages' drives the approval cues
+        for (const k of ['messages', 'fleet', 'accounts', 'metrics']) { try { this.onChange(k); } catch (e) { _dbg('snapshot ' + k + ': ' + (e && e.stack || e)); } }
         break;
       case 'upsert': {
         const prev = this.wts.get(m.worktree.id);
@@ -904,22 +906,30 @@ class DevSummaryProvider {
 
   // Agent messages awaiting the user's approval. Nothing reaches the target agent without an Approve
   // click. A toast can be missed (Do Not Disturb, auto-hide), so the status-bar item, the Fleet view
-  // badge and the 💬 on the sender's row stay up until every request is decided.
+  // badge, the 💬 badge on the sender's row and the Changes panel's Approvals tab stay until every
+  // request is decided.
   _pendingMsgs() { return ((this.daemon && this.daemon.messages) || []).filter((m) => m.state === 'pending'); }
 
   _onMessages() {
     this._notifiedMsgs = this._notifiedMsgs || new Set();
     const pending = this._pendingMsgs();
     this._msgCue(pending);
-    for (const m of pending) {
-      if (this._notifiedMsgs.has(m.id)) continue;
-      this._notifiedMsgs.add(m.id);
+    if (this.changes) this.changes.onMessages();
+    const fresh = pending.filter((m) => !this._notifiedMsgs.has(m.id));
+    fresh.forEach((m) => this._notifiedMsgs.add(m.id));
+    if (fresh.length > 1) {   // e.g. on connect: one toast, not a stack of them
+      vscode.window.showInformationMessage('$(comment-discussion) ' + fresh.length + ' agent messages are awaiting your approval', 'Review')
+        .then((ch) => { if (ch === 'Review') this.showApprovals(); });
+      return;
+    }
+    for (const m of fresh) {
       const first = (m.body.split('\n').find((l) => l.trim()) || '').slice(0, 160);
-      vscode.window.showInformationMessage('$(comment-discussion) ' + m.from + ' wants to message ' + m.to + ': “' + first + (m.body.length > first.length ? '…' : '') + '”', 'Approve', 'Edit', 'Deny')
+      vscode.window.showInformationMessage('$(comment-discussion) ' + m.from + ' wants to message ' + m.to + ': “' + first + (m.body.length > first.length ? '…' : '') + '”', 'Approve', 'Edit', 'Deny', 'Open')
         .then((ch) => {
           if (ch === 'Approve') this._decide(m.id, true);
           else if (ch === 'Edit') this._editMessage(m);
           else if (ch === 'Deny') this._decide(m.id, false);
+          else if (ch === 'Open') this.showApprovals(m.from);
         });
     }
   }
@@ -933,6 +943,21 @@ class DevSummaryProvider {
       if (n) this.msgBar.show(); else this.msgBar.hide();
     }
     if (this.view) this.view.badge = n ? { value: n, tooltip: tip } : undefined;
+  }
+
+  // The Approvals tab for `id`'s messages (sent or received); without one, the focused worktree's, or
+  // every worktree's. The quick pick when the Changes panel is turned off.
+  async showApprovals(id) {
+    const pending = this._pendingMsgs();
+    if (!this.changes || !this.changes.enabled()) return this.reviewMessages(id);
+    const involves = (wid) => pending.some((m) => m.from === wid || m.to === wid);
+    const fk = this._focusedWorktreeKey(), focused = fk && fk.replace('\x01', '/');
+    let all = false;
+    if (!id) { id = focused && involves(focused) ? focused : null; all = !id; }
+    if (!id) { const m = pending.find((x) => this.daemon.wts.has(x.from)) || pending.find((x) => this.daemon.wts.has(x.to)); id = m ? (this.daemon.wts.has(m.from) ? m.from : m.to) : focused; }
+    const w = id && this.daemon.wts.get(id);
+    if (!w || !w.slug) return this.reviewMessages();
+    return this.changes.showApprovals(w.slug, w.name, all);
   }
 
   _decide(id, approve, body) {
@@ -995,8 +1020,6 @@ class DevSummaryProvider {
     if (act.a === 'each') { for (const id of ids) await this.reviewMessage(id); return; }
     return this._decideMany(ids, act.a === 'approve');
   }
-
-  reviewMessagesFrom(worktree) { return this.reviewMessages(worktree); }
 
   // user-defined roster groups (stored by the daemon). Names come from native input boxes.
   async _groupOp(m) {
@@ -1165,7 +1188,7 @@ class DevSummaryProvider {
       } else if (m.cmd && m.cmd.startsWith('group')) {
         this._groupOp(m).catch((e) => vscode.window.showErrorMessage('Group: ' + e.message));
       } else if (m.cmd === 'reviewMessages' && m.worktree) {
-        this.reviewMessagesFrom(m.worktree);
+        this.showApprovals(m.worktree);
       } else if (m.cmd === 'resources') {
         if (this.resources) this.resources.open();
       } else if (m.cmd === 'settings') {
@@ -1320,7 +1343,7 @@ class DevSummaryProvider {
   _daemonRows() {
     const rows = []; const live = new Set();
     const pendingFrom = {};
-    for (const m of this.daemon.messages || []) if (m.state === 'pending') pendingFrom[m.from] = (pendingFrom[m.from] || 0) + 1;
+    for (const m of this.daemon.messages || []) if (m.state === 'pending') for (const k of new Set([m.from, m.to])) pendingFrom[k] = (pendingFrom[k] || 0) + 1;
     for (const w of this.daemon.wts.values()) {
       if (w.kind === 'dev') continue;   // the assistant has its own pinned row
       const slug = w.slug, name = w.name;
@@ -1584,7 +1607,7 @@ class DevSummaryProvider {
   .gempty{font-size:12px;color:var(--vscode-descriptionForeground);padding:2px 0 4px 24px;font-style:italic;}
   .row.dragging{opacity:.4;}
   .row.wt.child{padding-left:20px;}
-  .msgp{flex:none;color:var(--vscode-editorWarning-foreground,#d2a000);padding:2px;border-radius:3px;}
+  .msgp{flex:none;display:inline-flex;align-items:center;gap:2px;color:var(--vscode-editorWarning-foreground,#d2a000);padding:0 3px;border-radius:3px;cursor:pointer;font-size:11px;font-variant-numeric:tabular-nums;}
   .msgp:hover{background:var(--vscode-toolbar-hoverBackground);}
   .wt .pv{flex:none;cursor:pointer;padding:2px;border-radius:3px;opacity:.9;}
   .wt .pv:hover{background:var(--vscode-toolbar-hoverBackground);opacity:1;}
@@ -1599,6 +1622,7 @@ class DevSummaryProvider {
   .row:hover .acts{opacity:1;pointer-events:auto;}
   .row .acts .codicon{padding:3px;border-radius:3px;color:var(--vscode-icon-foreground);}
   .row .acts .codicon:hover{background:var(--vscode-toolbar-hoverBackground);}
+  .row .acts .msgp .codicon{color:inherit;padding:0;background:none;}
   .row .acts .danger:hover{color:var(--vscode-errorForeground);}
   .pins{margin-bottom:2px;}
   .row.pin .st{opacity:.9;} .row.pin:not(.live) .st,.row.pin:not(.live) .nm{opacity:.6;}
@@ -1756,17 +1780,19 @@ class DevSummaryProvider {
     const drag = groupsData && canEditGroups;
     const tk = w.ticket;
     const tkIco = !tk ? 'link' : tk.kind==='issue' ? (tk.state==='CLOSED'?'issue-closed':'issue-opened') : (tk.state==='MERGED'?'git-merge':'git-pull-request');
+    // shown in the row and again among the hover actions, which cover the row's right end
+    const msgp = w.msgPending ? '<span class="msgp" title="'+w.msgPending+' message'+(w.msgPending===1?'':'s')+' to or from this agent awaiting your approval — click to review"><i class="codicon codicon-comment-unresolved"></i>'+w.msgPending+'</span>' : '';
     return '<div class="row wt'+(child?' child':'')+(w.active?' live':'')+(w.unread?' unread':'')+(w.current?' current':'')+'" data-id="'+esc(w.id||'')+'" data-slug="'+esc(w.slug)+'" data-name="'+esc(w.name)+'" data-glyph="'+g+'" title="'+esc(tip)+'"'+(drag?' draggable="true"':'')+'>'
       +'<span class="st" style="color:'+s[3]+'">'+ico(s[2])+'</span>'
       +'<span class="nm">'+esc(w.name)+'</span>'+(groupsData&&w.kind!=='delegate'?'<span class="rb" title="repository">'+esc(w.slug.split('@')[0])+'</span>':'')+role+plat+acct
       +(lim?'<span class="badge" style="color:'+s[3]+'" title="'+esc(lim)+'">'+esc(lim.replace(/^limit · /,''))+'</span>':'')
-      +(w.msgPending?'<i class="codicon codicon-comment-unresolved msgp" title="'+w.msgPending+' message'+(w.msgPending===1?'':'s')+' from this agent awaiting your approval — click to review"></i>':'')
+      +msgp
       +(w.preview?'<i class="codicon codicon-file-media pv" title="Previews: open them in the Changes panel"></i>':'')
       +'<span class="res" data-r="'+esc(w.id||'')+'"></span>'
       +(w.pr?'<i class="codicon codicon-'+(w.merged?'git-merge':w.pr.state==='CLOSED'?'git-pull-request-closed':'git-pull-request')+' prb'+(w.merged?' merged':'')+'" title="PR #'+w.pr.number+' '+esc(w.pr.state.toLowerCase())+': open it on GitHub"></i>':'')
       +(w.since?'<span class="git" title="On hold since '+esc(new Date(w.since*1000).toLocaleString())+'">'+(ago(w.since)>86400?Math.floor(ago(w.since)/86400)+'d':agoTxt(ago(w.since)))+'</span>':'')
       +'<span class="git">'+git+'</span>'
-      +'<span class="acts">'
+      +'<span class="acts">'+msgp
       +'<i class="codicon codicon-'+tkIco+' tkt" title="'+esc(tk?'#'+tk.n+' '+tk.title:'Link an issue or PR…')+'"></i>'
       +(w.active&&!w.unread?'<i class="codicon codicon-mail unr" title="Mark unread"></i>':'')
       +(multiAcct?'<i class="codicon codicon-arrow-swap acc" title="Continue on another account (Claude or Codex)…"></i>':'')
@@ -2445,8 +2471,11 @@ function activate(context) {
   reg('claudeStatus.docsNew', () => docsNew());
   reg('claudeStatus.openTerminal', () => dev.openOrFocusTerminal());
   reg('claudeStatus.reviewMessages', () => dev.reviewMessages());
-  dev.msgBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 1000);
-  dev.msgBar.command = 'claudeStatus.reviewMessages';
+  reg('claudeStatus.showApprovals', () => dev.showApprovals());
+  // its own id: without one it shares the extension's single show/hide entry in the status bar's menu
+  dev.msgBar = vscode.window.createStatusBarItem('claudeStatus.messages', vscode.StatusBarAlignment.Left, 1000);
+  dev.msgBar.name = 'WorkTreeDev: agent messages awaiting approval';
+  dev.msgBar.command = 'claudeStatus.showApprovals';
   dev.msgBar.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
   context.subscriptions.push(dev.msgBar);
   dev._msgCue();
