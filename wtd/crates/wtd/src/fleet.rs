@@ -53,7 +53,7 @@ fn now() -> i64 {
 }
 
 /// `45s` · `12m` · `3h` · `4d`, or `-` when unknown.
-fn age(secs: Option<i64>) -> String {
+pub(crate) fn age(secs: Option<i64>) -> String {
     match secs {
         None => "-".into(),
         Some(s) if s < 60 => format!("{}s", s.max(0)),
@@ -320,11 +320,12 @@ pub fn send(dev: &Path, id: &str, body: &str) -> Result<String> {
     };
     let r = c.request(method::MESSAGE_SEND, params)?;
     Ok(match r["state"].as_str() {
+        _ if r["auto"] == true => format!("message #{} to {id} was approved automatically (delegator to its own worker): it goes in when that session's turn ends", r["id"]),
         Some("delivered") => format!("sent to {id}"),
         Some("queued") if split_peer(id).is_some() => format!("queued for {id}: it goes over as soon as {} is connected, and in once its session is open and its turn has ended", split_peer(id).unwrap().0),
         Some("queued") if r["live"] == true => format!("queued for {id}: it goes in when the current turn ends"),
         Some("queued") => format!("queued for {id}, which isn't running: it goes in once the session is open (agent {})", id.replacen('/', " ", 1)),
-        _ => format!("message #{} to {id} waits for the user's approval in VS Code (the notification, or the \"awaiting approval\" item in the status bar). Tell them; approving in chat doesn't release it.", r["id"]),
+        _ => format!("message #{} to {id} waits for the user's approval in VS Code (the \"awaiting approval\" item in the status bar, the 💬 on the row, or the Approvals tab in the Changes panel) or `wtd messages approve {}`. Tell them; approving in chat doesn't release it.", r["id"], r["id"]),
     })
 }
 

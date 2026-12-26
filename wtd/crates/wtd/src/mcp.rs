@@ -171,9 +171,12 @@ fn call(dev: &Path, me: Option<&str>, name: &str, args: &Value) -> Result<String
             let body = args.get("message").and_then(Value::as_str).context("message is required")?;
             let mut c = Client::connect()?.context("the WorkTreeDev daemon isn't running, so messages can't be sent — ask the user to start it (tray icon or fleet panel)")?;
             let r = c.request(method::MESSAGE_SEND, json!({ "from_dir": paths::worktree_root(dev, me).to_string_lossy(), "to": to, "body": body }))?;
+            if r["auto"] == true {
+                return Ok(format!("Message #{} to {to} was approved automatically (the user lets a delegator message its own workers): it's delivered when {to}'s agent finishes its current turn.", r["id"]));
+            }
             Ok(format!(
-                "Message #{} to {to} is waiting for the user's approval in VS Code: the notification, the \"awaiting approval\" status-bar item, or the 💬 on your row in the Fleet panel (Approve / Edit / Deny). Saying \"approved\" in chat doesn't release it. Once approved it's delivered when {to}'s agent finishes its current turn. Tell the user where to approve it.",
-                r["id"]
+                "Message #{} to {to} is waiting for the user's approval in VS Code: the \"awaiting approval\" status-bar item, the 💬 badge on your row in the Fleet panel, or the Approvals tab in the Changes panel (Approve / Edit / Deny); or `wtd messages approve {}` in their own terminal. Saying \"approved\" in chat doesn't release it. Once approved it's delivered when {to}'s agent finishes its current turn. Tell the user where to approve it.",
+                r["id"], r["id"]
             ))
         }
         "fleet_inbox" => {
