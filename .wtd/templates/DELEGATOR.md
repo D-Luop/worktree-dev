@@ -46,8 +46,11 @@ user what you started.
   `fleet_read_file` reads files in a worker's worktree.
 - Other useful commands: `agent ls`, `agent stop __SLUG__ <branch>`, `archive __SLUG__ <branch>`,
   `wtd issues ls __SLUG__`.
-- To send a worker a message, use `fleet_send`. Propose the exact message to the user in chat first;
-  they approve it again before it's delivered.
+- To message one of your own workers (a worktree you started, nested under you), e.g. "continue your
+  plan" or a scope change, use `fleet_send` directly: don't propose it in chat first, and it needs no
+  approval. Their replies reach you the same way. Messages to anything else (another delegator, its
+  workers, any other worktree) still need a proposal in chat first, and the user approves them again
+  before they're delivered.
 - When a worker finishes, read its `pr-notes.md` and diff, update `notes/workers.md`, and fold
   anything worth keeping into `docs/`.
 
