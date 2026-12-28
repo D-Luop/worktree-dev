@@ -1,8 +1,8 @@
 //! A worktree's Claude status: the state machine formerly in `.wtd/hooks/wt-status.sh`.
 //!
 //! States: working (busy) · input (your turn) · limited (waiting for a usage-limit reset) · reviewing
-//! · pr · ir · done · hold · stopped · none.
-//! `pr`, `ir` (in review), `done` and `hold` (parked) are sticky milestones that don't freeze live activity: a new turn shows `working`
+//! · pr · ir · done · merged · hold · stopped · none.
+//! `pr`, `ir` (in review), `done`, `merged` and `hold` (parked) are sticky milestones that don't freeze live activity: a new turn shows `working`
 //! while stashing the milestone, a read-only turn restores it, and a real source edit drops it.
 //! `reviewing` is owned by the reviewer and survives agent turns. `limited` is live like `working`: it
 //! holds through turn-end notifications and clears on the next prompt or tool call.
@@ -22,6 +22,8 @@ pub enum Status {
     /// In review: the PR is up and waiting for a reviewer.
     Ir,
     Done,
+    /// Done because its PR was merged.
+    Merged,
     /// Parked: its session is ended and it's listed under Held.
     Hold,
     Stopped,
@@ -37,6 +39,7 @@ impl Status {
             "pr" => Status::Pr,
             "ir" => Status::Ir,
             "done" => Status::Done,
+            "merged" => Status::Merged,
             "hold" => Status::Hold,
             "stopped" => Status::Stopped,
             _ => Status::None,
@@ -54,13 +57,14 @@ impl Status {
             Status::Pr => "pr",
             Status::Ir => "ir",
             Status::Done => "done",
+            Status::Merged => "merged",
             Status::Hold => "hold",
             Status::Stopped => "stopped",
         }
     }
 
     fn is_milestone(self) -> bool {
-        matches!(self, Status::Pr | Status::Ir | Status::Done | Status::Hold)
+        matches!(self, Status::Pr | Status::Ir | Status::Done | Status::Merged | Status::Hold)
     }
 }
 
@@ -77,6 +81,8 @@ pub enum Event {
     Reviewing,
     Reviewed,
     Done,
+    /// Its PR was merged (the daemon).
+    Merged,
     Pr,
     Ir,
     Hold,
@@ -102,6 +108,7 @@ impl Event {
             "reviewing" => Event::Reviewing,
             "reviewed" => Event::Reviewed,
             "done" => Event::Done,
+            "merged" => Event::Merged,
             "pr" => Event::Pr,
             "ir" => Event::Ir,
             "hold" => Event::Hold,
@@ -165,6 +172,7 @@ fn transition(status: Status, stash: Status, ev: &Event) -> (Status, Status) {
         Event::Reviewed if status.is_milestone() => cur,
         Event::Reviewed => (Status::Input, stash),
         Event::Done => (Status::Done, none),
+        Event::Merged => (Status::Merged, none),
         Event::Pr => (Status::Pr, none),
         Event::Ir => (Status::Ir, none),
         Event::Hold => (Status::Hold, none),
@@ -223,7 +231,7 @@ mod tests {
 
     #[test]
     fn milestone_survives_read_only_turn() {
-        for m in [Done, Pr, Ir, Hold] {
+        for m in [Done, Merged, Pr, Ir, Hold] {
             let s = run(st(m, None), &[Event::Working, Event::Tool]);
             assert_eq!(s, st(Working, m));
             assert_eq!(apply(s, &Event::Stop), st(m, None));
@@ -269,6 +277,9 @@ mod tests {
         assert_eq!(apply(st(Working, Done), &Event::Pr), st(Pr, None));
         assert_eq!(apply(st(Working, Pr), &Event::Done), st(Done, None));
         assert_eq!(apply(st(Done, None), &Event::Wip), st(Working, None));
+        assert_eq!(apply(st(Working, Done), &Event::Merged), st(Merged, None));
+        assert_eq!(apply(st(Merged, None), &edit("/w/src/a.rs")), st(Working, None));
+        assert_eq!((Status::parse(Merged.as_str()), Event::from_word("merged", "")), (Merged, Some(Event::Merged)));
     }
 
     #[test]

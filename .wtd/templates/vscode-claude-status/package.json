@@ -216,6 +216,15 @@
         }
       },
       {
+        "id": "claudeStatus.merged",
+        "description": "Merged (done by its PR merging)",
+        "defaults": {
+          "dark": "#a371f7",
+          "light": "#8250df",
+          "highContrast": "#d2a8ff"
+        }
+      },
+      {
         "id": "claudeStatus.stopped",
         "description": "Stopped (no session)",
         "defaults": {

@@ -29,6 +29,7 @@ use crate::{new, paths, repos, sys};
 use session::Session;
 
 const ACCENT: Color = Color::Rgb(0x4a, 0xa3, 0xff);
+const MERGED: Color = Color::Rgb(0xa3, 0x71, 0xf7);
 
 #[derive(PartialEq, Clone, Copy)]
 enum Focus {
@@ -152,7 +153,7 @@ fn rank(s: Status) -> u8 {
         Status::Reviewing => 2,
         Status::Pr | Status::Ir => 3,
         Status::None | Status::Stopped => 4,
-        Status::Done => 5,
+        Status::Done | Status::Merged => 5,
         Status::Hold => 6,
     }
 }
@@ -166,6 +167,7 @@ fn glyph(w: &Worktree) -> (&'static str, Color) {
         Status::Pr => ("◇", Color::Cyan),
         Status::Ir => ("✓", Color::Yellow),
         Status::Done => ("✓", Color::Green),
+        Status::Merged => ("✓", MERGED),
         Status::Hold => ("⏹", Color::DarkGray),
         Status::Stopped => ("■", Color::Red),
         Status::None => (if w.live { "○" } else { "·" }, Color::DarkGray),

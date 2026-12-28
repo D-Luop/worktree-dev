@@ -1,4 +1,4 @@
-//! Marks a worktree done once its branch's PR is merged, and passes what it learns about PRs to the
+//! Marks a worktree merged once its branch's PR is merged, and passes what it learns about PRs to the
 //! daily log. Asks GitHub every few minutes: one `gh` call per repo owner, under that owner's login.
 //!
 //! A merge into the base branch usually leaves no trace in the worktree (squash, rebase), so the signal is
@@ -201,7 +201,8 @@ fn settle(d: &Arc<Daemon>, a: &Ask, prs: &[Pr]) {
     {
         let inner = d.lock();
         let seen = inner.store.merged_prs.get(&a.id);
-        if !inner.auto.switches.done_on_merge || !prs.iter().any(|p| p.merged.is_some() && !seen.is_some_and(|s| s.contains(&p.url))) {
+        let done = inner.worktrees.get(&a.id).is_some_and(|w| w.status == Status::Done);
+        if !inner.auto.switches.done_on_merge || !prs.iter().any(|p| p.merged.is_some() && (done || !seen.is_some_and(|s| s.contains(&p.url)))) {
             return;
         }
     }
@@ -213,7 +214,7 @@ fn settle(d: &Arc<Daemon>, a: &Ask, prs: &[Pr]) {
         return;
     }
     if mark(d, a, pr, at) {
-        eprintln!("[{}] {} is done: PR #{} was merged", now(), a.id, pr.number);
+        eprintln!("[{}] {} is merged: PR #{}", now(), a.id, pr.number);
     }
 }
 
@@ -222,22 +223,25 @@ fn mark(d: &Arc<Daemon>, a: &Ask, pr: &Pr, merged_at: i64) -> bool {
     let old = statusfile::read(&a.root);
     let Some(mut w) = inner.worktrees.get(&a.id).cloned() else { return false };
     let busy = |s: Status| matches!(s, Status::Working | Status::Limited | Status::Reviewing | Status::Hold);
-    if busy(old.status) || busy(w.status) || inner.store.merged_prs.get(&a.id).is_some_and(|s| s.contains(&pr.url)) {
+    let seen = inner.store.merged_prs.get(&a.id).is_some_and(|s| s.contains(&pr.url));
+    if busy(old.status) || busy(w.status) || old.status == Status::Merged || (seen && old.status != Status::Done) {
         return false;
     }
-    // already marked by hand, or put back to work since the merge: noted, never touched again
-    let settled = old.status == Status::Done || inner.store.reopened.get(&a.id).is_some_and(|t| *t >= merged_at);
+    // put back to work since the merge: noted, never touched again; done (by hand or before merged existed) turns merged
+    let settled = old.status != Status::Done && inner.store.reopened.get(&a.id).is_some_and(|t| *t >= merged_at);
     if !settled {
-        let new = apply(old, &Event::Done);
+        let new = apply(old, &Event::Merged);
         if let Err(e) = statusfile::write(&d.dev, &a.id, &a.root, old, new) {
-            eprintln!("[{}] marking {} done: {e}", now(), a.id);
+            eprintln!("[{}] marking {} merged: {e}", now(), a.id);
             return false;
         }
         w.status = new.status;
         w.last_activity = now();
         d.upsert(&mut inner, w);
     }
-    inner.store.merged_prs.entry(a.id.clone()).or_default().push(pr.url.clone());
+    if !seen {
+        inner.store.merged_prs.entry(a.id.clone()).or_default().push(pr.url.clone());
+    }
     if let Err(e) = inner.store.save(&d.dev) {
         eprintln!("[{}] saving store: {e}", now());
     }
