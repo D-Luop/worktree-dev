@@ -84,7 +84,7 @@ fn account(dev: &Path, w: &Worktree) -> String {
 // --- list -------------------------------------------------------------------------------------------
 
 fn rank(s: Status) -> usize {
-    const ORDER: [&str; 11] = ["working", "input", "limited", "reviewing", "pr", "ir", "done", "hold", "stopped", "none", ""];
+    const ORDER: [&str; 12] = ["working", "input", "limited", "reviewing", "pr", "ir", "done", "merged", "hold", "stopped", "none", ""];
     ORDER.iter().position(|o| *o == s.as_str()).unwrap_or(ORDER.len())
 }
 

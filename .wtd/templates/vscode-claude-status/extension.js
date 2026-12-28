@@ -359,6 +359,7 @@ class ClaudeStatusProvider {
     if (content === 'reviewing') return new vscode.FileDecoration('⋯', 'Waiting on review',     new vscode.ThemeColor('claudeStatus.reviewing'));
     if (content === 'pr')        return new vscode.FileDecoration('◆', 'PR ready',              new vscode.ThemeColor('claudeStatus.pr'));
     if (content === 'done')      return new vscode.FileDecoration('✓', 'Done',                  new vscode.ThemeColor('claudeStatus.done'));
+    if (content === 'merged')    return new vscode.FileDecoration('✓', 'Merged',                new vscode.ThemeColor('claudeStatus.merged'));
     if (content === 'stopped')   return new vscode.FileDecoration('○', 'Stopped (no session)',  new vscode.ThemeColor('claudeStatus.stopped'));
     return;
   }
@@ -1689,7 +1690,7 @@ class DevSummaryProvider {
   let sections = null, folded = saved.folded || {};   // board sections; folded: the ones you collapsed
   function save(){ vsc.setState({activeOnly, query, searchOpen, statuses:[...statuses], ungroupedCollapsed, folded}); }
 
-  const GLYPH={working:'🔵',input:'🟡',limited:'⚠️',reviewing:'🟣',pr:'🔹',ir:'🟨',done:'🟢',hold:'🛑',stopped:'🔴'};   // editor tab name prefix (host side)
+  const GLYPH={working:'🔵',input:'🟡',limited:'⚠️',reviewing:'🟣',pr:'🔹',ir:'🟨',done:'🟢',merged:'🟪',hold:'🛑',stopped:'🔴'};   // editor tab name prefix (host side)
   const STATUS=[
     ['input','Your turn','bell-dot','var(--vscode-charts-yellow,#d2a000)'],
     ['limited','Usage limit','warning','var(--vscode-charts-orange,#e8912d)'],
@@ -1698,11 +1699,14 @@ class DevSummaryProvider {
     ['pr','PR ready','git-pull-request','var(--vscode-charts-blue,#5cc8ff)'],
     ['ir','In review','pass','var(--vscode-charts-yellow,#e8c547)'],
     ['done','Done','pass-filled','var(--vscode-charts-green,#3fb950)'],
+    ['merged','Merged','git-merge','var(--vscode-charts-purple,#a371f7)'],
     ['hold','On hold','debug-pause','var(--vscode-descriptionForeground)'],
     ['stopped','Stopped','circle-large-outline','var(--vscode-descriptionForeground)'],
   ];
   const SMAP=Object.fromEntries(STATUS.map(s=>[s[0],s]));
-  const PRIO={input:0,limited:0,reviewing:1,working:2,pr:3,ir:3.5,done:4,stopped:5,'':6,hold:7};
+  // the PR poll can see a merge before the daemon does (or with done-on-merge off)
+  function asMerged(w){ if(w.merged && ['pr','ir','done'].includes(w.status)) w.status='merged'; return w; }
+  const PRIO={input:0,limited:0,reviewing:1,working:2,pr:3,ir:3.5,done:4,merged:4,stopped:5,'':6,hold:7};
   function esc(s){ return String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
   function col(p){ return p>=90?'var(--vscode-charts-red,#e5534b)':p>=70?'var(--vscode-charts-yellow,#d2a000)':'var(--vscode-charts-green,#3fb950)'; }
   function rel(ts){ if(!ts) return ''; const s=ts-Math.floor(Date.now()/1000); if(s<=0) return 'resetting'; const h=Math.floor(s/3600),m=Math.floor((s%3600)/60); return h>0?(h+'h'+m+'m'):(m+'m'); }
@@ -1793,7 +1797,7 @@ class DevSummaryProvider {
     const distro = (w.platform||'').indexOf('wsl:')===0 ? w.platform.slice(4) : '';
     const plat = w.badge ? '<span class="badge" title="'+esc(w.badge.tip)+'">'+esc(w.badge.text)+'</span>' : distro ? '<span class="badge" title="Runs in WSL ('+esc(distro)+')">🐧 WSL</span>' : '';
     const lim = w.status==='limited' ? limTxt(w.limitResetsAt,w.resumeAt) : '';
-    const tip = w.slug+'/'+w.name+' — '+s[1]+(lim?' · '+lim:'')+(distro?' · WSL '+distro:'')+(w.active?' · live session':'')+(w.branch?' · '+w.branch:'')+(w.plan?'\\n'+w.plan:'')+'\\nclick to open';
+    const tip = w.slug+'/'+w.name+' — '+s[1]+(w.status==='merged'&&w.pr?' · PR #'+w.pr.number:'')+(lim?' · '+lim:'')+(distro?' · WSL '+distro:'')+(w.active?' · live session':'')+(w.branch?' · '+w.branch:'')+(w.plan?'\\n'+w.plan:'')+'\\nclick to open';
     const drag = groupsData && canEditGroups;
     const tk = w.ticket;
     const tkIco = !tk ? 'link' : tk.kind==='issue' ? (tk.state==='CLOSED'?'issue-closed':'issue-opened') : (tk.state==='MERGED'?'git-merge':'git-pull-request');
@@ -2033,7 +2037,7 @@ class DevSummaryProvider {
     const m=e.data; if(!m) return;
     if(m.type==='update'){ upd=m.u; renderUpd(); }
     else if(m.type==='limits'){ accts=m.accounts||[]; renderLim(); }
-    else if(m.type==='roster'){ ros=m.rows||[]; asstState=m.assistant||{}; termState=m.terminal||{}; multiAcct=!!m.multiAccount;
+    else if(m.type==='roster'){ ros=(m.rows||[]).map(asMerged); asstState=m.assistant||{}; termState=m.terminal||{}; multiAcct=!!m.multiAccount;
       groupsData=m.groups||null; sections=m.sections||null; canEditGroups=!!m.canEditGroups; renderRoster(); }
     else if(m.type==='monitor'){ mon=m.m; renderMonitor(); renderRes(); }
     else if(m.type==='daemon'){ daemon={installed:!!m.installed, running:!!m.running, busy:!!m.busy}; renderRoster(); renderLim(); renderMonitor(); }

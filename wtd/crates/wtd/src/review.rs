@@ -338,7 +338,7 @@ pub(crate) fn login(dev: &Path, home: &Path, slug: &str, account: Option<String>
     })
 }
 
-/// Shows a worktree as 'reviewing' (purple) until dropped, unless it's already done.
+/// Shows a worktree as 'reviewing' (purple) until dropped, unless it's already done or merged.
 pub(crate) struct Reviewing {
     dev: PathBuf,
     r: paths::WtRef,
@@ -347,7 +347,7 @@ pub(crate) struct Reviewing {
 impl Reviewing {
     pub(crate) fn start(dev: &Path, r: paths::WtRef) -> Option<Reviewing> {
         let me = Reviewing { dev: dev.to_path_buf(), r };
-        if statusfile::read(&me.r.root).status == Status::Done {
+        if matches!(statusfile::read(&me.r.root).status, Status::Done | Status::Merged) {
             std::mem::forget(me);
             return None;
         }
