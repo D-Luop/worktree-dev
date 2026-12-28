@@ -10,6 +10,27 @@ const identities = require('./identities');
 const layerArgs = (m) => (m.repo ? ['--repo', m.repo] : []).concat(m.platform ? ['--platform', m.platform] : []);
 const layerName = (m) => (m.repo ? 'every ' + m.repo + ' worktree' : 'every worktree') + (m.platform ? ' on ' + m.platform : '');
 
+// run `wtd <args…>`, streaming each output line to onLine; resolves with its last JSON line (or null)
+function wtdStream(exe, args, onLine) {
+  return new Promise((resolve, reject) => {
+    // the caller is the user, even when VS Code was started from an agent's shell
+    const env = Object.assign({}, process.env, { WTD_WORKTREE: '', CLAUDECODE: '' });
+    const p = cp.spawn(exe, args, { windowsHide: true, env });
+    let out = '', err = '', buf = '';
+    p.stdout.on('data', (b) => {
+      const s = b.toString(); out += s;
+      if (onLine) { buf += s; let i; while ((i = buf.search(/[\r\n]/)) >= 0) { const l = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (l) onLine(l); } }
+    });
+    p.stderr.on('data', (b) => { const s = b.toString(); err += s; if (onLine) s.split(/[\r\n]+/).map((l) => l.trim()).filter(Boolean).forEach(onLine); });
+    p.on('error', reject);
+    p.on('close', (code) => {
+      if (code !== 0) return reject(new Error((err.trim().split('\n').pop() || 'wtd ' + args.join(' ') + ' failed').replace(/^wtd \S+: /, '')));
+      const last = out.trim().split('\n').pop() || 'null';
+      try { resolve(JSON.parse(last)); } catch { resolve(null); }
+    });
+  });
+}
+
 class SettingsPanel {
   // deps: { vscode, wtdExe(), media (Uri), daemon (DaemonClient|null), daemonInstalled(), toggleDaemon(want), restartToUpdate(), log(msg) }
   constructor(deps) { this.d = deps; this.panel = null; this._logins = new Map(); }
@@ -39,25 +60,7 @@ class SettingsPanel {
   _usage() { return (this.d.daemon && this.d.daemon.accounts) || []; }
 
   // run `wtd <args>` → parsed JSON. onLine streams stdout lines (clone progress).
-  wtd(args, onLine) {
-    return new Promise((resolve, reject) => {
-      // this page is the user, even when VS Code was started from an agent's shell
-      const env = Object.assign({}, process.env, { WTD_WORKTREE: '', CLAUDECODE: '' });
-      const p = cp.spawn(this.d.wtdExe(), args, { windowsHide: true, env });
-      let out = '', err = '', buf = '';
-      p.stdout.on('data', (b) => {
-        const s = b.toString(); out += s;
-        if (onLine) { buf += s; let i; while ((i = buf.search(/[\r\n]/)) >= 0) { const l = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (l) onLine(l); } }
-      });
-      p.stderr.on('data', (b) => { const s = b.toString(); err += s; if (onLine) s.split(/[\r\n]+/).map((l) => l.trim()).filter(Boolean).forEach(onLine); });
-      p.on('error', reject);
-      p.on('close', (code) => {
-        if (code !== 0) return reject(new Error((err.trim().split('\n').pop() || 'wtd ' + args.join(' ') + ' failed').replace(/^wtd \S+: /, '')));
-        const last = out.trim().split('\n').pop() || 'null';
-        try { resolve(JSON.parse(last)); } catch { resolve(null); }
-      });
-    });
-  }
+  wtd(args, onLine) { return wtdStream(this.d.wtdExe(), args, onLine); }
 
   async reload(refreshPlatforms) {
     if (!this.panel) return;
@@ -926,4 +929,4 @@ function settingsHtml() {
 </script></body></html>`.replace('__IDENTITIES__', () => identities.pageScript());
 }
 
-module.exports = { SettingsPanel, settingsHtml };
+module.exports = { SettingsPanel, settingsHtml, wtdStream };
