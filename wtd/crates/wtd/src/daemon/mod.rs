@@ -5,6 +5,7 @@
 
 pub mod git;
 pub mod scan;
+pub mod health;
 mod host;
 pub mod merged;
 mod messages;
@@ -14,6 +15,7 @@ mod peer;
 mod pty;
 mod resources;
 mod resume;
+mod revive;
 mod store;
 mod update;
 mod watch;
@@ -49,13 +51,21 @@ const GIT_MAX_DELAY: Duration = Duration::from_secs(10);
 const GIT_SWEEP_LIVE: Duration = Duration::from_secs(300);
 const GIT_SWEEP_IDLE: Duration = Duration::from_secs(900);
 const GIT_CONCURRENCY: usize = 2;
+/// Lines (or attach frames) queued for one connection. A client that stops reading stalls its own
+/// forwarder at this point, and the broadcast behind it lags instead of the daemon buffering forever.
+const OUT_QUEUE: usize = 256;
+/// Pushes kept for a subscriber that falls behind (each holds its copy until it reads it); past this
+/// it gets a fresh snapshot instead.
+const PUSH_BACKLOG: usize = 256;
+/// While shedding load, one metrics sample in this many ticks.
+const SHED_SAMPLE_EVERY: u32 = 5;
 
 pub fn main(args: &[String]) -> Result<i32> {
     match args.first().map(String::as_str) {
         Some("start") => start(),
         Some("stop") => stop(args.iter().any(|a| a == "--force" || a == "-f")),
         Some("restart") => {
-            stop(true)?;
+            stop_daemon(true, true)?;
             start()
         }
         Some("status") => status(),
@@ -112,11 +122,16 @@ pub fn launch() -> Result<()> {
 }
 
 fn stop(force: bool) -> Result<i32> {
+    stop_daemon(force, false)
+}
+
+/// `restart`: its hosted sessions are hosted again (resumed) by the next daemon.
+fn stop_daemon(force: bool, restart: bool) -> Result<i32> {
     let Some(mut c) = Client::connect()? else {
         println!("daemon not running");
         return Ok(0);
     };
-    c.request(method::SHUTDOWN, json!({ "force": force }))?;
+    c.request(method::SHUTDOWN, json!({ "force": force, "restart": restart }))?;
     hold_off_peers();
     for _ in 0..100 {
         if Client::connect()?.is_none() {
@@ -189,6 +204,8 @@ struct Inner {
     store: store::Store,
     /// Sessions to continue after a usage limit, and the `automation` switches.
     auto: resume::State,
+    /// Hosted sessions booked to come back after a restart, and lost ones.
+    revive: revive::State,
     merged: merged::State,
 }
 
@@ -208,6 +225,7 @@ struct Daemon {
     /// Where the docs site is served, if it is.
     docs_port: Option<u16>,
     peers: peer::Peers,
+    health: health::Health,
 }
 
 impl Daemon {
@@ -223,6 +241,8 @@ impl Daemon {
                 wt.limit_resets_at = usage::limit_reset(&inner.accounts, wt.account.as_deref().unwrap_or("default"));
             }
             wt.resume_at = resume::planned(inner, &wt);
+            wt.resumed_at = inner.revive.resumed.get(&wt.id).copied().unwrap_or(0);
+            wt.lost_at = inner.revive.book.lost.get(&wt.id).copied().unwrap_or(0);
         }
         if inner.worktrees.get(&wt.id) == Some(&wt) {
             return;
@@ -315,10 +335,19 @@ impl Daemon {
 async fn serve(dev: PathBuf) -> Result<()> {
     let mut listener = ipc::Listener::bind().context("another wtd daemon is already running")?;
 
-    let (tx, _) = broadcast::channel(1024);
-    let inner = Inner { store: store::Store::load(&dev), ..Default::default() };
-    let d = Arc::new(Daemon { dev: dev.clone(), inner: Mutex::new(inner), tx, next_conn: AtomicU64::new(1), watchers: Mutex::new(HashMap::new()), updates: Default::default(), platforms: Default::default(), metrics_wake: Notify::new(), disk_wake: Notify::new(), docs_port: crate::docs::start(&dev).await, peers: Default::default() });
+    health::install_panic_hook();
+    let unclean = health::previous_exit(&dev, sys::boot_time());
+    let (tx, _) = broadcast::channel(PUSH_BACKLOG);
+    let mut inner = Inner { store: store::Store::load(&dev), ..Default::default() };
+    inner.revive.book = revive::Book::load(&dev);
+    let revive = !inner.revive.book.hosted.is_empty();
+    let d = Arc::new(Daemon { dev: dev.clone(), inner: Mutex::new(inner), tx, next_conn: AtomicU64::new(1), watchers: Mutex::new(HashMap::new()), updates: Default::default(), platforms: Default::default(), metrics_wake: Notify::new(), disk_wake: Notify::new(), docs_port: crate::docs::start(&dev).await, peers: Default::default(), health: Default::default() });
     eprintln!("[{}] wtd daemon {} up: pid {}, dev {}", now(), env!("CARGO_PKG_VERSION"), std::process::id(), dev.display());
+    match &unclean {
+        Some(u) if u.rebooted => eprintln!("[{}] the machine restarted since the previous daemon (last alive {}s earlier)", now(), now() - u.last_beat),
+        Some(u) => eprintln!("[{}] the previous daemon ended without shutting down (last alive {}s earlier)", now(), now() - u.last_beat),
+        None => {}
+    }
 
     resume::reload(&d);
     crate::messages::forget_auto_approve(&dev);
@@ -336,6 +365,10 @@ async fn serve(dev: PathBuf) -> Result<()> {
     tokio::spawn(merged::run(d.clone()));
     tokio::spawn(resume::run(d.clone()));
     tokio::spawn(daylog_loop(d.clone()));
+    tokio::spawn(health::run(d.clone()));
+    if revive {
+        tokio::spawn(revive::run(d.clone(), unclean.map_or_else(now, |u| u.last_beat)));
+    }
     // a test daemon (own pipe) must not start the real tray
     if std::env::var_os("WTD_PIPE").is_none() {
         tokio::spawn(tray_loop());
@@ -361,7 +394,7 @@ fn line(msg: &ServerLine) -> Vec<u8> {
 async fn handle(d: Arc<Daemon>, conn: ipc::ServerStream) -> Result<()> {
     let id = d.next_conn.fetch_add(1, Ordering::Relaxed);
     let (r, mut w) = tokio::io::split(conn);
-    let (out, mut out_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    let (out, mut out_rx) = mpsc::channel::<Vec<u8>>(OUT_QUEUE);
     let writer = tokio::spawn(async move {
         while let Some(l) = out_rx.recv().await {
             if w.write_all(&l).await.is_err() {
@@ -425,11 +458,11 @@ async fn handle(d: Arc<Daemon>, conn: ipc::ServerStream) -> Result<()> {
                 Ok(v) => Response { id: rid, result: Some(v), error: None },
                 Err(e) => Response { id: rid, result: None, error: Some(format!("{e:#}")) },
             };
-            let _ = out.send(line(&ServerLine::Response(resp)));
+            let _ = out.send(line(&ServerLine::Response(resp))).await;
         }
         // after the response, so a client that waits for it never skips past the snapshot
         if start_sub {
-            forwarder = Some(subscribe(&d, out.clone(), metrics_on.clone(), from_peer));
+            forwarder = Some(subscribe(&d, out.clone(), metrics_on.clone(), from_peer).await);
         }
         if attach_to.is_some() {
             break; // the rest of this connection is the binary attach stream
@@ -481,29 +514,39 @@ fn watch_metrics(d: &Daemon, flag: &AtomicBool, counted: &mut bool, on: bool) {
 
 /// Send a snapshot, then forward every later push. Snapshot + subscribe happen under one lock so no
 /// change can slip between them.
-fn subscribe(d: &Arc<Daemon>, out: mpsc::UnboundedSender<Vec<u8>>, metrics: Arc<AtomicBool>, to_peer: bool) -> tokio::task::JoinHandle<()> {
+async fn subscribe(d: &Arc<Daemon>, out: mpsc::Sender<Vec<u8>>, metrics: Arc<AtomicBool>, to_peer: bool) -> tokio::task::JoinHandle<()> {
     let (mut rx, snap) = {
         let inner = d.lock();
         (d.tx.subscribe(), d.snapshot(&inner))
     };
-    let send = move |p: Push| match if to_peer { peer::for_peer(p) } else { Some(p) } {
-        Some(p) => out.send(line(&ServerLine::Push(p))).is_ok(),
-        None => true,
+    let send = move |p: Push| {
+        let out = out.clone();
+        async move {
+            match if to_peer { peer::for_peer(p) } else { Some(p) } {
+                Some(p) => out.send(line(&ServerLine::Push(p))).await.is_ok(),
+                None => true,
+            }
+        }
     };
-    send(Push::Snapshot { rev: snap.rev, snapshot: snap });
+    let sent = send(Push::Snapshot { rev: snap.rev, snapshot: snap }).await;
     let d = d.clone();
     tokio::spawn(async move {
+        if !sent {
+            return;
+        }
         loop {
             match rx.recv().await {
                 Ok(Push::Metrics { .. }) if !metrics.load(Ordering::Relaxed) => continue,
                 Ok(p) => {
-                    if !send(p) {
+                    if !send(p).await {
                         break;
                     }
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => {
                     let snap = d.snapshot(&d.lock());
-                    send(Push::Snapshot { rev: snap.rev, snapshot: snap });
+                    if !send(Push::Snapshot { rev: snap.rev, snapshot: snap }).await {
+                        break;
+                    }
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
             }
@@ -511,7 +554,7 @@ fn subscribe(d: &Arc<Daemon>, out: mpsc::UnboundedSender<Vec<u8>>, metrics: Arc<
     })
 }
 
-async fn dispatch(d: &Arc<Daemon>, conn: u64, req: &Request, out: &mpsc::UnboundedSender<Vec<u8>>) -> Result<Value> {
+async fn dispatch(d: &Arc<Daemon>, conn: u64, req: &Request, out: &mpsc::Sender<Vec<u8>>) -> Result<Value> {
     let p = &req.params;
     match req.method.as_str() {
         method::HELLO => {
@@ -584,6 +627,9 @@ async fn dispatch(d: &Arc<Daemon>, conn: u64, req: &Request, out: &mpsc::Unbound
                 rescan(d).await;
             }
             let mut inner = d.lock();
+            if s.kind != "review" && s.kind != "ask" {
+                revive::found(&d.dev, &mut inner, &id);
+            }
             inner.sessions.insert(conn, Session { wt: id.clone(), kind: s.kind, account: s.account, job: s.job, program: s.program, hosted: None });
             let _ = out; // the session's own connection; `terminate` is pushed on it via session.stop
             d.refresh_liveness(&mut inner, &id);
@@ -654,7 +700,10 @@ async fn dispatch(d: &Arc<Daemon>, conn: u64, req: &Request, out: &mpsc::Unbound
             if hosted > 0 && !p.get("force").and_then(Value::as_bool).unwrap_or(false) {
                 bail!("{hosted} hosted session(s) are running and would end — stop with force to confirm");
             }
-            eprintln!("[{}] shutdown requested ({hosted} hosted session(s) end)", now());
+            let restart = p.get("restart").and_then(Value::as_bool).unwrap_or(false);
+            eprintln!("[{}] {} requested ({hosted} hosted session(s) end{})", now(), if restart { "restart" } else { "shutdown" }, if restart { ", to be resumed" } else { "" });
+            revive::closing(&d.dev, &mut d.lock(), restart);
+            health::clean_exit(&d.dev);
             let _ = d.tx.send(Push::Shutdown);
             tokio::spawn(async {
                 tokio::time::sleep(Duration::from_millis(200)).await;
@@ -994,10 +1043,15 @@ async fn metrics_loop(d: Arc<Daemon>) {
     let ncpu = std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(1);
     let mut t = tokio::time::interval(METRICS_EVERY);
     t.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut n = 0u32;
     loop {
         tokio::select! {
             _ = t.tick() => {}
             _ = d.metrics_wake.notified() => t.reset(),
+        }
+        n = n.wrapping_add(1);
+        if d.health.shedding() && !n.is_multiple_of(SHED_SAMPLE_EVERY) {
+            continue;
         }
         let (sessions, mut sampler) = {
             let mut inner = d.lock();
@@ -1027,7 +1081,7 @@ async fn metrics_loop(d: Arc<Daemon>) {
         };
         let mut inner = d.lock();
         inner.sampler = Some(sampler);
-        let m = Metrics { disk: inner.disk.clone(), ..m };
+        let m = Metrics { disk: inner.disk.clone(), daemon_mb: d.health.private_mb.load(Ordering::Relaxed), ..m };
         inner.rev += 1;
         inner.metrics = Some(m.clone());
         let _ = d.tx.send(Push::Metrics { rev: inner.rev, metrics: m });
@@ -1046,6 +1100,10 @@ async fn disk_loop(d: Arc<Daemon>) {
             let mut inner = d.lock();
             let stale = inner.disk.as_ref().is_none_or(|x| now() - x.ts >= DISK_EVERY.as_secs() as i64);
             if !asked && !(stale && inner.metrics_subs > 0) {
+                continue;
+            }
+            if d.health.shedding() {
+                eprintln!("[{}] disk usage scan skipped: the daemon is over {} MB", now(), health::HIGH_MB);
                 continue;
             }
             let mut busy = inner.disk.clone().unwrap_or_default();
@@ -1100,7 +1158,9 @@ fn check_parent(dev: &std::path::Path, child: &str, parent: Option<&str>) -> Res
 /// End every session of a worktree (hosted: kill its pty's job; `wtd run`: terminate its named job).
 fn stop_sessions(d: &Daemon, id: &str) -> u64 {
     let (jobs, hosted): (Vec<String>, Vec<Arc<host::Hosted>>) = {
-        let inner = d.lock();
+        let mut inner = d.lock();
+        revive::stopping(&d.dev, &mut inner, id);
+        d.refresh_liveness(&mut inner, id);
         let mine: Vec<&Session> = inner.sessions.values().filter(|s| s.wt == id).collect();
         (mine.iter().filter(|s| s.hosted.is_none()).map(|s| s.job.clone()).collect(), mine.iter().filter_map(|s| s.hosted.clone()).collect())
     };

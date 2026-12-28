@@ -298,6 +298,32 @@ pub fn disk_space(path: &std::path::Path) -> (u64, u64) {
     (free, total)
 }
 
+/// Windows is logging off or shutting down.
+pub fn system_shutting_down() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN};
+    unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
+}
+
+/// Unix seconds the machine started.
+pub fn boot_time() -> i64 {
+    use windows_sys::Win32::System::SystemInformation::GetTickCount64;
+    crate::daemon::now() - (unsafe { GetTickCount64() } / 1000) as i64
+}
+
+/// This process's committed private memory, in bytes.
+pub fn own_private_bytes() -> u64 {
+    use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    unsafe {
+        let mut c: PROCESS_MEMORY_COUNTERS_EX = std::mem::zeroed();
+        c.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+        if GetProcessMemoryInfo(GetCurrentProcess(), &mut c as *mut _ as *mut PROCESS_MEMORY_COUNTERS, c.cb) == FALSE {
+            return 0;
+        }
+        c.PrivateUsage as u64
+    }
+}
+
 /// (total MB, used MB)
 pub fn system_memory_mb() -> (u64, u64) {
     unsafe {

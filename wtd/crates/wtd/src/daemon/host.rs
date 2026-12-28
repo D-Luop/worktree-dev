@@ -25,6 +25,8 @@ pub const F_DATA: u8 = 0;
 pub const F_RESIZE: u8 = 1;
 pub const F_EXIT: u8 = 2;
 const MAX_FRAME: usize = 1 << 20;
+/// Output chunks kept for a terminal that falls behind; past this it lags and gets a repaint.
+const BACKLOG: usize = 256;
 
 #[derive(Clone)]
 pub enum HostEvent {
@@ -97,7 +99,7 @@ pub fn open(d: &Arc<Daemon>, method: &str, p: &Value) -> Result<(Arc<Hosted>, Va
     }
     let sp: SpawnParams = serde_json::from_value(p.clone()).context("bad session.spawn params")?;
     let id = d.next_conn.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let (tx, _) = broadcast::channel(4096);
+    let (tx, _) = broadcast::channel(BACKLOG);
     let tx_out = tx.clone();
     let tx_exit = tx.clone();
     let d_exit = d.clone();
@@ -126,10 +128,12 @@ pub fn open(d: &Arc<Daemon>, method: &str, p: &Value) -> Result<(Arc<Hosted>, Va
     {
         // (a brand-new worktree the scanner hasn't seen yet gets its liveness on the next rescan)
         let mut inner = d.lock();
+        let account = sp.account.filter(|a| !a.is_empty() && a != "default");
+        super::revive::hosted(&d.dev, &mut inner, &wt, &sp.kind, account.as_deref(), sp.program.as_deref());
         inner.sessions.insert(id, Session {
             wt: wt.clone(),
             kind: sp.kind,
-            account: sp.account.filter(|a| !a.is_empty() && a != "default"),
+            account,
             job: pty.job_name.clone(),
             program: sp.program,
             hosted: Some(hosted.clone()),
@@ -159,6 +163,7 @@ fn exited(d: &Arc<Daemon>, id: u64, wt: &str, code: i32) {
         let _ = statusfile::write(&d.dev, wt, &root, old, new);
     }
     let mut inner = d.lock();
+    super::revive::ended(&d.dev, &mut inner, wt, code, super::revive::with_the_system(code));
     inner.sessions.remove(&id);
     if let Some(mut w) = inner.worktrees.get(wt).cloned() {
         w.status = new.status;
@@ -178,13 +183,13 @@ pub async fn attach(
     cols: u16,
     rows: u16,
     mut rd: impl AsyncRead + Unpin,
-    out: mpsc::UnboundedSender<Vec<u8>>,
+    out: mpsc::Sender<Vec<u8>>,
 ) {
     let mut size = (cols, rows);
     let mut rx = hosted.tx.subscribe();
     if !created {
         // a re-attaching terminal starts blank: clear it, then make conpty repaint the viewport
-        let _ = out.send(frame(F_DATA, b"\x1b[2J\x1b[3J\x1b[H"));
+        let _ = out.send(frame(F_DATA, b"\x1b[2J\x1b[3J\x1b[H")).await;
         hosted.pty.repaint(cols, rows);
     }
     let pty_lag = hosted.pty.clone();
@@ -193,18 +198,18 @@ pub async fn attach(
         loop {
             match rx.recv().await {
                 Ok(HostEvent::Data(b)) => {
-                    if out_task.send(frame(F_DATA, &b)).is_err() {
+                    if out_task.send(frame(F_DATA, &b)).await.is_err() {
                         break;
                     }
                 }
                 Ok(HostEvent::Exit(code)) => {
-                    let _ = out_task.send(frame(F_EXIT, &code.to_le_bytes()));
+                    let _ = out_task.send(frame(F_EXIT, &code.to_le_bytes())).await;
                     break;
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => {
                     // we dropped output: repaint so the terminal shows the true screen again
                     let (c, r) = pty_lag.size();
-                    let _ = out_task.send(frame(F_DATA, b"\x1b[2J\x1b[H"));
+                    let _ = out_task.send(frame(F_DATA, b"\x1b[2J\x1b[H")).await;
                     pty_lag.repaint(c, r);
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
@@ -281,7 +286,7 @@ mod tests {
         }, |_| {})
         .unwrap();
         let hosted = Arc::new(Hosted { pty: pty.clone(), tx, typing: Default::default(), last_output: Default::default() });
-        let (out, _out_rx) = mpsc::unbounded_channel();
+        let (out, _out_rx) = mpsc::channel(64);
         let (mut a, a_rd) = tokio::io::duplex(4096);
         let (mut b, b_rd) = tokio::io::duplex(4096);
         tokio::spawn(attach(hosted.clone(), true, 100, 30, a_rd, out.clone()));
