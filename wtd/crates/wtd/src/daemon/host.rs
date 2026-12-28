@@ -96,6 +96,7 @@ pub fn open(d: &Arc<Daemon>, method: &str, p: &Value) -> Result<(Arc<Hosted>, Va
         bail!("no hosted session for '{wt}'");
     }
     let sp: SpawnParams = serde_json::from_value(p.clone()).context("bad session.spawn params")?;
+    let agent = sp.kind == "agent";
     let id = d.next_conn.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (tx, _) = broadcast::channel(4096);
     let tx_out = tx.clone();
@@ -135,6 +136,9 @@ pub fn open(d: &Arc<Daemon>, method: &str, p: &Value) -> Result<(Arc<Hosted>, Va
             hosted: Some(hosted.clone()),
         });
         d.refresh_liveness(&mut inner, &wt);
+    }
+    if agent {
+        super::stale::settle(d, &wt, "session started");
     }
     if let Some(by) = p.get("started_by").and_then(Value::as_str) {
         let _ = d.tx.send(wtd_core::protocol::Push::Started { id: wt.clone(), by: by.into() });

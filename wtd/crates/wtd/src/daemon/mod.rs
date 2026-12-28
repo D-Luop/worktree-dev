@@ -15,6 +15,7 @@ mod pty;
 mod resources;
 mod resume;
 mod store;
+mod stale;
 mod update;
 mod watch;
 mod usage;
@@ -333,6 +334,7 @@ async fn serve(dev: PathBuf) -> Result<()> {
     tokio::spawn(peer::peers_loop(d.clone()));
     tokio::spawn(merged::run(d.clone()));
     tokio::spawn(resume::run(d.clone()));
+    tokio::spawn(stale::run(d.clone()));
     tokio::spawn(daylog_loop(d.clone()));
     // a test daemon (own pipe) must not start the real tray
     if std::env::var_os("WTD_PIPE").is_none() {
