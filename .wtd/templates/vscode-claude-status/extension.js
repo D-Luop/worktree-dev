@@ -724,17 +724,20 @@ class DevSummaryProvider {
     items.push({ label: '$(refresh) Refresh from GitHub', act: 'sync' });
     if (link) items.push({ label: '$(debug-disconnect) Unlink', act: 'unlink' });
     const row = this._daemonRows().rows.find((r) => r.id === id);
+    const decorated = !!(row && this.boards && this.boards.decorate([row]));
     const board = row && this.boards && this.boards.config().boards[slug];
     if (board && board.key) {
-      if (this.boards.decorate([row]) && row.item) items.unshift({ label: '$(project) Unlink the project item', description: row.board, act: 'itemOff' });
+      if (decorated && row.item) items.unshift({ label: '$(project) Unlink the project item', description: row.board, act: 'itemOff' });
       items.unshift({ label: '$(project) ' + (row.item ? 'Change the' : 'Link a') + ' project item…', description: board.key, act: 'item' });
     }
+    if (row && row.pr) items.unshift({ label: '$(github) Open PR #' + row.pr.number + ' on GitHub', description: row.pr.state.toLowerCase(), act: 'pr' });
     const it = await vscode.window.showQuickPick(items, { title: 'Ticket · ' + id, placeHolder: 'The agent reads .claude-ticket.md instead of querying GitHub' });
     if (!it) return;
     const row0 = this._row(slug, name);
     const file = info && info.path && (row0 && row0.peer ? row0.path && path.join(row0.path, '.claude-ticket.md') : info.path);   // the peer names it its own way
     const openIt = () => file && fs.existsSync(file) && vscode.window.showTextDocument(vscode.Uri.file(file), { viewColumn: vscode.ViewColumn.Two, preview: true });
     if (it.act === 'open') return openIt();
+    if (it.act === 'pr') return vscode.env.openExternal(vscode.Uri.parse(row.pr.url));
     if (it.act === 'itemOff') { this.boards.setItem(row.path, null); await wtdJson(['ticket', 'unlink', id]).catch(() => {}); return this._postRoster(); }
     if (it.act === 'item') {
       const load = wtdJson(['issues', 'ls', slug]).then((r) => this.boards.pickable((r.items || []).filter((i) => i.item_id), this._daemonRows().rows).map((i) => ({
@@ -1114,10 +1117,6 @@ class DevSummaryProvider {
       } else if (m.cmd === 'column' && m.slug && m.name && typeof m.column === 'string') {
         try { this.boards.setColumn(this._wtPath(m.slug, m.name), m.column); } catch (e) { vscode.window.showErrorMessage(e.message); }
         this._postRoster();
-      } else if (m.cmd === 'pr' && m.slug && m.name) {
-        const w = this._daemonRows().rows.find((r) => r.id === m.slug + '/' + m.name);
-        if (w) this.boards.decorate([w]);
-        if (w && w.pr) vscode.env.openExternal(vscode.Uri.parse(w.pr.url));
       } else if (m.cmd === 'archive' && m.slug && m.name) {
         vscode.window.showWarningMessage(
           'Archive ' + m.slug + ' ' + m.name + '?  Ends its session and moves it to worktrees/' + m.slug + '/archive/ (reopen later from the roster).',
@@ -1612,7 +1611,6 @@ class DevSummaryProvider {
   .bhead{display:flex;align-items:center;gap:5px;height:20px;cursor:pointer;font-size:11px;color:var(--vscode-descriptionForeground);} .bhead .bn{opacity:.7;} .bhead .bun{color:var(--vscode-charts-yellow,#d2a000);}
   .bdot{width:7px;height:7px;border-radius:50%;}
   .barch{margin-left:auto;font-size:12px!important;opacity:0;} .bhead:hover .barch{opacity:.8;}
-  .prb{font-size:12px!important;opacity:.75;} .prb.merged{color:var(--vscode-charts-purple,#a371f7);opacity:1;}
   .ghdr:hover{background:var(--vscode-list-hoverBackground);}
   .ghdr .gn{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
   .ghdr .n{font-weight:400;padding:0 6px;border-radius:8px;background:var(--vscode-badge-background);color:var(--vscode-badge-foreground);font-size:10px;line-height:15px;letter-spacing:0;}
@@ -1812,7 +1810,6 @@ class DevSummaryProvider {
       +msgp
       +(w.preview?'<i class="codicon codicon-file-media pv" title="Previews: open them in the Changes panel"></i>':'')
       +'<span class="res" data-r="'+esc(w.id||'')+'"></span>'
-      +(w.pr?'<i class="codicon codicon-'+(w.merged?'git-merge':w.pr.state==='CLOSED'?'git-pull-request-closed':'git-pull-request')+' prb'+(w.merged?' merged':'')+'" title="PR #'+w.pr.number+' '+esc(w.pr.state.toLowerCase())+': open it on GitHub"></i>':'')
       +(w.since?'<span class="git" title="On hold since '+esc(new Date(w.since*1000).toLocaleString())+'">'+(ago(w.since)>86400?Math.floor(ago(w.since)/86400)+'d':agoTxt(ago(w.since)))+'</span>':'')
       +'<span class="git">'+git+'</span>'
       +'<span class="acts">'+msgp
@@ -1873,7 +1870,7 @@ class DevSummaryProvider {
     }
     const on=(sel,cmd)=>el.querySelectorAll(sel).forEach(x=>x.onclick=(ev)=>{ ev.stopPropagation(); const p=x.closest('.wt'); vsc.postMessage({cmd,slug:p.dataset.slug,name:p.dataset.name}); });
     el.querySelectorAll('.wt').forEach(x=>x.onclick=()=>vsc.postMessage({cmd:'open',slug:x.dataset.slug,name:x.dataset.name,glyph:x.dataset.glyph}));
-    on('.arch','archive'); on('.del','delete'); on('.term','terminate'); on('.unr','markunread'); on('.acc','switchAccount'); on('.tkt','ticket'); on('.pv','preview'); on('.hold','hold'); on('.prb','pr'); on('.dis','dismissLost');
+    on('.arch','archive'); on('.del','delete'); on('.term','terminate'); on('.unr','markunread'); on('.acc','switchAccount'); on('.tkt','ticket'); on('.pv','preview'); on('.hold','hold'); on('.dis','dismissLost');
     el.querySelectorAll('.msgp').forEach(x=>x.onclick=(ev)=>{ ev.stopPropagation(); vsc.postMessage({cmd:'reviewMessages', worktree:x.closest('.wt').dataset.id}); });
     renderRes(); syncSpin(el);
   }
