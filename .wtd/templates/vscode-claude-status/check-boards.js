@@ -12,7 +12,7 @@ const exec = (cmd, args, opts, cb) => {
   const q = args[3]; calls.push({ q, dir: opts.env.GH_CONFIG_DIR });
   const P = (v) => JSON.stringify({ data: { repositoryOwner: { projectV2: v } } });
   if (q.includes('field(name:"Status"){... on ProjectV2SingleSelectField')) return cb(null, P({ field: { options: [{ name: 'Todo', color: 'GRAY' }, { name: 'Doing', color: 'BLUE' }, { name: 'Done', color: 'GREEN' }] } }));
-  if (q.includes('items(first')) return cb(null, P({ items: { pageInfo: { hasNextPage: false }, nodes: [{ id: 'I2' }, { id: 'I1' }, { id: 'I8', content: { closed: true } }] } }));
+  if (q.includes('items(first') && q.includes('is:open')) return cb(null, P({ items: { pageInfo: { hasNextPage: false }, nodes: [{ id: 'I2' }, { id: 'I1' }] } }));
   if (q.includes('node(id')) return cb(null, JSON.stringify({ data: Object.fromEntries([...q.matchAll(/(i\d+):node\(id:"(\w+)"/g)].map((m) => [m[1], { fieldValueByName: { name: m[2] === 'I3' ? 'Todo' : 'Doing' } }])) }));
   cb(new Error('partial'), JSON.stringify({ data: Object.fromEntries([...q.matchAll(/(p\d+):repository/g)].map((m) => [m[1], m[1] === 'p0' ? { pullRequests: { nodes: [{ number: 7, url: 'u', state: 'MERGED', merged: true }] } } : null])) }));
 };
@@ -32,7 +32,7 @@ const b = new Boards({ config: () => cfg, exec, home: '/h', changed: () => chang
   assert(r[0].merged && !r[1].merged);
   assert(calls.every((c) => c.dir === '/h/gh2'), 'the owner’s own gh login');
   assert(s['project:acme/4'].rank < s.own.rank && s.own.rank < s.other.rank && s.other.rank < s['pr-reviews'].rank);
-  assert.deepStrictEqual(b.pickable([{ item_id: 'I1' }, { item_id: 'I8' }, { item_id: 'I9', assignees: ['x'] }, { item_id: 'I7', assignees: ['me'], mine: true }, { item_id: 'I6' }, { number: 1, assignees: ['x'] }], r).map((i) => i.item_id), ['I7', 'I6', undefined]);
+  assert.deepStrictEqual(b.pickable([{ item_id: 'I1' }, { item_id: 'I9', assignees: ['x'] }, { item_id: 'I7', assignees: ['me'], mine: true }, { item_id: 'I6' }, { number: 1, assignees: ['x'] }], r).map((i) => i.item_id), ['I7', 'I6', undefined]);
   const n = calls.length; await b.refresh(r); assert.strictEqual(calls.length, n, 'cached'); assert.strictEqual(changed, 1);
   assert.strictEqual(new Boards({ config: () => ({}) }).decorate(r), null);
   fs.rmSync(t, { recursive: true }); console.log('boards: ok');

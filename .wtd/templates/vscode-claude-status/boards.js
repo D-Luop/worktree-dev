@@ -22,7 +22,7 @@ class Boards {
   // d: { config(): object, exec(cmd, args, opts, cb), home, changed() }
   constructor(d) {
     this.d = d;
-    this.cols = {}; this.colors = {}; this.status = {}; this.order = {}; this.prs = {}; this.origins = {}; this.closed = {};
+    this.cols = {}; this.colors = {}; this.status = {}; this.order = {}; this.prs = {}; this.origins = {};
     this.at = {}; this.busy = false;
   }
 
@@ -83,10 +83,10 @@ class Boards {
     return sections;
   }
 
-  // what a worktree could be linked to: not closed, not someone else's, not linked to another worktree
+  // what a worktree could be linked to (`wtd issues` lists open items only): not someone else's, not linked to another worktree
   pickable(items, rows) {
     const taken = new Set(rows.filter((r) => !r.peer).map((r) => read(path.join(r.path, ITEM_FILE))).filter(Boolean));
-    return items.filter((i) => !i.item_id || (!taken.has(i.item_id) && !this.closed[i.item_id] && (i.mine || !(i.assignees || []).length)));
+    return items.filter((i) => !i.item_id || (!taken.has(i.item_id) && (i.mine || !(i.assignees || []).length)));
   }
 
   setColumn(dir, column) { fs.writeFileSync(path.join(dir, COLUMN_FILE), column + '\n'); }
@@ -135,9 +135,9 @@ class Boards {
       if (this._due('order ' + key, TTL.order)) {
         const all = []; let after = '';
         for (let page = 0; page < 10; page++) {
-          const p = await this._project(b, 'items(first:100' + (after && ',after:"' + after + '"') + '){pageInfo{hasNextPage endCursor} nodes{id content{... on Issue{closed} ... on PullRequest{closed}}}}');
+          const p = await this._project(b, 'items(first:100,query:"is:open"' + (after && ',after:"' + after + '"') + '){pageInfo{hasNextPage endCursor} nodes{id}}');
           if (!p || !p.items) break;
-          for (const n of p.items.nodes) { all.push(n.id); this.closed[n.id] = !!(n.content && n.content.closed); }
+          for (const n of p.items.nodes) all.push(n.id);
           if (!p.items.pageInfo.hasNextPage) break;
           after = p.items.pageInfo.endCursor;
         }

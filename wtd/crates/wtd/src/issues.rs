@@ -37,6 +37,39 @@ fn my_login(owner: Option<&str>) -> String {
     crate::settings::gh_json_as(owner, &["api", "user"]).ok().and_then(|u| u.get("login").and_then(Value::as_str).map(String::from)).unwrap_or_default()
 }
 
+/// A Project's open items, in board order. GitHub leaves the closed ones out: on a long-lived board they
+/// outnumber the rest, and new items come last, so reading "the first 1000" misses exactly those.
+/// (`gh project item-list` can only filter from gh 2.8x on.)
+pub(crate) fn open_items(owner: &str, number: &str, field: &str) -> Result<Vec<Value>> {
+    const WHO: &str = "number title url assignees(first:10){nodes{login}}";
+    let query = format!(
+        "query($owner:String!,$number:Int!,$field:String!,$after:String){{repositoryOwner(login:$owner){{... on ProjectV2Owner{{projectV2(number:$number){{\
+         items(first:100,after:$after,query:\"is:open\"){{pageInfo{{hasNextPage endCursor}} nodes{{id \
+         fieldValueByName(name:$field){{... on ProjectV2ItemFieldSingleSelectValue{{name}}}} \
+         content{{type:__typename ... on Issue{{{WHO} repository{{nameWithOwner}} labels(first:20){{nodes{{name}}}}}} \
+         ... on DraftIssue{{title assignees(first:10){{nodes{{login}}}}}}}}}}}}}}}}}}}}"
+    );
+    let (query, owner, number, field) = (format!("query={query}"), format!("owner={owner}"), format!("number={number}"), format!("field={field}"));
+    let (mut all, mut after) = (vec![], None::<String>);
+    loop {
+        let mut args = vec!["api", "graphql", "-f", &query, "-f", &owner, "-F", &number, "-f", &field];
+        if let Some(a) = &after {
+            args.extend(["-f", a]);
+        }
+        let v = gh_json(&args)?;
+        let items = v.pointer("/data/repositoryOwner/projectV2/items").filter(|i| i.is_object()).context("GitHub has no such project, or this login can't see it")?;
+        all.extend(items["nodes"].as_array().cloned().unwrap_or_default());
+        match items.pointer("/pageInfo/endCursor").and_then(Value::as_str) {
+            Some(c) if items.pointer("/pageInfo/hasNextPage") == Some(&json!(true)) => after = Some(format!("after={c}")),
+            _ => return Ok(all),
+        }
+    }
+}
+
+pub(crate) fn status_of(item: &Value) -> Option<String> {
+    item.pointer("/fieldValueByName/name").and_then(Value::as_str).map(String::from)
+}
+
 /// The repo's issue source; unconfigured = the linked (or detected) GitHub repo's issues.
 fn source_for(slug: &str) -> Result<Value> {
     let dev = paths::dev_root()?;
@@ -95,37 +128,32 @@ pub(crate) fn list(slug: &str) -> Result<Value> {
         Some("project") => {
             let owner = src.get("owner").and_then(Value::as_str).context("project source has no owner")?;
             let num = src.get("number").and_then(Value::as_u64).context("project source has no number")?.to_string();
-            let field = src.get("statusField").and_then(Value::as_str).unwrap_or("Status").to_lowercase();
+            let field = src.get("statusField").and_then(Value::as_str).unwrap_or("Status");
             let offer: Vec<String> = strs(src.get("offer"), "name").iter().map(|s| s.to_lowercase()).collect();
             let hide = strs(src.get("hide"), "name");
-            let v = gh_json(&["project", "item-list", &num, "--owner", owner, "--format", "json", "--limit", "1000"])?;
-            v.get("items")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default()
+            open_items(owner, &num, field)?
                 .into_iter()
                 .filter_map(|it| {
                     let content = it.get("content").cloned().unwrap_or(Value::Null);
                     let kind = content.get("type").and_then(Value::as_str).unwrap_or("");
-                    if kind == "PullRequest" {
+                    if !matches!(kind, "Issue" | "DraftIssue") {
                         return None;
                     }
-                    // `gh project item-list` flattens single-select fields to lower-cased keys
-                    let status = it.get(&field).and_then(Value::as_str).map(String::from);
+                    let status = status_of(&it);
                     if !offer.is_empty() && !status.as_ref().is_some_and(|s| offer.contains(&s.to_lowercase())) {
                         return None;
                     }
                     if status.as_ref().is_some_and(|s| hide.contains(&s.to_lowercase())) {
                         return None;
                     }
-                    let assignees = strs(it.get("assignees"), "login");
+                    let assignees = strs(content.pointer("/assignees/nodes"), "login");
                     Some(Item {
                         kind: if kind == "Issue" { "issue" } else { "draft" },
                         number: content.get("number").and_then(Value::as_u64),
-                        title: it.get("title").or_else(|| content.get("title")).and_then(Value::as_str).unwrap_or("").into(),
+                        title: content.get("title").and_then(Value::as_str).unwrap_or("").into(),
                         url: content.get("url").and_then(Value::as_str).map(String::from),
-                        repo: content.get("repository").and_then(Value::as_str).map(String::from),
-                        labels: strs(it.get("labels"), "name"),
+                        repo: content.pointer("/repository/nameWithOwner").and_then(Value::as_str).map(String::from),
+                        labels: strs(content.pointer("/labels/nodes"), "name"),
                         mine: !me.is_empty() && assignees.iter().any(|a| a == &me),
                         assignees,
                         status,
