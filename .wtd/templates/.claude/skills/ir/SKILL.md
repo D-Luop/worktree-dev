@@ -12,6 +12,6 @@ allowed-tools: Read, Bash
 The milestone after `/pr` (ready) and before `/done` (merged). Run the steps in order.
 
 1. `git status --short`: if there are uncommitted changes, name them and ask whether to commit them first.
-2. `git push -u origin HEAD`. Never force-push; if it fails, report the error and carry on.
+2. `wtd push` (origin, or your fork when you can't push to origin). Never force-push; if it fails, report the error and carry on.
 3. `agent ir`. It sticks until you edit source again, or `agent wip`.
 4. Report in one line: marked, and what was pushed.

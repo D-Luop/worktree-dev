@@ -323,7 +323,8 @@ On Windows: `wtd help`. Each command below also works as a bare name through its
 | `review --repo [<slug>[@<branch>] \| <slug> <name>] [--no-verify] [--model <m>] [--account <a>]` | Audit a whole repo instead of a diff: duplication, security, bugs. Without a name, the worktree you're in. A repo's reports go to `.wtd/state/repo-reviews/<slug>/`. |
 | `term [<lines>\|all]` | What you last ran in this worktree's shell, for its agent to read. |
 | `wtd reset-worktree [--yes]` | Empty a scratch worktree (`worktrees/scratch/<name>`). Lists what would go; `--yes` deletes it. Refuses anywhere else. |
-| `wtd draft-pr [--dry-run]` | Open this branch's draft PR on GitHub from `pr-notes.md`, or update the open draft. |
+| `wtd push` | Push this branch. To origin when you have write access; otherwise it forks origin under your account once (the `fork` remote, origin stays upstream) and pushes there. `/push`, `/pr`, `/ir` and `/done` push with it. |
+| `wtd draft-pr [--dry-run]` | Open this branch's draft PR on GitHub from `pr-notes.md`, or update the open draft. From a fork it opens `you:branch` against origin, with maintainer edits allowed. |
 | `ask <slug>[@<branch>] [question]` | Ask an expert about a repo. It is read-only, cites `file:line`, and won't guess. With no question it is interactive. |
 | `ref add\|sync\|rm\|ls …` | Read-only reference checkouts under `refs/`. |
 | `account ls\|add\|login\|rm\|use\|usage\|switch …` | Claude and Codex logins, role defaults, live usage, moving a session to another account. |
@@ -359,7 +360,7 @@ On Windows: `wtd help`. Each command below also works as a bare name through its
 - `/wt-review`: review the worktree and triage the findings
 - `/docs`: write a document, proposal, report or tracker on the local docs site
 - `/close`
-- `/push`
+- `/push`: push, to your fork when you can't push to origin
 - `/blueprint`: plan
 - `/preview`: text to read or copy out, as a tab in the Changes panel
 

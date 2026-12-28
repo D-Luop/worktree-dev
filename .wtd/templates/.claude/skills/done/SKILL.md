@@ -23,10 +23,10 @@ It prints `marked <name> as 'done'` and flips the Explorer folder and its sideba
 If it doesn't print that line, it didn't work — fix it before continuing. Do not claim the worktree
 is green unless you ran this and saw the output.
 
-## 2. Push committed work to origin
-Push the branch's already-committed commits:
+## 2. Push committed work
+Push the branch's already-committed commits (to origin, or to your fork when you can't push to origin):
 ```
-git push -u origin HEAD
+wtd push
 ```
 This pushes **only what's already committed** — it does NOT commit or stage anything. If the tree has
 uncommitted changes, leave them (mention it in the report); don't commit on the user's behalf unless
