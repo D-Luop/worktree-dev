@@ -28,6 +28,9 @@ struct HookInput {
     error_details: Option<String>,
     #[serde(default)]
     notification_type: Option<String>,
+    /// SessionStart: `startup` | `resume` | `clear` | `compact`.
+    #[serde(default)]
+    source: Option<String>,
 }
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -57,7 +60,11 @@ fn run(args: &[String]) -> anyhow::Result<()> {
         }
     }
     if word == "session-start" {
-        return crate::isolated::session_start(&paths::dev_root()?);
+        let path_step = crate::isolated::session_start(&paths::dev_root()?);
+        // a compaction can run mid-turn
+        if !matches!(input.source.as_deref(), Some("startup" | "resume" | "clear")) {
+            return path_step;
+        }
     }
     // Claude: tool_input.file_path. Codex edits through apply_patch: the path is inside the patch.
     let mut path = input
@@ -73,7 +80,7 @@ fn run(args: &[String]) -> anyhow::Result<()> {
             path = format!("{}/{}", c.trim_end_matches(['/', '\\']), path);
         }
     }
-    let mut ev = Event::from_word(word, &path);
+    let mut ev = if word == "session-start" { Some(Event::Idle) } else { Event::from_word(word, &path) };
     if ev.is_none() && word != "plan-nudge" {
         anyhow::bail!("unknown event '{word}'");
     }

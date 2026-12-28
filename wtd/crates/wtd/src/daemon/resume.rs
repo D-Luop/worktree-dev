@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -58,6 +58,8 @@ pub struct Typing {
     count: AtomicU64,
     /// Bytes typed since Enter: probably a prompt being written.
     draft: AtomicU64,
+    /// Unix seconds of the last lone Esc (interrupts a turn).
+    esc_at: AtomicI64,
 }
 
 impl Typing {
@@ -66,12 +68,19 @@ impl Typing {
             return;
         }
         self.count.fetch_add(1, Ordering::Relaxed);
+        if b == b"" {
+            self.esc_at.store(now(), Ordering::Relaxed);
+        }
         if b.ends_with(b"\r") && !b.ends_with(b"\x1b\r") && !b.ends_with(b"\\\r") {
             self.draft.store(0, Ordering::Relaxed);
         } else if b.starts_with(b"\x1b[200~") || !(b[0] == 0x1b || b[0] < 0x20 || b[0] == 0x7f || (b.len() == 1 && b[0].is_ascii_digit())) {
             // not keys that move around or answer a menu
             self.draft.fetch_add(b.len() as u64, Ordering::Relaxed);
         }
+    }
+
+    pub fn esc_at(&self) -> i64 {
+        self.esc_at.load(Ordering::Relaxed)
     }
 
     pub fn count(&self) -> u64 {

@@ -88,6 +88,9 @@ pub enum Event {
     Limited { resets_at: i64 },
     /// Turn ended (Stop / Notification).
     Stop,
+    /// The turn is over though no Stop came (session start/resume, interrupt, a quiet session): ends a
+    /// `working` turn, leaves every other state alone.
+    Idle,
     /// Session ended (SessionEnd).
     SessionEnd,
 }
@@ -109,6 +112,7 @@ impl Event {
             "tool" => Event::Tool,
             "limited" => Event::Limited { resets_at: 0 },
             "stop" => Event::Stop,
+            "idle" => Event::Idle,
             "sessionend" => Event::SessionEnd,
             _ => return None,
         })
@@ -176,6 +180,8 @@ fn transition(status: Status, stash: Status, ev: &Event) -> (Status, Status) {
                 _ => (next, stash),
             }
         }
+        Event::Idle if status != Status::Working => cur,
+        Event::Idle => transition(status, stash, &Event::Stop),
         // a turn-end notification (e.g. idle) after the limit hit must not hide it
         Event::Stop if status == Status::Limited => cur,
         Event::Stop | Event::SessionEnd => {
@@ -309,6 +315,19 @@ mod tests {
     fn limited_word_roundtrip() {
         assert_eq!(Status::parse(Limited.as_str()), Limited);
         assert_eq!(Event::from_word("limited", ""), Some(limited(0)));
+    }
+
+    #[test]
+    fn idle_ends_only_a_working_turn() {
+        assert_eq!(apply(st(Working, None), &Event::Idle), st(Input, None));
+        for m in [Done, Pr, Ir, Hold] {
+            assert_eq!(apply(st(Working, m), &Event::Idle), st(m, None));
+            assert_eq!(apply(st(m, None), &Event::Idle), st(m, None));
+        }
+        for s in [st(None, None), st(Stopped, None), st(Input, None), st(Reviewing, None), lim(7, None), lim(7, Pr)] {
+            assert_eq!(apply(s, &Event::Idle), s);
+        }
+        assert_eq!(Event::from_word("idle", ""), Some(Event::Idle));
     }
 
     // Sequences the bash differential test found worth pinning (old vs new hook, 400 transitions).

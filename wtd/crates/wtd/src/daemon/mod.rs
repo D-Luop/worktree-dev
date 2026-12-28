@@ -17,6 +17,7 @@ mod resources;
 mod resume;
 mod revive;
 mod store;
+mod stale;
 mod update;
 mod watch;
 mod usage;
@@ -364,6 +365,7 @@ async fn serve(dev: PathBuf) -> Result<()> {
     tokio::spawn(peer::peers_loop(d.clone()));
     tokio::spawn(merged::run(d.clone()));
     tokio::spawn(resume::run(d.clone()));
+    tokio::spawn(stale::run(d.clone()));
     tokio::spawn(daylog_loop(d.clone()));
     tokio::spawn(health::run(d.clone()));
     if revive {

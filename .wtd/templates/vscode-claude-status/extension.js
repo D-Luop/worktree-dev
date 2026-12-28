@@ -213,6 +213,15 @@ function pipePath() {   // mirrors paths::pipe_name
   return '\\\\.\\pipe\\wtd-' + u;
 }
 
+
+// A `working` row the daemon can't watch (no hosted session) with no hook for this long may be a turn that
+// ended without a Stop: show it as unsure rather than spinning. Seconds quiet, or 0.
+const QUIET_WORKING = 600;
+function quietFor(w) {
+  if (w.status !== 'working' || w.hosted || !w.last_activity) return 0;
+  const s = Math.floor(Date.now() / 1000) - w.last_activity;
+  return s >= QUIET_WORKING ? s : 0;
+}
 class DaemonClient {
   constructor(onChange) {
     this.onChange = onChange;   // (kind) => void   kind: 'daemon' | 'fleet' | 'accounts' | 'metrics'
@@ -1354,7 +1363,7 @@ class DevSummaryProvider {
       if (w.kind === 'dev') continue;   // the assistant has its own pinned row
       const slug = w.slug, name = w.name;
       rows.push({ id: w.id, path: w.path || this._wtPath(slug, name), peer: w.peer || '', unreachable: !!w.unreachable, badge: peers.badge(w), group: w.group || null, parent: w.parent || null, slug, name, status: w.status === 'none' ? '' : w.status, dirty: !!(w.git && w.git.dirty), ahead: (w.git && w.git.ahead) || 0,
-                  branch: (w.git && w.git.branch) || '', plan: w.plan_title || '', account: w.account || '', live: !!w.live, kind: w.kind || '', program: w.program || '', platform: w.platform || 'windows', msgPending: pendingFrom[w.id] || 0, limitResetsAt: w.limit_resets_at || 0, resumeAt: w.resume_at || 0, lostAt: (!w.live && w.lost_at) || 0, resumedAt: (w.live && w.resumed_at) || 0, ticket: w.peer ? null : ticketOf(w.path) });
+                  branch: (w.git && w.git.branch) || '', plan: w.plan_title || '', account: w.account || '', live: !!w.live, kind: w.kind || '', program: w.program || '', platform: w.platform || 'windows', msgPending: pendingFrom[w.id] || 0, limitResetsAt: w.limit_resets_at || 0, resumeAt: w.resume_at || 0, lostAt: (!w.live && w.lost_at) || 0, resumedAt: (w.live && w.resumed_at) || 0, quietFor: quietFor(w), ticket: w.peer ? null : ticketOf(w.path) });
       if (w.status === 'hold' && !w.peer) { try { rows[rows.length - 1].since = Math.floor(fs.statSync(path.join(w.path, '.claude-status')).mtimeMs / 1000); } catch {} }
       if (w.live) live.add(slug + '-' + name);
     }
@@ -1773,6 +1782,7 @@ class DevSummaryProvider {
 
   function wtRow(w, child){
     const s=w.unreachable ? ['','not connected to '+w.peer+' (as last seen)','debug-disconnect','var(--vscode-descriptionForeground)']
+      : w.quietFor ? ['working','Idle? working, but no activity for '+agoTxt(w.quietFor),'question','var(--vscode-descriptionForeground)']
       : SMAP[w.status]||['','No status','circle-outline','var(--vscode-descriptionForeground)'];
     const g=GLYPH[w.status]||GLYPH.stopped;
     const git=(w.ahead?'<span class="ahead" title="'+w.ahead+' unpushed commit(s)">↑'+w.ahead+'</span>':'')+(w.dirty?'<span class="dirty" title="uncommitted changes">●</span>':'');

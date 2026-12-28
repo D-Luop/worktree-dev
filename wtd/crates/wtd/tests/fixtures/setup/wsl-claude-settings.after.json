@@ -106,6 +106,17 @@
           }
         ]
       }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/mnt/c/Users/u/AppData/Local/WorkTreeDev/current/bin/wtd.exe hook session-start"
+          }
+        ]
+      }
     ]
   },
   "permissions": {

@@ -156,6 +156,7 @@ pub(crate) fn ensure_hooks(codex_home: &Path, exe: &Path) -> Result<()> {
         ("PreToolUse", vec![ours("tool", Some("*")), ours("edit", Some("apply_patch|Edit|Write")), ours("plan-nudge", Some("apply_patch|Edit|Write"))]),
         ("PermissionRequest", vec![ours("stop", None)]), // waiting on the user, like Claude's Notification
         ("Stop", vec![ours("stop", None)]),
+        ("SessionStart", vec![ours("session-start", None)]),
         ("SessionEnd", vec![ours("sessionend", None)]),
     ];
     let hooks = doc.as_object_mut().unwrap().entry("hooks").or_insert_with(|| json!({}));
