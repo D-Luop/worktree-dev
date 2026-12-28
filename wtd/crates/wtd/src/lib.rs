@@ -91,6 +91,7 @@ Worktrees & sessions (also on PATH as plain `agent`, `archive`, … via ~/.local
   wtd preview <file.html> [label]    stage an HTML mockup as a Changes-panel tab
   wtd term [n|all]                   what you last ran in this worktree's shell, for its agent to read
   wtd reset-worktree [--yes]         empty this scratch worktree (lists first; refuses elsewhere)
+  wtd push                           push this branch: to origin if you may, else to your fork (made once)
   wtd draft-pr [--dry-run]           open or update a draft PR from pr-notes.md
   wtd docs new|ls|open|url|serve …   documents, proposals and trackers on a local site (<dev>/docs)
   wtd daylog [today|yesterday|<date>|week] [--owner o] [--json]
@@ -219,6 +220,7 @@ fn dispatch(cmd: &str, rest: &[String]) -> Result<i32> {
         "term" => term::main(rest),
         "reset-worktree" => reset::main(rest),
         "draft-pr" => pr::draft_main(rest),
+        "push" => pr::push_main(rest),
         "docs" => docs::main(rest),
         "daylog" => daylog::main(rest),
         "automation" => automation::main(rest),

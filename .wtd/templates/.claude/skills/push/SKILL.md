@@ -1,7 +1,7 @@
 ---
 name: push
 description: >
-  Push this worktree branch's commits to origin. Use when the user says "push", "push it", "push to
+  Push this worktree branch's commits to origin, or to your fork when you can't push there. Use when the user says "push", "push it", "push to
   remote", or invokes /push. Just pushes committed work to the remote branch — it does not commit,
   review, or build.
 allowed-tools: Bash
@@ -11,11 +11,12 @@ allowed-tools: Bash
 
 1. Confirm you're on a branch (not detached): `git branch --show-current`. If empty (detached HEAD),
    stop and tell the user — there's nothing to push to.
-2. Push the current branch to origin, setting upstream on the first push (idempotent afterwards):
+2. Push the current branch, setting upstream on the first push (idempotent afterwards):
    ```
-   git push -u origin HEAD
+   wtd push
    ```
-   If it's rejected because the remote has newer commits, say so and offer to merge them. Never force-push
+   It pushes to origin when you have write access. Otherwise it forks origin under your account once (the
+   `fork` remote; origin stays upstream) and pushes there. It prints where it pushed. If it's rejected because the remote has newer commits, say so and offer to merge them. Never force-push
    unless the user asks for it.
 3. Report the result concisely: the branch name and that it's pushed (or "everything up to date").
    - If `git status --porcelain` shows **uncommitted** changes, note that they were NOT pushed (only

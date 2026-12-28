@@ -247,11 +247,11 @@ pub fn check_pr(dev: &Path, r: &paths::WtRef) -> Result<()> {
     if flag(&g, "requirePushed") {
         let rs = s(&r.root);
         if !gitx::ok(&["-C", &rs, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]) {
-            bail!("guardrails: the branch has no upstream — push it first: git push -u origin HEAD");
+            bail!("guardrails: the branch has no upstream — push it first: wtd push");
         }
         let ahead = gitx::out(&["-C", &rs, "rev-list", "--count", "@{upstream}..HEAD"]).unwrap_or_default();
         if ahead.trim() != "0" {
-            bail!("guardrails: {} commit(s) aren't pushed — push first: git push", ahead.trim());
+            bail!("guardrails: {} commit(s) aren't pushed — push first: wtd push", ahead.trim());
         }
     }
     Ok(())
