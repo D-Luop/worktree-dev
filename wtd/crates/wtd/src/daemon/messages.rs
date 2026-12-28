@@ -1,6 +1,7 @@
 //! Agent-to-agent messages. An agent can only *request* a send (`message.send` → pending); nothing is
-//! delivered until the user approves it in VSCode (`message.decide`). Approved messages are typed
-//! into the target's hosted session as a prompt — when its turn has ended (never mid-turn), one per
+//! delivered until the user approves it in VSCode (`message.decide`), except within a delegator's
+//! family (the delegator and the worktrees nested under it), which goes straight through. Approved
+//! messages are typed into the target's hosted session as a prompt — when its turn has ended (never mid-turn), one per
 //! turn — or wait in its inbox until its session runs. What the user sends themselves (`from_user`,
 //! `wtd agent send` in their own terminal) needs no approval and arrives as plain text, like typing.
 
@@ -9,13 +10,13 @@ use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
-use wtd_core::model::{Message, MessageState};
+use wtd_core::model::{split_peer, Message, MessageState};
 use wtd_core::protocol::Push;
 use wtd_core::status::Status;
 
 use super::{now, pty::Pty, resume, Daemon, Inner};
 use crate::fleet::USER;
-use crate::messages::AutoApprove;
+use crate::paths;
 
 const MAX_BODY: usize = 32 * 1024;
 /// Open (pending) requests one sender may have at a time.
@@ -63,11 +64,11 @@ pub fn send(d: &Arc<Daemon>, p: &Value) -> Result<Value> {
         let live = inner.worktrees.get(&to).is_some_and(|w| w.live);
         return Ok(json!({ "id": id, "state": state, "from": USER, "to": to, "live": live }));
     }
-    if AutoApprove::load(&d.dev).approves(&from, &inner.worktrees[&to]) {
+    if family(&inner, &from, &to) {
         let id = inner.store.next();
         inner.store.messages.push(Message { id, from: from.clone(), to: to.clone(), body, state: MessageState::Queued, created: now(), auto: true, ..Default::default() });
         d.messages_changed(&mut inner);
-        eprintln!("[{}] message #{id} {from} → {to} auto-approved (delegator to its own worker)", now());
+        eprintln!("[{}] message #{id} {from} → {to} auto (family)", now());
         drop(inner);
         deliver_next(d, &to);
         return Ok(json!({ "id": id, "state": "queued", "auto": true, "from": from, "to": to }));
@@ -81,6 +82,30 @@ pub fn send(d: &Arc<Daemon>, p: &Value) -> Result<Value> {
     d.messages_changed(&mut inner);
     eprintln!("[{}] message #{id} {from} → {to} pending approval", now());
     Ok(json!({ "id": id, "state": "pending", "from": from, "to": to }))
+}
+
+/// A delegator and a worktree nested under it, either way round. The link is the daemon's own record
+/// (`store.parents`, checked against disk when it was set), never something the sender claims. Not
+/// across peers: their side never approved anything.
+fn family(inner: &Inner, from: &str, to: &str) -> bool {
+    let nested = |child: &str, parent: &str| paths::is_delegate_id(parent) && inner.store.parents.get(child).is_some_and(|p| p == parent);
+    split_peer(from).is_none() && split_peer(to).is_none() && (nested(to, from) || nested(from, to))
+}
+
+/// On startup: release what was left waiting for approval but now goes straight through (sent within
+/// a family before this build).
+pub(super) fn release_family(d: &Daemon) {
+    let mut inner = d.lock();
+    let ids: Vec<u64> = inner.store.messages.iter().filter(|m| m.state == MessageState::Pending && family(&inner, &m.from, &m.to)).map(|m| m.id).collect();
+    if ids.is_empty() {
+        return;
+    }
+    for m in inner.store.messages.iter_mut().filter(|m| ids.contains(&m.id)) {
+        m.state = MessageState::Queued;
+        m.auto = true;
+    }
+    eprintln!("[{}] messages {ids:?} released: auto (family)", now());
+    d.messages_changed(&mut inner);
 }
 
 /// `message.relay`: a message from a peer, approved by the user over there.
@@ -234,12 +259,17 @@ pub fn deliver_next(d: &Arc<Daemon>, to: &str) {
         d.messages_changed(&mut inner);
         (msg, pty)
     };
-    let text = if msg.from == USER { msg.body.clone() } else { format!(
-        "[wtd message #{} from {} — sent with the user's approval; to reply, propose a reply to the user and use fleet_send to \"{}\"]\n\n{}",
-        msg.id, msg.from, msg.from, msg.body
-    ) };
+    let text = if msg.from == USER { msg.body.clone() } else { format!("[wtd message #{} from {} — {}]\n\n{}", msg.id, msg.from, reply_hint(&msg), msg.body) };
     eprintln!("[{}] delivering message #{} → {}", now(), msg.id, msg.to);
     type_prompt(pty, text);
+}
+
+fn reply_hint(m: &Message) -> String {
+    if m.auto {
+        format!("within your delegator family; reply with fleet_send to \"{}\" directly, no user proposal needed", m.from)
+    } else {
+        format!("sent with the user's approval; to reply, propose a reply to the user and use fleet_send to \"{}\"", m.from)
+    }
 }
 
 /// Type a prompt into a session and send it.
@@ -275,15 +305,6 @@ mod tests {
         }
         let (tx, _) = tokio::sync::broadcast::channel(64);
         Arc::new(Daemon { dev, inner: Mutex::new(inner), tx, next_conn: AtomicU64::new(1), watchers: Mutex::new(HashMap::new()), updates: Default::default(), platforms: Default::default(), metrics_wake: Default::default(), disk_wake: Default::default(), docs_port: None, peers: Default::default() })
-    }
-
-    fn nest(d: &Arc<Daemon>, id: &str, parent: &str) {
-        d.lock().worktrees.get_mut(id).unwrap().parent = Some(parent.into());
-    }
-
-    fn auto_approve(d: &Arc<Daemon>) {
-        std::fs::create_dir_all(d.dev.join(".wtd")).unwrap();
-        AutoApprove::DelegatorToOwnWorkers.save(&d.dev).unwrap();
     }
 
     fn send_from(d: &Arc<Daemon>, from: &str, to: &str) -> u64 {
@@ -327,34 +348,63 @@ mod tests {
         assert!(d.lock().store.open_messages().iter().all(|m| m.id == a));
     }
 
-    #[test]
-    fn auto_approve_is_off_by_default() {
-        let d = daemon("auto-off", &["delegate/r", "r/feat/a"]);
-        nest(&d, "r/feat/a", "delegate/r");
-        let id = send_from(&d, "delegate/r", "r/feat/a");
-        assert_eq!(state(&d, id), MessageState::Pending);
+    fn is_auto(d: &Arc<Daemon>, id: u64) -> bool {
+        let m = d.lock().store.messages.iter().find(|m| m.id == id).cloned().unwrap();
+        m.state == MessageState::Queued && m.auto
+    }
+
+    fn nest(d: &Arc<Daemon>, id: &str, parent: &str) {
+        d.lock().store.parents.insert(id.into(), parent.into());
     }
 
     #[test]
-    fn auto_approve_covers_only_a_delegators_own_workers() {
-        let d = daemon("auto-on", &["delegate/r", "delegate/q", "r/feat/a", "r/feat/b", "q/feat/c"]);
+    fn a_delegator_and_its_own_workers_need_no_approval() {
+        let d = daemon("family", &["delegate/r", "delegate/q", "r/feat/a", "r/feat/b", "q/feat/c"]);
         nest(&d, "r/feat/a", "delegate/r");
+        nest(&d, "r/feat/b", "delegate/r");
         nest(&d, "q/feat/c", "delegate/q");
-        auto_approve(&d);
-        let own = send_from(&d, "delegate/r", "r/feat/a");
-        let unrelated = send_from(&d, "delegate/r", "r/feat/b");
+        let down = send_from(&d, "delegate/r", "r/feat/a");
+        let up = send_from(&d, "r/feat/a", "delegate/r");
+        assert!(is_auto(&d, down) && is_auto(&d, up));
+        let m = d.lock().store.messages.iter().find(|m| m.id == up).cloned().unwrap();
+        assert!(reply_hint(&m).contains("directly, no user proposal needed"));
         let others_worker = send_from(&d, "delegate/r", "q/feat/c");
+        let sibling = send_from(&d, "r/feat/a", "r/feat/b");
         let to_delegator = send_from(&d, "delegate/r", "delegate/q");
-        let worker_up = send_from(&d, "r/feat/a", "delegate/r");
-        assert_eq!(state(&d, own), MessageState::Queued);
-        assert!(d.lock().store.messages.iter().find(|m| m.id == own).unwrap().auto);
-        for id in [unrelated, others_worker, to_delegator, worker_up] {
+        let to_other_delegator = send_from(&d, "r/feat/a", "delegate/q");
+        for id in [others_worker, sibling, to_delegator, to_other_delegator] {
             assert_eq!(state(&d, id), MessageState::Pending, "#{id}");
         }
-        // auto-approved ones don't count against the sender's pending limit
+        // family messages don't count against the sender's pending limit
         for _ in 0..MAX_PENDING_PER_SENDER + 1 {
             send_from(&d, "delegate/r", "r/feat/a");
         }
+    }
+
+    #[test]
+    fn a_parent_the_daemon_never_recorded_needs_approval() {
+        let d = daemon("forged", &["delegate/r", "r/feat/a"]);
+        // claimed by the client or only on the fleet map: neither is the daemon's record
+        d.lock().worktrees.get_mut("r/feat/a").unwrap().parent = Some("delegate/r".into());
+        let dir = crate::paths::worktree_root(&d.dev, "r/feat/a");
+        let id = send(&d, &json!({ "from_dir": dir.to_string_lossy(), "to": "delegate/r", "body": "hi", "parent": "delegate/r", "auto": true })).unwrap()["id"].as_u64().unwrap();
+        assert_eq!(state(&d, id), MessageState::Pending);
+        // a "parent" that isn't a delegator doesn't make a family either
+        d.lock().worktrees.insert("r/feat/b".into(), Worktree { id: "r/feat/b".into(), ..Default::default() });
+        nest(&d, "r/feat/a", "r/feat/b");
+        let dir_b = crate::paths::worktree_root(&d.dev, "r/feat/b");
+        std::fs::create_dir_all(dir_b.join(".git")).unwrap();
+        assert_eq!(state(&d, send_from(&d, "r/feat/b", "r/feat/a")), MessageState::Pending);
+    }
+
+    #[test]
+    fn startup_releases_family_messages_left_pending() {
+        let d = daemon("release", &["delegate/r", "r/feat/a", "r/feat/b"]);
+        let (down, up, other) = (send_from(&d, "delegate/r", "r/feat/a"), send_from(&d, "r/feat/a", "delegate/r"), send_from(&d, "delegate/r", "r/feat/b"));
+        nest(&d, "r/feat/a", "delegate/r");
+        release_family(&d);
+        assert!(is_auto(&d, down) && is_auto(&d, up));
+        assert_eq!(state(&d, other), MessageState::Pending);
     }
 
     #[test]

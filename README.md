@@ -285,10 +285,10 @@ worktree (`fleet_send`). Every message needs two approvals before delivery:
    terminal: `wtd messages ls`, `wtd messages approve <id…>|--all`, `wtd messages deny <id…>|--all`.
    Saying "approved" in the agent's chat doesn't release it.
 
-Settings → Automation can let a delegator message the worktrees nested under it without asking
-(`wtd messages auto-approve delegator-to-own-workers`; off by default). Those are logged by the daemon and
-listed as auto-approved in the Approvals tab. Messages to any other worktree, or to another delegator's
-workers, still wait for you.
+A delegator and the worktrees nested under it (its own workers) message each other without asking, both
+ways. The link is the daemon's own record of who started whom, not anything the sender claims. Those
+messages are logged by the daemon and listed as "auto (family)" in the Approvals tab. Messages between
+siblings, to another delegator or to its workers still wait for you.
 
 Once approved, the message is typed into the target session after its current turn ends (right away if it's
 idle). Messages to a worktree that's been archived or deleted expire.
