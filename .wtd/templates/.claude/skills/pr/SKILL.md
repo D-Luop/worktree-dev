@@ -4,7 +4,7 @@ description: >
   Mark a worktree PR-ready and write its PR message. Use when the user is ready to open a pull
   request for this worktree's work, says "/pr", "pr notes", "ready for PR", or "write the PR".
   Checks the branch against the one it merges into, runs the repo's PR guardrails (`wtd preflight`),
-  pushes already-committed local work to origin, marks the worktree `pr` (light-blue 🔹 — sorts just below
+  pushes already-committed local work (to origin, or your fork), marks the worktree `pr` (light-blue 🔹 — sorts just below
   working, above done) by running `agent pr`, then writes a concise PR message to pr-notes.md in the
   worktree root. Does NOT open the pull request, mark the worktree done (that's /done) or run a review
   (only the user runs `wt-review`).
@@ -39,11 +39,13 @@ and stamps the commit when they pass. "no guardrails enabled" means there's noth
 on. If it **fails**, stop here: report what failed and fix it (or ask the user), commit, and run it
 again. Never work around it — `agent pr` re-checks and refuses an unverified commit anyway.
 
-## 3. Push committed work to origin
+## 3. Push committed work
 Push the branch's already-committed commits (a PR needs them on the remote):
 ```
-git push -u origin HEAD
+wtd push
 ```
+It pushes to origin when you have write access. Otherwise it forks origin under your account once (the
+`fork` remote; origin stays upstream) and pushes there, and `wtd draft-pr` then opens the PR from the fork.
 This pushes **only what's already committed** — it does NOT commit or stage anything. If the tree has
 uncommitted changes, leave them (mention it in the report); don't commit on the user's behalf unless
 asked. "Everything up-to-date" is fine. If the push fails (no remote, rejected/non-fast-forward, or a
@@ -76,7 +78,12 @@ Write it for someone who hasn't read the code, and keep it to a handful of lines
 No filler, praise, restating the diff, AI attribution or session links.
 `pr-notes.md` is git-ignored: a scratch file for the PR body, with its own tab in the Changes panel.
 
+If the repo has a `CONTRIBUTING.md` or a PR template (`.github/pull_request_template.md`,
+`.github/PULL_REQUEST_TEMPLATE/`, `docs/`), read it and follow it: its sections, issue reference format,
+changelog entry, DCO sign-off (`git commit -s`). Its rules win over the format above.
+
 ## 6. Report
-Tell the user: whether the push succeeded (and the branch pushed to, e.g. `origin/<branch>`, or
-"nothing to push" / any error + leftover uncommitted changes), the **absolute** path to `pr-notes.md`
+Tell the user: whether the push succeeded (and where, as `wtd push` printed it, or
+"nothing to push" / any error + leftover uncommitted changes), anything the contributing guide needs done
+by hand (sign a CLA, sign off existing commits), the **absolute** path to `pr-notes.md`
 (absolute so it's clickable), and a one-line summary. The worktree now shows light-blue `pr`. Done.

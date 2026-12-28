@@ -6,7 +6,8 @@ const cp = require('child_process');
 const { GitView } = require('./gitview.js');   // the native Worktree Changes tree + diffs
 const pvs = require('./previews.js');
 const { ChangesPanel } = require('./changespanel.js');   // the commits/diff view in the right sidebar
-const { SettingsPanel } = require('./settings.js');   // the WorkTreeDev Settings editor tab
+const { SettingsPanel, wtdStream } = require('./settings.js');   // the WorkTreeDev Settings editor tab
+const ns = require('./newsession.js');   // New Session: pasted tickets and repo URLs
 const { ResourcesPanel } = require('./resources.js'); // per-session CPU / memory / disk editor tab
 const { Boards } = require('./boards.js');   // roster sections from GitHub projects
 const peers = require('./peers.js');
@@ -265,6 +266,7 @@ class DaemonClient {
       this._pending.clear();
       const was = this.running; this.running = false;
       if (was) this.onChange('daemon');
+      if (this.messages.length) { this.messages = []; this.onChange('messages'); }   // the next snapshot brings them back
       clearTimeout(this._retry);
       // a failed open on a missing pipe costs microseconds — no process is spawned
       if (!this._stopped) this._retry = setTimeout(() => this._connect(), 2000);
@@ -313,7 +315,8 @@ class DaemonClient {
         this.groups = m.snapshot.groups || [];
         this.messages = m.snapshot.messages || [];
         this.peers = m.snapshot.peers || [];
-        this.onChange('fleet'); this.onChange('accounts'); this.onChange('metrics'); this.onChange('messages');
+        // one failing listener must not swallow the rest: 'messages' drives the approval cues
+        for (const k of ['messages', 'fleet', 'accounts', 'metrics']) { try { this.onChange(k); } catch (e) { _dbg('snapshot ' + k + ': ' + (e && e.stack || e)); } }
         break;
       case 'upsert': {
         const prev = this.wts.get(m.worktree.id);
@@ -913,22 +916,30 @@ class DevSummaryProvider {
 
   // Agent messages awaiting the user's approval. Nothing reaches the target agent without an Approve
   // click. A toast can be missed (Do Not Disturb, auto-hide), so the status-bar item, the Fleet view
-  // badge and the 💬 on the sender's row stay up until every request is decided.
+  // badge, the 💬 badge on the sender's row and the Changes panel's Approvals tab stay until every
+  // request is decided.
   _pendingMsgs() { return ((this.daemon && this.daemon.messages) || []).filter((m) => m.state === 'pending'); }
 
   _onMessages() {
     this._notifiedMsgs = this._notifiedMsgs || new Set();
     const pending = this._pendingMsgs();
     this._msgCue(pending);
-    for (const m of pending) {
-      if (this._notifiedMsgs.has(m.id)) continue;
-      this._notifiedMsgs.add(m.id);
+    if (this.changes) this.changes.onMessages();
+    const fresh = pending.filter((m) => !this._notifiedMsgs.has(m.id));
+    fresh.forEach((m) => this._notifiedMsgs.add(m.id));
+    if (fresh.length > 1) {   // e.g. on connect: one toast, not a stack of them
+      vscode.window.showInformationMessage('$(comment-discussion) ' + fresh.length + ' agent messages are awaiting your approval', 'Review')
+        .then((ch) => { if (ch === 'Review') this.showApprovals(); });
+      return;
+    }
+    for (const m of fresh) {
       const first = (m.body.split('\n').find((l) => l.trim()) || '').slice(0, 160);
-      vscode.window.showInformationMessage('$(comment-discussion) ' + m.from + ' wants to message ' + m.to + ': “' + first + (m.body.length > first.length ? '…' : '') + '”', 'Approve', 'Edit', 'Deny')
+      vscode.window.showInformationMessage('$(comment-discussion) ' + m.from + ' wants to message ' + m.to + ': “' + first + (m.body.length > first.length ? '…' : '') + '”', 'Approve', 'Edit', 'Deny', 'Open')
         .then((ch) => {
           if (ch === 'Approve') this._decide(m.id, true);
           else if (ch === 'Edit') this._editMessage(m);
           else if (ch === 'Deny') this._decide(m.id, false);
+          else if (ch === 'Open') this.showApprovals(m.from);
         });
     }
   }
@@ -942,6 +953,21 @@ class DevSummaryProvider {
       if (n) this.msgBar.show(); else this.msgBar.hide();
     }
     if (this.view) this.view.badge = n ? { value: n, tooltip: tip } : undefined;
+  }
+
+  // The Approvals tab for `id`'s messages (sent or received); without one, the focused worktree's, or
+  // every worktree's. The quick pick when the Changes panel is turned off.
+  async showApprovals(id) {
+    const pending = this._pendingMsgs();
+    if (!this.changes || !this.changes.enabled()) return this.reviewMessages(id);
+    const involves = (wid) => pending.some((m) => m.from === wid || m.to === wid);
+    const fk = this._focusedWorktreeKey(), focused = fk && fk.replace('\x01', '/');
+    let all = false;
+    if (!id) { id = focused && involves(focused) ? focused : null; all = !id; }
+    if (!id) { const m = pending.find((x) => this.daemon.wts.has(x.from)) || pending.find((x) => this.daemon.wts.has(x.to)); id = m ? (this.daemon.wts.has(m.from) ? m.from : m.to) : focused; }
+    const w = id && this.daemon.wts.get(id);
+    if (!w || !w.slug) return this.reviewMessages();
+    return this.changes.showApprovals(w.slug, w.name, all);
   }
 
   _decide(id, approve, body) {
@@ -1004,8 +1030,6 @@ class DevSummaryProvider {
     if (act.a === 'each') { for (const id of ids) await this.reviewMessage(id); return; }
     return this._decideMany(ids, act.a === 'approve');
   }
-
-  reviewMessagesFrom(worktree) { return this.reviewMessages(worktree); }
 
   // user-defined roster groups (stored by the daemon). Names come from native input boxes.
   async _groupOp(m) {
@@ -1165,6 +1189,11 @@ class DevSummaryProvider {
             setTimeout(() => this._postRoster(), 800);
           });
         });
+      } else if (m.cmd === 'dismissLost' && m.slug && m.name) {
+        wtdRun(['agent', 'stop', m.slug, m.name], { timeout: 15000 }, (e, so, se) => {
+          if (e) vscode.window.showErrorMessage('dismiss failed: ' + ((se || '').trim() || e.message));
+          setTimeout(() => this._postRoster(), 300);
+        });
       } else if (m.cmd === 'newAgent') {
         this.newAgent();
       } else if (m.cmd === 'daemonToggle') {
@@ -1174,7 +1203,7 @@ class DevSummaryProvider {
       } else if (m.cmd && m.cmd.startsWith('group')) {
         this._groupOp(m).catch((e) => vscode.window.showErrorMessage('Group: ' + e.message));
       } else if (m.cmd === 'reviewMessages' && m.worktree) {
-        this.reviewMessagesFrom(m.worktree);
+        this.showApprovals(m.worktree);
       } else if (m.cmd === 'resources') {
         if (this.resources) this.resources.open();
       } else if (m.cmd === 'settings') {
@@ -1329,12 +1358,12 @@ class DevSummaryProvider {
   _daemonRows() {
     const rows = []; const live = new Set();
     const pendingFrom = {};
-    for (const m of this.daemon.messages || []) if (m.state === 'pending') pendingFrom[m.from] = (pendingFrom[m.from] || 0) + 1;
+    for (const m of this.daemon.messages || []) if (m.state === 'pending') for (const k of new Set([m.from, m.to])) pendingFrom[k] = (pendingFrom[k] || 0) + 1;
     for (const w of this.daemon.wts.values()) {
       if (w.kind === 'dev') continue;   // the assistant has its own pinned row
       const slug = w.slug, name = w.name;
       rows.push({ id: w.id, path: w.path || this._wtPath(slug, name), peer: w.peer || '', unreachable: !!w.unreachable, badge: peers.badge(w), group: w.group || null, parent: w.parent || null, slug, name, status: w.status === 'none' ? '' : w.status, dirty: !!(w.git && w.git.dirty), ahead: (w.git && w.git.ahead) || 0,
-                  branch: (w.git && w.git.branch) || '', plan: w.plan_title || '', account: w.account || '', live: !!w.live, kind: w.kind || '', program: w.program || '', platform: w.platform || 'windows', msgPending: pendingFrom[w.id] || 0, limitResetsAt: w.limit_resets_at || 0, resumeAt: w.resume_at || 0, quietFor: quietFor(w), ticket: w.peer ? null : ticketOf(w.path) });
+                  branch: (w.git && w.git.branch) || '', plan: w.plan_title || '', account: w.account || '', live: !!w.live, kind: w.kind || '', program: w.program || '', platform: w.platform || 'windows', msgPending: pendingFrom[w.id] || 0, limitResetsAt: w.limit_resets_at || 0, resumeAt: w.resume_at || 0, lostAt: (!w.live && w.lost_at) || 0, resumedAt: (w.live && w.resumed_at) || 0, quietFor: quietFor(w), ticket: w.peer ? null : ticketOf(w.path) });
       if (w.status === 'hold' && !w.peer) { try { rows[rows.length - 1].since = Math.floor(fs.statSync(path.join(w.path, '.claude-status')).mtimeMs / 1000); } catch {} }
       if (w.live) live.add(slug + '-' + name);
     }
@@ -1572,6 +1601,7 @@ class DevSummaryProvider {
   .row .sub{color:var(--vscode-descriptionForeground);font-size:12px;margin-left:4px;}
   .row .git{flex:none;color:var(--vscode-descriptionForeground);font-size:12px;font-variant-numeric:tabular-nums;display:flex;gap:4px;}
   .ahead{color:var(--vscode-charts-blue,#4aa3ff);} .dirty{color:var(--vscode-charts-yellow,#d2a000);}
+  .badge.lost{background:var(--vscode-inputValidation-warningBackground,#6b5300);color:var(--vscode-foreground);}
   .badge{flex:none;font-size:10px;padding:0 5px;border-radius:8px;line-height:15px;background:var(--vscode-badge-background);color:var(--vscode-badge-foreground);}
   .rb{flex:none;font-size:11px;color:var(--vscode-descriptionForeground);opacity:.85;}
   /* user-defined groups */
@@ -1593,7 +1623,7 @@ class DevSummaryProvider {
   .gempty{font-size:12px;color:var(--vscode-descriptionForeground);padding:2px 0 4px 24px;font-style:italic;}
   .row.dragging{opacity:.4;}
   .row.wt.child{padding-left:20px;}
-  .msgp{flex:none;color:var(--vscode-editorWarning-foreground,#d2a000);padding:2px;border-radius:3px;}
+  .msgp{flex:none;display:inline-flex;align-items:center;gap:2px;color:var(--vscode-editorWarning-foreground,#d2a000);padding:0 3px;border-radius:3px;cursor:pointer;font-size:11px;font-variant-numeric:tabular-nums;}
   .msgp:hover{background:var(--vscode-toolbar-hoverBackground);}
   .wt .pv{flex:none;cursor:pointer;padding:2px;border-radius:3px;opacity:.9;}
   .wt .pv:hover{background:var(--vscode-toolbar-hoverBackground);opacity:1;}
@@ -1608,6 +1638,7 @@ class DevSummaryProvider {
   .row:hover .acts{opacity:1;pointer-events:auto;}
   .row .acts .codicon{padding:3px;border-radius:3px;color:var(--vscode-icon-foreground);}
   .row .acts .codicon:hover{background:var(--vscode-toolbar-hoverBackground);}
+  .row .acts .msgp .codicon{color:inherit;padding:0;background:none;}
   .row .acts .danger:hover{color:var(--vscode-errorForeground);}
   .pins{margin-bottom:2px;}
   .row.pin .st{opacity:.9;} .row.pin:not(.live) .st,.row.pin:not(.live) .nm{opacity:.6;}
@@ -1713,7 +1744,7 @@ class DevSummaryProvider {
         : '<span class="rest">'+ico('circle-outline','dot')+'<span class="t">Stopped</span></span><span class="act">'+ico('play')+'<span class="t">Start</span></span>';
       d.title = daemon.running ? 'Daemon running — click to stop (sessions keep running)' : 'Daemon stopped — click to start (live status, git state, usage)';
     }
-    const n = ros.filter(w=>w.active).length;
+    const n = ros.filter(w=>w.active||w.lostAt).length;
     document.getElementById('activeTxt').textContent = 'Active · '+n;
     document.getElementById('active').classList.toggle('on', activeOnly);
     document.getElementById('filter').classList.toggle('on', statuses.size>0);
@@ -1740,7 +1771,7 @@ class DevSummaryProvider {
   }
 
   function matches(w){
-    if(activeOnly && !w.active) return false;
+    if(activeOnly && !w.active && !w.lostAt) return false;
     if(statuses.size && !statuses.has(w.status||'stopped')) return false;
     if(query){
       const hay=[w.slug,w.name,w.status,w.branch,w.plan,w.account,w.platform].join(' ').toLowerCase();
@@ -1766,22 +1797,27 @@ class DevSummaryProvider {
     const drag = groupsData && canEditGroups;
     const tk = w.ticket;
     const tkIco = !tk ? 'link' : tk.kind==='issue' ? (tk.state==='CLOSED'?'issue-closed':'issue-opened') : (tk.state==='MERGED'?'git-merge':'git-pull-request');
+    // shown in the row and again among the hover actions, which cover the row's right end
+    const msgp = w.msgPending ? '<span class="msgp" title="'+w.msgPending+' message'+(w.msgPending===1?'':'s')+' to or from this agent awaiting your approval — click to review"><i class="codicon codicon-comment-unresolved"></i>'+w.msgPending+'</span>' : '';
     return '<div class="row wt'+(child?' child':'')+(w.active?' live':'')+(w.unread?' unread':'')+(w.current?' current':'')+'" data-id="'+esc(w.id||'')+'" data-slug="'+esc(w.slug)+'" data-name="'+esc(w.name)+'" data-glyph="'+g+'" title="'+esc(tip)+'"'+(drag?' draggable="true"':'')+'>'
       +'<span class="st" style="color:'+s[3]+'">'+ico(s[2])+'</span>'
       +'<span class="nm">'+esc(w.name)+'</span>'+(groupsData&&w.kind!=='delegate'?'<span class="rb" title="repository">'+esc(w.slug.split('@')[0])+'</span>':'')+role+plat+acct
+      +(w.lostAt?'<span class="badge lost" title="Its session ended unexpectedly '+esc(agoTxt(ago(w.lostAt)))+' ago (the daemon went down, or the process was killed). Click to resume the conversation.">session ended — resume</span>':'')
+      +(w.resumedAt?'<span class="badge" title="Resumed '+esc(agoTxt(ago(w.resumedAt)))+' ago, after the daemon restarted">resumed</span>':'')
       +(lim?'<span class="badge" style="color:'+s[3]+'" title="'+esc(lim)+'">'+esc(lim.replace(/^limit · /,''))+'</span>':'')
-      +(w.msgPending?'<i class="codicon codicon-comment-unresolved msgp" title="'+w.msgPending+' message'+(w.msgPending===1?'':'s')+' from this agent awaiting your approval — click to review"></i>':'')
+      +msgp
       +(w.preview?'<i class="codicon codicon-file-media pv" title="Previews: open them in the Changes panel"></i>':'')
       +'<span class="res" data-r="'+esc(w.id||'')+'"></span>'
       +(w.pr?'<i class="codicon codicon-'+(w.merged?'git-merge':w.pr.state==='CLOSED'?'git-pull-request-closed':'git-pull-request')+' prb'+(w.merged?' merged':'')+'" title="PR #'+w.pr.number+' '+esc(w.pr.state.toLowerCase())+': open it on GitHub"></i>':'')
       +(w.since?'<span class="git" title="On hold since '+esc(new Date(w.since*1000).toLocaleString())+'">'+(ago(w.since)>86400?Math.floor(ago(w.since)/86400)+'d':agoTxt(ago(w.since)))+'</span>':'')
       +'<span class="git">'+git+'</span>'
-      +'<span class="acts">'
+      +'<span class="acts">'+msgp
       +'<i class="codicon codicon-'+tkIco+' tkt" title="'+esc(tk?'#'+tk.n+' '+tk.title:'Link an issue or PR…')+'"></i>'
       +(w.active&&!w.unread?'<i class="codicon codicon-mail unr" title="Mark unread"></i>':'')
       +(multiAcct?'<i class="codicon codicon-arrow-swap acc" title="Continue on another account (Claude or Codex)…"></i>':'')
       +(w.status!=='hold'?'<i class="codicon codicon-debug-pause hold" title="Put on hold: ends the session and moves it to Held"></i>':'')
       +(w.active?'<i class="codicon codicon-debug-stop term danger" title="End session (worktree stays)"></i>':'')
+      +(w.lostAt?'<i class="codicon codicon-close dis" title="Dismiss: take it off Active (its conversation can still be resumed)"></i>':'')
       +'<i class="codicon codicon-archive arch" title="Archive"></i>'
       +'<i class="codicon codicon-trash del danger" title="Delete worktree"></i>'
       +'</span></div>';
@@ -1833,7 +1869,7 @@ class DevSummaryProvider {
     }
     const on=(sel,cmd)=>el.querySelectorAll(sel).forEach(x=>x.onclick=(ev)=>{ ev.stopPropagation(); const p=x.closest('.wt'); vsc.postMessage({cmd,slug:p.dataset.slug,name:p.dataset.name}); });
     el.querySelectorAll('.wt').forEach(x=>x.onclick=()=>vsc.postMessage({cmd:'open',slug:x.dataset.slug,name:x.dataset.name,glyph:x.dataset.glyph}));
-    on('.arch','archive'); on('.del','delete'); on('.term','terminate'); on('.unr','markunread'); on('.acc','switchAccount'); on('.tkt','ticket'); on('.pv','preview'); on('.hold','hold'); on('.prb','pr');
+    on('.arch','archive'); on('.del','delete'); on('.term','terminate'); on('.unr','markunread'); on('.acc','switchAccount'); on('.tkt','ticket'); on('.pv','preview'); on('.hold','hold'); on('.prb','pr'); on('.dis','dismissLost');
     el.querySelectorAll('.msgp').forEach(x=>x.onclick=(ev)=>{ ev.stopPropagation(); vsc.postMessage({cmd:'reviewMessages', worktree:x.closest('.wt').dataset.id}); });
     renderRes(); syncSpin(el);
   }
@@ -2081,23 +2117,32 @@ function ticketOf(wtPath) {
 
 const BACK = Symbol('back');
 
-// One wizard step. `items` may be a promise (shown busy until it resolves). Resolves with the chosen
-// item, BACK, or undefined (dismissed).
-function wizardPick({ title, step, total, placeholder, items, active }) {
+// One wizard step. `items` may be a promise (shown busy until it resolves). `pinned(filter)` may return an
+// item (with a `key`) to show on top for what was typed, such as a pasted ticket; its `load` promise
+// resolves to fields to merge in later. Resolves with the chosen item, BACK, or undefined (dismissed).
+function wizardPick({ title, step, total, placeholder, items, active, pinned }) {
   return new Promise((resolve) => {
     const qp = vscode.window.createQuickPick();
     let done = false; const finish = (v) => { if (!done) { done = true; resolve(v); qp.hide(); } };
     Object.assign(qp, { title, step, totalSteps: total, placeholder, matchOnDescription: true, matchOnDetail: true, ignoreFocusOut: true });
     if (step > 1) qp.buttons = [vscode.QuickInputButtons.Back];
-    const setItems = (list) => {
-      qp.items = list;
-      const a = active && list.find(active);
+    let list = [], top = null;
+    const show = () => { qp.items = top ? [top, ...list] : list; if (top) qp.activeItems = [top]; };
+    const setItems = (l) => {
+      list = l; show();
+      const a = !top && active && l.find(active);
       if (a) qp.activeItems = [a];
     };
+    if (pinned) qp.onDidChangeValue((v) => {
+      const it = pinned(v);
+      if ((it && it.key) === (top && top.key)) return;
+      top = it; show();
+      if (it && it.load) it.load.then((more) => { if (more && top === it && !done) { top = Object.assign({}, it, more); show(); } });
+    });
     if (items && typeof items.then === 'function') {
-      qp.busy = true; qp.items = [{ label: '$(loading~spin) Loading…', alwaysShow: true, _loading: true }];
+      qp.busy = true; list = [{ label: '$(loading~spin) Loading…', alwaysShow: true, _loading: true }]; show();
       items.then((l) => { if (!done) { qp.busy = false; setItems(l); } },
-                 (e) => { if (!done) { qp.busy = false; qp.items = [{ label: '$(warning) ' + e.message, alwaysShow: true, _error: true }]; } });
+                 (e) => { if (!done) { qp.busy = false; setItems([{ label: '$(warning) ' + e.message, alwaysShow: true, _error: true }]); } });
     } else setItems(items);
     qp.onDidAccept(() => { const it = qp.selectedItems[0]; if (it && !it._loading && !it._error && it.kind !== vscode.QuickPickItemKind.Separator) finish(it); });
     qp.onDidTriggerButton((b) => { if (b === vscode.QuickInputButtons.Back) finish(BACK); });
@@ -2159,13 +2204,66 @@ function issueMarkdown(item, detail) {
   return lines.join('\n');
 }
 
+// the "Start on o/r#n" item for a pasted issue or PR link; `shows` caches `wtd issues show` per ref
+function ticketPick(text, shows, describe) {
+  const t = ns.parseTicket(text);
+  if (!t) return null;
+  const ref = t.repo + '#' + t.number;
+  if (!shows.has(ref)) shows.set(ref, wtdJson(['issues', 'show', t.repo, String(t.number)]));
+  return { key: ref, label: '$(link) Start on ' + ref, description: describe(t), alwaysShow: true, ticket: t,
+    load: shows.get(ref).then((d) => (d && d.title ? { label: '$(link) Start on ' + ref + ' — ' + d.title } : null),
+      (e) => ({ detail: '$(warning) ' + e.message })) };
+}
+
+async function ticketItem(t, shows) {
+  const ref = t.repo + '#' + t.number;
+  try {
+    const d = await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: 'Loading ' + ref }, () => shows.get(ref));
+    return { kind: 'issue', number: t.number, title: d.title || '', labels: d.labels || [], url: d.url || t.url, repo: t.repo };
+  } catch (e) {
+    shows.delete(ref);
+    vscode.window.showErrorMessage('Couldn’t load ' + ref + ': ' + e.message);
+    return null;
+  }
+}
+
+// Add a repo without leaving New Session: clone `src` ({url, name, github}), or ask for a URL first, or
+// (`local`) create an empty one. → the new slug | BACK (failed or backed out) | undefined (dismissed)
+async function addRepoInline(T, repos, { src, local } = {}) {
+  const taken = repos.map((r) => r.slug);
+  for (;;) {
+    let source = src;
+    if (!source && !local) {
+      const v = await wizardInput({ title: T, step: 2, total: 4, value: '', prompt: 'A GitHub URL, owner/repo, or any git URL to clone',
+        validate: (x) => (ns.parseRepoSource(x) ? null : 'Enter a git URL or owner/repo') });
+      if (!v || v === BACK) return v;
+      source = ns.parseRepoSource(v);
+    }
+    const slug = await wizardInput({ title: T, step: 2, total: 4, value: local ? '' : ns.proposeSlug(source.name, taken),
+      prompt: local ? 'Name for the new local repo' : 'Name for ' + (source.github || source.url) + ' in WorkTreeDev',
+      validate: (x) => ns.validSlug(x, taken) });
+    if (slug === BACK) { if (src || local) return BACK; continue; }
+    if (!slug) return undefined;
+    const args = local ? ['repo', 'add', '--new', slug] : ['repo', 'add', slug, source.url];
+    try {
+      await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: local ? 'Creating ' + slug : 'Cloning ' + (source.github || source.url) },
+        (prog) => wtdStream(wtdExe(), args, (line) => prog.report({ message: line })));
+      return slug;
+    } catch (e) {
+      vscode.window.showErrorMessage('Couldn’t add ' + slug + ': ' + e.message);
+      return BACK;
+    }
+  }
+}
+
 async function newSessionWizard(dev) {
   const T = 'New Session';
   const usage = new Map(((dev.daemon && dev.daemon.accounts) || []).map((a) => [a.name, a]));
   const accountsP = wtdJson(['account', 'ls']);
-  const reposP = wtdJson(['repo', 'ls']);
+  let reposP = wtdJson(['repo', 'ls']);
   const platformsP = wtdJson(['platforms']).catch(() => []);
   const platformCfgP = wtdJson(['config', 'platform']).catch(() => ({}));
+  const shows = new Map();
   const st = { step: 1 };
   for (;;) {
     if (st.step === 1) {
@@ -2194,12 +2292,26 @@ async function newSessionWizard(dev) {
         detail: r.worktrees + ' worktree' + (r.worktrees === 1 ? '' : 's') + (r.default_branch ? ' · ' + r.default_branch : ''), repo: r }));
       items.push({ label: '', kind: vscode.QuickPickItemKind.Separator },
         { label: '$(lightbulb) Planning agent', description: 'no repo yet — scope a new app', plan: true },
-        { label: '$(add) Add a repository…', description: 'opens Settings', add: true });
-      const it = await wizardPick({ title: T, step: 2, total: 4, placeholder: 'Which repository?', items,
-        active: (i) => st.repo && i.repo && i.repo.slug === st.repo.slug });
+        { label: '$(add) Add a repository…', description: 'clone from GitHub or any git URL', add: true },
+        { label: '$(new-folder) New local repo…', description: 'empty, no remote', local: true },
+        { label: '$(gear) Manage repositories in Settings', settings: true });
+      const it = await wizardPick({ title: T, step: 2, total: 4, placeholder: 'Which repository? Or paste an issue or PR link', items,
+        active: (i) => st.repo && i.repo && i.repo.slug === st.repo.slug,
+        pinned: (v) => ticketPick(v, shows, (t) => { const r = ns.repoFor(repos, t.repo); return r ? r.slug : 'clones ' + t.repo + ' first'; }) });
       if (!it) return; if (it === BACK) { st.step = 1; continue; }
-      if (it.add) { dev._openSettings && dev._openSettings(); return; }
-      st.plan = !!it.plan; st.repo = it.repo || null; st.item = null; st.platform = null; st.peer = null;
+      if (it.settings) { dev._openSettings && dev._openSettings(); return; }
+      const item = it.ticket ? await ticketItem(it.ticket, shows) : null;
+      if (it.ticket && !item) continue;
+      let repo = it.repo || (it.ticket && ns.repoFor(repos, it.ticket.repo)) || null;
+      if (it.add || it.local || (it.ticket && !repo)) {
+        const slug = await addRepoInline(T, repos, { src: it.ticket && ns.parseRepoSource(it.ticket.repo), local: it.local });
+        if (!slug) return; if (slug === BACK) continue;
+        reposP = wtdJson(['repo', 'ls']);
+        repo = (await reposP.catch(() => [])).find((r) => r.slug === slug);
+        if (!repo) { vscode.window.showErrorMessage('Added ' + slug + ', but it isn’t listed by `wtd repo ls`.'); continue; }
+      }
+      st.plan = !!it.plan; st.repo = repo; st.item = item; st.pasted = !!item; st.platform = null; st.peer = null;
+      if (item) st.branch = null;
       if (!st.plan) {
         const p = await pickPlatform(st.repo, platformsP, platformCfgP);
         if (!p) return; if (p === BACK) continue;
@@ -2210,7 +2322,7 @@ async function newSessionWizard(dev) {
           st.peer = p.peer; st.account = there.account;
         }
       }
-      st.step = st.plan ? 4 : 3; continue;
+      st.step = st.plan || st.item ? 4 : 3; continue;
     }
     if (st.step === 3) {
       const slug = st.repo.slug;
@@ -2233,9 +2345,15 @@ async function newSessionWizard(dev) {
         }));
         return [...base, { label: where + ' (' + list.length + ')', kind: vscode.QuickPickItemKind.Separator }, ...list];
       }, (e) => [...base, { label: '', kind: vscode.QuickPickItemKind.Separator }, { label: '$(warning) Couldn’t load issues', detail: e.message, settings: true }]);
-      const it = await wizardPick({ title: T, step: 3, total: 4, placeholder: 'What will this session work on? (type to search issues)', items: loaded });
+      const it = await wizardPick({ title: T, step: 3, total: 4, placeholder: 'What will this session work on? (type to search issues, or paste a link)', items: loaded,
+        pinned: (v) => ticketPick(v, shows, (t) => (ns.repoFor([st.repo], t.repo) ? slug : 'in ' + slug)) });
       if (!it) return; if (it === BACK) { st.step = 2; continue; }
       if (it.settings) { dev._openSettings && dev._openSettings(); return; }
+      if (it.ticket) {
+        const item = await ticketItem(it.ticket, shows);
+        if (!item) continue;
+        st.item = item; st.delegate = false; st.existing = false; st.branch = null; st.step = 4; continue;
+      }
       st.delegate = !!it.delegate;
       if (st.delegate) { st.item = null; st.branch = slug; st.existing = false; st.step = 5; continue; }
       if (it.existing) {
@@ -2255,7 +2373,7 @@ async function newSessionWizard(dev) {
           if (dev.daemon && dev.daemon.wts.has(id)) return { message: 'A worktree with this name exists — Enter opens it', severity: vscode.InputBoxValidationSeverity.Warning };
           return null;
         } });
-      if (!v) return; if (v === BACK) { st.step = st.plan ? 2 : 3; continue; }
+      if (!v) return; if (v === BACK) { st.step = st.plan || st.pasted ? 2 : 3; continue; }
       st.branch = v; st.step = 5; continue;
     }
     if (st.step === 5) {
@@ -2455,8 +2573,11 @@ function activate(context) {
   reg('claudeStatus.docsNew', () => docsNew());
   reg('claudeStatus.openTerminal', () => dev.openOrFocusTerminal());
   reg('claudeStatus.reviewMessages', () => dev.reviewMessages());
-  dev.msgBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 1000);
-  dev.msgBar.command = 'claudeStatus.reviewMessages';
+  reg('claudeStatus.showApprovals', () => dev.showApprovals());
+  // its own id: without one it shares the extension's single show/hide entry in the status bar's menu
+  dev.msgBar = vscode.window.createStatusBarItem('claudeStatus.messages', vscode.StatusBarAlignment.Left, 1000);
+  dev.msgBar.name = 'WorkTreeDev: agent messages awaiting approval';
+  dev.msgBar.command = 'claudeStatus.showApprovals';
   dev.msgBar.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
   context.subscriptions.push(dev.msgBar);
   dev._msgCue();

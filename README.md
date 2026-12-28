@@ -124,13 +124,19 @@ extension's:
 *WorkTreeDev: New Session*:
 
 1. Pick the account, showing live usage for Claude and Codex.
-2. Pick the repo.
+2. Pick the repo, or paste an issue or PR link (`https://github.com/owner/repo/issues/123`, `/pull/123`
+   or `owner/repo#123`) and choose *Start on owner/repo#123*. That skips step 3. If WorkTreeDev doesn't
+   have the repo yet, it clones it first under a name you can edit. *Add a repository…* clones a GitHub
+   URL, `owner/repo` or any git URL from here, and *New local repo…* makes an empty one, so you don't
+   need Settings.
 3. Pick an issue from the repo's GitHub Issues or from its Project board (yours first), or start a
-   blank session or an existing branch.
-4. Name the branch.
+   blank session or an existing branch. You can paste an issue or PR link here too, even one from
+   another repo.
+4. Name the branch. For an issue it's proposed as `fix/123-…`, `docs/123-…` or `feat/123-…` from its
+   labels.
 
-The chosen issue is seeded into the worktree's `CLAUDE.md`. If the repo's Project source names a
-"started" column, the card moves there.
+The chosen issue is seeded into the worktree's `CLAUDE.md` and linked as its ticket. If the repo's
+Project source names a "started" column, the card moves there.
 
 **The Changes panel** is in VS Code's right sidebar, next to the focused session's Claude chat, and shows
 its commits and diff:
@@ -191,7 +197,7 @@ straight off the clone. Registered repos keep working alongside it; a registered
 clone with the same name.
 
 **Linked ticket on disk:** a worktree can be linked to a GitHub issue or PR. New Session links the
-issue you pick; the roster's ticket button links anything else, and the PR for the worktree's branch
+issue you pick or paste; the roster's ticket button links anything else, and the PR for the worktree's branch
 is found automatically. The linked item is written to `.claude-ticket.md` in the worktree:
 
 - its description and comments
@@ -278,9 +284,17 @@ WSL are not read for commits by a Windows daemon.
 worktree (`fleet_send`). Every message needs two approvals before delivery:
 
 1. The sending agent asks you in its chat.
-2. You **Approve / Edit / Deny** it in VS Code: the notification, the "awaiting approval" status-bar item, or
-   the 💬 on the sender's roster row. **WorkTreeDev: Review Agent Messages** lists every pending request
-   for bulk approve/deny. Saying "approved" in the agent's chat doesn't release it.
+2. You **Approve / Edit / Deny** it: the "awaiting approval" status-bar item, the 💬 badge (with a count) on
+   the sender's and the target's roster rows, and the notification all open the **Approvals** tab in the
+   Changes panel, which shows each message in full, with Approve all / Deny all and a switch to every
+   worktree's messages. **WorkTreeDev: Review Agent Messages** is the same as a quick pick. From your own
+   terminal: `wtd messages ls`, `wtd messages approve <id…>|--all`, `wtd messages deny <id…>|--all`.
+   Saying "approved" in the agent's chat doesn't release it.
+
+A delegator and the worktrees nested under it (its own workers) message each other without asking, both
+ways. The link is the daemon's own record of who started whom, not anything the sender claims. Those
+messages are logged by the daemon and listed as "auto (family)" in the Approvals tab. Messages between
+siblings, to another delegator or to its workers still wait for you.
 
 Once approved, the message is typed into the target session after its current turn ends (right away if it's
 idle). Messages to a worktree that's been archived or deleted expire.
@@ -298,6 +312,7 @@ On Windows: `wtd help`. Each command below also works as a bare name through its
 | `agent list [--repo <r>] [--status <s>] [--json]` · `agent show <slug> <name>` | Every worktree and what it's doing · one in detail: changes, ticket, plan and next step. |
 | `agent tail <slug> <name> [n]` | The last `n` messages of that session's conversation, whichever account it ran on. |
 | `agent send <slug> <name> <text…>\|--file <p>` | Type instructions into that session once its turn ends. Run by an agent, it needs your approval (see Agent messaging). |
+| `wtd messages [ls] [--json]` · `approve <id…>\|--all` · `deny <id…>\|--all` | Agent messages awaiting your approval: list them, deliver them or drop them. Refuses to run from an agent's shell. |
 | `agent <slug> <name> --detach --prompt <text>\|--prompt-file <p>` | Start one in the background with instructions. When an agent does it, VS Code tells you and offers to open it. |
 | `agent fresh [<slug> <name>] [--account <a>]` | A new conversation in the same worktree, starting from its plan. |
 | `agent stop <slug> <name>` · `agent rm <slug> <name> [--branch] [--force] [-y]` | End a session but keep the worktree · remove the worktree (and the branch with `--branch`). |
@@ -314,7 +329,8 @@ On Windows: `wtd help`. Each command below also works as a bare name through its
 | `review --repo [<slug>[@<branch>] \| <slug> <name>] [--no-verify] [--model <m>] [--account <a>]` | Audit a whole repo instead of a diff: duplication, security, bugs. Without a name, the worktree you're in. A repo's reports go to `.wtd/state/repo-reviews/<slug>/`. |
 | `term [<lines>\|all]` | What you last ran in this worktree's shell, for its agent to read. |
 | `wtd reset-worktree [--yes]` | Empty a scratch worktree (`worktrees/scratch/<name>`). Lists what would go; `--yes` deletes it. Refuses anywhere else. |
-| `wtd draft-pr [--dry-run]` | Open this branch's draft PR on GitHub from `pr-notes.md`, or update the open draft. |
+| `wtd push` | Push this branch. To origin when you have write access; otherwise it forks origin under your account once (the `fork` remote, origin stays upstream) and pushes there. `/push`, `/pr`, `/ir` and `/done` push with it. |
+| `wtd draft-pr [--dry-run]` | Open this branch's draft PR on GitHub from `pr-notes.md`, or update the open draft. From a fork it opens `you:branch` against origin, with maintainer edits allowed. |
 | `ask <slug>[@<branch>] [question]` | Ask an expert about a repo. It is read-only, cites `file:line`, and won't guess. With no question it is interactive. |
 | `ref add\|sync\|rm\|ls …` | Read-only reference checkouts under `refs/`. |
 | `account ls\|add\|login\|rm\|use\|usage\|switch …` | Claude and Codex logins, role defaults, live usage, moving a session to another account. |
@@ -350,7 +366,7 @@ On Windows: `wtd help`. Each command below also works as a bare name through its
 - `/wt-review`: review the worktree and triage the findings
 - `/docs`: write a document, proposal, report or tracker on the local docs site
 - `/close`
-- `/push`
+- `/push`: push, to your fork when you can't push to origin
 - `/blueprint`: plan
 - `/preview`: text to read or copy out, as a tab in the Changes panel
 

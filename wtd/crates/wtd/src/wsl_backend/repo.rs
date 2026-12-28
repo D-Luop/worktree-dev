@@ -151,7 +151,7 @@ echo main
 "#;
 
 /// args: worktree. Files git tracks under the preset targets (`custom::apply` never overwrites them).
-pub const TRACKED: &str = r#"git -C "$1" ls-files -- .claude .agents AGENTS.override.md 2>/dev/null || true"#;
+pub const TRACKED: &str = r#"git -C "$1" ls-files -- .claude .agents AGENTS.override.md CLAUDE.md 2>/dev/null || true"#;
 
 /// The remote a distro clone should use: the repo's origin (a Windows path becomes its `/mnt` form).
 pub fn remote_for(url: &str) -> Result<String> {

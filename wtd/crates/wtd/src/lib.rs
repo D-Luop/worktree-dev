@@ -29,6 +29,7 @@ pub mod issues;
 pub mod limit;
 pub mod linked;
 pub mod mcp;
+pub mod messages;
 pub mod new;
 pub mod nudge;
 pub mod paths;
@@ -75,6 +76,10 @@ Worktrees & sessions (also on PATH as plain `agent`, `archive`, … via ~/.local
   wtd agent tail <slug> <name> [n]   the last n messages of that session's conversation
   wtd agent send <slug> <name> <text…>|--file p
                                      type instructions into it (sent by an agent, you approve it first)
+  wtd messages [ls] [--json] | approve <id…>|--all | deny <id…>|--all
+                                     agent messages awaiting your approval: list, approve, deny
+  wtd messages auto-approve [off|delegator-to-own-workers]
+                                     what is approved without asking (off by default)
   wtd agent fresh [<slug> <name>]    a new conversation in the same worktree, starting from its plan
   wtd new [<slug>] [--in terminal|zed]
                                      New Session wizard in the console (repo → branch)
@@ -91,6 +96,7 @@ Worktrees & sessions (also on PATH as plain `agent`, `archive`, … via ~/.local
   wtd preview <file.html> [label]    stage an HTML mockup as a Changes-panel tab
   wtd term [n|all]                   what you last ran in this worktree's shell, for its agent to read
   wtd reset-worktree [--yes]         empty this scratch worktree (lists first; refuses elsewhere)
+  wtd push                           push this branch: to origin if you may, else to your fork (made once)
   wtd draft-pr [--dry-run]           open or update a draft PR from pr-notes.md
   wtd docs new|ls|open|url|serve …   documents, proposals and trackers on a local site (<dev>/docs)
   wtd daylog [today|yesterday|<date>|week] [--owner o] [--json]
@@ -203,6 +209,7 @@ fn dispatch(cmd: &str, rest: &[String]) -> Result<i32> {
         "ls" => ls_cmd(rest.iter().any(|a| a == "--json")),
         "top" => top::main(rest),
         "agent" => agent::main(rest),
+        "messages" => messages::main(rest),
         "archive" => agent::archive_main(rest),
         "close" => agent::close_main(),
         "assistant" => agent::assistant_main(rest),
@@ -219,6 +226,7 @@ fn dispatch(cmd: &str, rest: &[String]) -> Result<i32> {
         "term" => term::main(rest),
         "reset-worktree" => reset::main(rest),
         "draft-pr" => pr::draft_main(rest),
+        "push" => pr::push_main(rest),
         "docs" => docs::main(rest),
         "daylog" => daylog::main(rest),
         "automation" => automation::main(rest),

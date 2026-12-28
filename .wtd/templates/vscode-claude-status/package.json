@@ -52,6 +52,12 @@
         "icon": "$(hubot)"
       },
       {
+        "command": "claudeStatus.showApprovals",
+        "title": "Show Agent Messages Awaiting Approval (Approvals tab)",
+        "category": "WorkTreeDev",
+        "icon": "$(comment-discussion)"
+      },
+      {
         "command": "claudeStatus.reviewMessages",
         "title": "Review Agent Messages Awaiting Approval",
         "category": "WorkTreeDev",

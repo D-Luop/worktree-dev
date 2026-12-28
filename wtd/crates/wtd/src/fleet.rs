@@ -53,7 +53,7 @@ fn now() -> i64 {
 }
 
 /// `45s` · `12m` · `3h` · `4d`, or `-` when unknown.
-fn age(secs: Option<i64>) -> String {
+pub(crate) fn age(secs: Option<i64>) -> String {
     match secs {
         None => "-".into(),
         Some(s) if s < 60 => format!("{}s", s.max(0)),
@@ -320,11 +320,12 @@ pub fn send(dev: &Path, id: &str, body: &str) -> Result<String> {
     };
     let r = c.request(method::MESSAGE_SEND, params)?;
     Ok(match r["state"].as_str() {
+        _ if r["auto"] == true => format!("message #{} to {id} was approved automatically (delegator to its own worker): it goes in when that session's turn ends", r["id"]),
         Some("delivered") => format!("sent to {id}"),
         Some("queued") if split_peer(id).is_some() => format!("queued for {id}: it goes over as soon as {} is connected, and in once its session is open and its turn has ended", split_peer(id).unwrap().0),
         Some("queued") if r["live"] == true => format!("queued for {id}: it goes in when the current turn ends"),
         Some("queued") => format!("queued for {id}, which isn't running: it goes in once the session is open (agent {})", id.replacen('/', " ", 1)),
-        _ => format!("message #{} to {id} waits for the user's approval in VS Code (the notification, or the \"awaiting approval\" item in the status bar). Tell them; approving in chat doesn't release it.", r["id"]),
+        _ => format!("message #{} to {id} waits for the user's approval in VS Code (the \"awaiting approval\" item in the status bar, the 💬 on the row, or the Approvals tab in the Changes panel) or `wtd messages approve {}`. Tell them; approving in chat doesn't release it.", r["id"], r["id"]),
     })
 }
 
@@ -342,15 +343,10 @@ pub fn send_main(args: &[String]) -> Result<i32> {
     Ok(0)
 }
 
-/// Must a prompt for `id` go through [`send`] rather than on the new process's command line? A session
-/// that is already open would drop it; and for a conversation another agent started, it is a message to
-/// that agent.
-pub fn is_message(dev: &Path, id: &str) -> bool {
-    let live = Client::connect().ok().flatten().and_then(|mut c| c.request(method::FLEET_GET, json!({ "id": id })).ok()).is_some_and(|w| w["live"] == true);
-    let Some((slug, name)) = id.split_once('/') else { return live };
-    let key = wt::session_key(&wt::session_name(slug, name));
-    let started = || [key.clone(), format!("{key}.codex")].iter().any(|k| wt::read_state(dev, "session-ids", k).is_some());
-    live || (started() && caller().is_some())
+/// Is `id`'s session open? Then a prompt for it must go through [`send`]: the open session would drop one
+/// on a new process's command line.
+pub fn is_live(id: &str) -> bool {
+    Client::connect().ok().flatten().and_then(|mut c| c.request(method::FLEET_GET, json!({ "id": id })).ok()).is_some_and(|w| w["live"] == true)
 }
 
 // --- fresh ------------------------------------------------------------------------------------------
