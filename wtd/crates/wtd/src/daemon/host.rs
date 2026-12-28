@@ -163,7 +163,7 @@ fn exited(d: &Arc<Daemon>, id: u64, wt: &str, code: i32) {
         let _ = statusfile::write(&d.dev, wt, &root, old, new);
     }
     let mut inner = d.lock();
-    super::revive::ended(&d.dev, &mut inner, wt, code);
+    super::revive::ended(&d.dev, &mut inner, wt, code, super::revive::with_the_system(code));
     inner.sessions.remove(&id);
     if let Some(mut w) = inner.worktrees.get(wt).cloned() {
         w.status = new.status;

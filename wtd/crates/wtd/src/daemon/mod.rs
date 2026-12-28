@@ -336,15 +336,17 @@ async fn serve(dev: PathBuf) -> Result<()> {
     let mut listener = ipc::Listener::bind().context("another wtd daemon is already running")?;
 
     health::install_panic_hook();
-    let crashed = health::previous_crash(&dev);
+    let unclean = health::previous_exit(&dev, sys::boot_time());
     let (tx, _) = broadcast::channel(PUSH_BACKLOG);
     let mut inner = Inner { store: store::Store::load(&dev), ..Default::default() };
     inner.revive.book = revive::Book::load(&dev);
     let revive = !inner.revive.book.hosted.is_empty();
     let d = Arc::new(Daemon { dev: dev.clone(), inner: Mutex::new(inner), tx, next_conn: AtomicU64::new(1), watchers: Mutex::new(HashMap::new()), updates: Default::default(), platforms: Default::default(), metrics_wake: Notify::new(), disk_wake: Notify::new(), docs_port: crate::docs::start(&dev).await, peers: Default::default(), health: Default::default() });
     eprintln!("[{}] wtd daemon {} up: pid {}, dev {}", now(), env!("CARGO_PKG_VERSION"), std::process::id(), dev.display());
-    if let Some(at) = crashed {
-        eprintln!("[{}] the previous daemon ended without shutting down (last alive {}s earlier)", now(), now() - at);
+    match &unclean {
+        Some(u) if u.rebooted => eprintln!("[{}] the machine restarted since the previous daemon (last alive {}s earlier)", now(), now() - u.last_beat),
+        Some(u) => eprintln!("[{}] the previous daemon ended without shutting down (last alive {}s earlier)", now(), now() - u.last_beat),
+        None => {}
     }
 
     resume::reload(&d);
@@ -363,7 +365,7 @@ async fn serve(dev: PathBuf) -> Result<()> {
     tokio::spawn(daylog_loop(d.clone()));
     tokio::spawn(health::run(d.clone()));
     if revive {
-        tokio::spawn(revive::run(d.clone(), crashed.unwrap_or_else(now)));
+        tokio::spawn(revive::run(d.clone(), unclean.map_or_else(now, |u| u.last_beat)));
     }
     // a test daemon (own pipe) must not start the real tray
     if std::env::var_os("WTD_PIPE").is_none() {

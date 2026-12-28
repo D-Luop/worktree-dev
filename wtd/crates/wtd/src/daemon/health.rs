@@ -64,16 +64,28 @@ fn shed(mb: u64, was: bool) -> bool {
     }
 }
 
-/// The previous daemon died without a clean exit if its heartbeat is still there: record the crash for
-/// the tray. Returns when it last beat (unix seconds), or None after a clean exit (or a first start).
-pub fn previous_crash(dev: &Path) -> Option<i64> {
+/// How the previous daemon ended, when it didn't exit cleanly.
+#[derive(Debug, PartialEq)]
+pub struct Unclean {
+    /// Its last heartbeat, unix seconds.
+    pub last_beat: i64,
+    /// It went down with the machine (logoff, shutdown, power loss), not by itself.
+    pub rebooted: bool,
+}
+
+/// The previous daemon ended without a clean exit if its heartbeat is still there. A crash (it last
+/// beat after this boot) is recorded for the tray. None after a clean exit, or on a first start.
+pub fn previous_exit(dev: &Path, booted_at: i64) -> Option<Unclean> {
     let beat = std::fs::read_to_string(alive_file(dev)).ok()?;
     let last_beat = beat.split_whitespace().nth(1).and_then(|t| t.parse().ok()).unwrap_or(0);
-    let tail = log_tail(&paths::state_dir(dev).join("daemon.log"));
-    let c = Crash { ts: now(), last_beat, tail };
-    let _ = std::fs::write(crash_file(dev), serde_json::to_string_pretty(&c).unwrap_or_default());
+    let rebooted = last_beat < booted_at;
+    if !rebooted {
+        let tail = log_tail(&paths::state_dir(dev).join("daemon.log"));
+        let c = Crash { ts: now(), last_beat, tail };
+        let _ = std::fs::write(crash_file(dev), serde_json::to_string_pretty(&c).unwrap_or_default());
+    }
     let _ = std::fs::remove_file(alive_file(dev));
-    Some(last_beat)
+    Some(Unclean { last_beat, rebooted })
 }
 
 fn log_tail(log: &Path) -> Vec<String> {
@@ -151,18 +163,22 @@ mod tests {
         let t = std::env::temp_dir().join(format!("wtd-health-{}", std::process::id()));
         let state = paths::state_dir(&t);
         std::fs::create_dir_all(&state).unwrap();
-        assert_eq!(previous_crash(&t), None, "first start");
+        assert_eq!(previous_exit(&t, 0), None, "first start");
         let log: String = (0..30).map(|i| format!("line {i}\n")).collect::<String>() + "memory allocation of 1048576 bytes failed\n";
         std::fs::write(state.join("daemon.log"), log).unwrap();
         beat(&t, 42);
-        assert!(previous_crash(&t).is_some_and(|ts| ts > 0));
+        assert!(previous_exit(&t, 0).is_some_and(|u| u.last_beat > 0 && !u.rebooted));
         let c: Crash = serde_json::from_str(&std::fs::read_to_string(crash_file(&t)).unwrap()).unwrap();
         assert_eq!(c.tail.len(), TAIL_LINES);
         assert_eq!(c.tail.last().unwrap(), "memory allocation of 1048576 bytes failed");
-        assert_eq!(previous_crash(&t), None, "found once");
+        assert_eq!(previous_exit(&t, 0), None, "found once");
         beat(&t, 1);
         clean_exit(&t);
-        assert_eq!(previous_crash(&t), None, "a clean exit is no crash");
+        assert_eq!(previous_exit(&t, 0), None, "a clean exit is no crash");
+        std::fs::remove_file(crash_file(&t)).unwrap();
+        beat(&t, 1);
+        assert!(previous_exit(&t, now() + 60).is_some_and(|u| u.rebooted), "beat before this boot");
+        assert!(!crash_file(&t).exists(), "a reboot is no crash");
         std::fs::remove_dir_all(&t).ok();
     }
 }

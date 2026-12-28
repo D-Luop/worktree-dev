@@ -1,6 +1,7 @@
 //! Hosted sessions survive a daemon restart. Each agent session the daemon hosts is booked in
 //! `state/hosted.json`; it leaves the book when it ends while the daemon runs. So whatever is still
-//! booked at the next start ended with the daemon (a crash, or a restart from the tray), and is hosted
+//! booked at the next start ended with the daemon (a crash, a restart from the tray, or a logoff or
+//! reboot, which ends the sessions just before the daemon), and is hosted
 //! again through `wtd agent … --detach`, which resumes its conversation (`--resume <id>`, or
 //! `codex resume --last`). A plain `wtd daemon stop` empties the book first.
 //!
@@ -25,6 +26,13 @@ const MAX_ATTEMPTS: u32 = 3;
 const STABLE: i64 = 600;
 const SETTLE: Duration = Duration::from_secs(2);
 const STAGGER: Duration = Duration::from_secs(2);
+/// The exit code Windows gives the processes it ends at logoff or shutdown (DBG_TERMINATE_PROCESS).
+const ENDED_AT_LOGOFF: u32 = 0x4001_0004;
+
+/// A session that ended this way went down with the machine, not by itself.
+pub(super) fn with_the_system(code: i32) -> bool {
+    code as u32 == ENDED_AT_LOGOFF || sys::system_shutting_down()
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
@@ -156,9 +164,14 @@ pub(super) fn stopping(dev: &Path, inner: &mut Inner, id: &str) {
     }
 }
 
-/// A hosted session ended while the daemon runs.
-pub(super) fn ended(dev: &Path, inner: &mut Inner, id: &str, code: i32) {
+/// A hosted session ended while the daemon runs. `system`: the machine is logging off or shutting
+/// down, and the daemon goes next: the session stays booked, to come back at the next logon.
+pub(super) fn ended(dev: &Path, inner: &mut Inner, id: &str, code: i32, system: bool) {
     let s = &mut inner.revive;
+    if system && !s.closing {
+        eprintln!("[{}] the system is logging off or shutting down: hosted sessions will resume at the next start", now());
+        s.closing = true;
+    }
     if s.closing {
         return;
     }
@@ -275,9 +288,9 @@ mod tests {
         assert_eq!((b.hosted["r/a"].account.as_str(), b.hosted["r/b"].program.as_str()), ("work", "codex"));
 
         stopping(&t, &mut inner, "r/a");
-        ended(&t, &mut inner, "r/a", 1);
-        ended(&t, &mut inner, "r/b", 0);
-        ended(&t, &mut inner, "r/c", -1073741819);
+        ended(&t, &mut inner, "r/a", 1, false);
+        ended(&t, &mut inner, "r/b", 0, false);
+        ended(&t, &mut inner, "r/c", -1073741819, false);
         let b = Book::load(&t);
         assert!(b.hosted.is_empty());
         assert_eq!(b.lost.keys().collect::<Vec<_>>(), ["r/c"], "only the one nobody ended");
@@ -286,11 +299,26 @@ mod tests {
         assert!(Book::load(&t).lost.is_empty(), "reopened");
 
         closing(&t, &mut inner, true);
-        ended(&t, &mut inner, "r/c", 1);
+        ended(&t, &mut inner, "r/c", 1, false);
         assert_eq!(Book::load(&t).hosted.keys().collect::<Vec<_>>(), ["r/c"], "a restart keeps it");
         inner.revive.closing = false;
         closing(&t, &mut inner, false);
         assert!(Book::load(&t).hosted.is_empty(), "a stop doesn't");
+        std::fs::remove_dir_all(&t).ok();
+    }
+
+    #[test]
+    fn a_logoff_keeps_the_sessions_booked() {
+        let t = std::env::temp_dir().join(format!("wtd-revive-off-{}", std::process::id()));
+        let mut inner = Inner::default();
+        hosted(&t, &mut inner, "r/a", "agent", None, None);
+        hosted(&t, &mut inner, "r/b", "agent", None, None);
+        assert!(with_the_system(1073807364));
+        ended(&t, &mut inner, "r/a", 1073807364, true);
+        ended(&t, &mut inner, "r/b", 1, false); // later ones too: the daemon is going down
+        let b = Book::load(&t);
+        assert_eq!(b.hosted.keys().collect::<Vec<_>>(), ["r/a", "r/b"]);
+        assert!(b.lost.is_empty());
         std::fs::remove_dir_all(&t).ok();
     }
 
