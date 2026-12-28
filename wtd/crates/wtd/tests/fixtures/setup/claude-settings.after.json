@@ -116,6 +116,17 @@
           }
         ]
       }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "D:/dev/worktree-dev/.wtd/bin/wtd.exe hook session-start"
+          }
+        ]
+      }
     ]
   },
   "permissions": {

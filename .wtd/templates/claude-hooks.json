@@ -60,6 +60,17 @@
         ]
       }
     ],
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "__DEV__/.wtd/hooks/wt-status.sh session-start"
+          }
+        ]
+      }
+    ],
     "PreToolUse": [
       {
         "matcher": "*",
