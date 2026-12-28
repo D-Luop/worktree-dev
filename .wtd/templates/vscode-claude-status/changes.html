@@ -144,6 +144,25 @@
   #fb { flex: 1; min-height: 0; overflow: auto; font-family: var(--mono); font-size: var(--monosize); line-height: 1.45; }
   #pv { flex: 1; min-height: 0; width: 100%; border: 0; background: transparent; display: block; }
 
+  /* ---------- Approvals: agent messages waiting for the user's decision ---------- */
+  #ap { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  #ap[hidden] { display: none; }
+  #apList { flex: 1; min-height: 0; overflow: auto; padding: 8px 12px 16px; font-family: var(--vscode-font-family); }
+  .tab .n { background: var(--vscode-badge-background); color: var(--vscode-badge-foreground); border-radius: 8px; padding: 0 5px; font-size: 10px; line-height: 15px; }
+  .tab.warn .codicon { color: var(--vscode-editorWarning-foreground, #d2a000); }
+  .am { border: 1px solid var(--border); border-radius: 4px; margin: 8px 0; background: var(--bg); }
+  .am .ah { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-bottom: 1px solid var(--border); font-size: 12px; background: var(--hdr-bg); flex-wrap: wrap; }
+  .am .ah .who { font-weight: 600; } .am .ah .when, .am .ah .note { color: var(--dim); }
+  .am .ah .grow { flex: 1; }
+  .am .ab { margin: 0; padding: 8px 10px; white-space: pre-wrap; word-break: break-word; font-family: var(--mono); font-size: var(--monosize); line-height: 1.45; max-height: 40vh; overflow: auto; }
+  .am textarea { box-sizing: border-box; width: 100%; min-height: 120px; border: 0; padding: 8px 10px; resize: vertical; background: var(--vscode-input-background); color: var(--vscode-input-foreground); font-family: var(--mono); font-size: var(--monosize); }
+  .am .acts { display: flex; gap: 6px; padding: 6px 8px; border-top: 1px solid var(--border); }
+  .am.auto { opacity: .8; }
+  button.pri { background: var(--vscode-button-background); color: var(--vscode-button-foreground); border-color: transparent; }
+  button.pri:hover { background: var(--vscode-button-hoverBackground); }
+  .apsec { color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; margin: 14px 0 2px; }
+  .apnone { color: var(--dim); text-align: center; padding: 30px 10px; }
+
   /* ---------- rendered markdown (markdown.js): the plan and previews ---------- */
   #md { flex: 1; min-height: 0; overflow: auto; padding: 14px 22px 40px; line-height: 1.55; overflow-wrap: break-word; outline: none; }
   #md > :first-child { margin-top: 0; }
@@ -248,6 +267,10 @@
       <div id="md" tabindex="0"></div>
       <iframe id="pv" hidden sandbox="allow-scripts" title="Mockup"></iframe>
     </div>
+    <div id="ap" hidden>
+      <div class="fh" id="apHead"></div>
+      <div id="apList" tabindex="0"></div>
+    </div>
   </div>
 
 <script nonce="__NONCE__">
@@ -270,13 +293,16 @@
   const fileBySel = {};            // selection → the file last viewed there
   const folded = {};               // tree dir → collapsed
   let msgOpen = false;
-  let previews = [], tab = 'diff'; // [{ id, label, kind }]; tab: 'diff' | 'plan' | a preview's id
+  let previews = [], tab = 'diff'; // [{ id, label, kind }]; tab: 'diff' | 'plan' | 'approvals' | a preview's id
+  let ap = null;                   // the host's 'approvals' message for this worktree
+  const apEdit = {};               // message id → its body while being edited
   let pvShown = null;              // the document on show: { id, sig, kind, file }
   const pvY = {};                  // document id → scroll offset, kept across its updates
   const targetKey = (t) => (t ? t.slug + '/' + t.name : '');
 
   const listEl = $('list'), treeEl = $('tree'), metaEl = $('meta'), topEl = $('top'), sash = $('sash'),
-    tabsEl = $('tabs'), paneEl = $('pane'), dvEl = $('dv'), docEl = $('doc'), dhEl = $('dh'), mdEl = $('md'), pvEl = $('pv');
+    tabsEl = $('tabs'), paneEl = $('pane'), dvEl = $('dv'), docEl = $('doc'), dhEl = $('dh'), mdEl = $('md'), pvEl = $('pv'),
+    apEl = $('ap'), apHead = $('apHead'), apList = $('apList');
 
   // ---------- layout: draggable split between the top band and the bottom pane ----------
   const fitTop = () => { if (st.topH) topEl.style.height = Math.max(80, Math.min(window.innerHeight - 140, st.topH)) + 'px'; };
@@ -639,26 +665,82 @@
       + '<span class="codicon codicon-diff"></span><span class="t">Diff' + (f ? ' · ' + esc(baseOf(f.path)) : '') + '</span></button>';
     h += '<button class="tab' + (tab === 'plan' ? ' on' : '') + '" role="tab" data-tab="plan" title="The plan: .claude/plans/active-plan.md">'
       + '<span class="codicon codicon-checklist"></span><span class="t">Plan</span></button>';
+    if (hasTab('approvals')) {
+      const n = ap ? ap.pending.length : 0;
+      h += '<button class="tab' + (tab === 'approvals' ? ' on' : '') + (n ? ' warn' : '') + '" role="tab" data-tab="approvals" title="Agent messages awaiting your approval">'
+        + '<span class="codicon codicon-comment-discussion"></span><span class="t">Approvals</span>' + (n ? '<span class="n">' + n + '</span>' : '') + '</button>';
+    }
     for (const p of previews) h += '<button class="tab' + (tab === p.id ? ' on' : '') + '" role="tab" data-tab="' + esc(p.id) + '" title="' + (p.kind === 'md' ? 'Preview: ' : 'Mockup: ') + esc(p.label) + '">'
       + '<span class="codicon codicon-' + (p.kind === 'md' ? 'markdown' : 'file-media') + '"></span><span class="t">' + esc(p.label) + '</span></button>';
     tabsEl.innerHTML = h;
   }
   tabsEl.addEventListener('click', (e) => { const b = e.target.closest('.tab'); if (b) setTab(b.dataset.tab); });
-  const hasTab = (t) => t === 'diff' || t === 'plan' || previews.some((p) => p.id === t);
+  // the Approvals tab stays while it's open, so deciding the last message doesn't yank it away
+  const hasTab = (t) => t === 'diff' || t === 'plan' || previews.some((p) => p.id === t)
+    || (t === 'approvals' && !!ap && (ap.pending.length > 0 || ap.all || tab === 'approvals'));
   function setTab(t) {
     if (!hasTab(t)) t = 'diff';
     tab = t;
     if (list) { st.tabs[targetKey(list.target)] = t; save(); }
     renderTabs();
-    const doc = t !== 'diff';
-    dvEl.hidden = doc; docEl.hidden = !doc;
-    if (!doc) { vs.postMessage({ cmd: 'preview', id: null }); renderDiff(true); return; }
+    const doc = t !== 'diff' && t !== 'approvals';
+    dvEl.hidden = t !== 'diff'; docEl.hidden = !doc; apEl.hidden = t !== 'approvals';
+    if (!doc) vs.postMessage({ cmd: 'preview', id: null });
+    if (t === 'approvals') { busy(false); apSig = ''; renderApprovals(); return; }
+    if (!doc) { renderDiff(true); return; }
     busy(false);
     // sig: what is on show already; this also tells the host which document to keep fresh
     const same = pvShown && pvShown.id === t;
     if (!same) clearDoc();
     vs.postMessage({ cmd: 'preview', id: t, sig: same ? pvShown.sig : undefined });
   }
+
+  // ---------- approvals ----------
+  const since = (t) => { const s = Math.max(0, Math.floor(Date.now() / 1000 - t)); return s < 60 ? 'just now' : s < 3600 ? Math.floor(s / 60) + 'm ago' : s < 86400 ? Math.floor(s / 3600) + 'h ago' : Math.floor(s / 86400) + 'd ago'; };
+  let apSig = '';
+  function renderApprovals() {
+    if (!ap || tab !== 'approvals') return;
+    const sig = JSON.stringify([ap.all, ap.pending, ap.auto, Object.keys(apEdit)]);
+    if (sig === apSig) return;
+    apSig = sig;
+    const n = ap.pending.length;
+    const btn = (act, icon, text, title, cls) => '<button class="tgl' + (cls ? ' ' + cls : '') + '" data-ap="' + act + '" title="' + esc(title) + '"><span class="codicon codicon-' + icon + '" style="font-size:13px;vertical-align:-2px"></span> ' + text + '</button>';
+    apHead.innerHTML = '<span class="dir" style="direction:ltr">' + (ap.all ? 'All worktrees' : esc(targetKey(ap.target))) + ' · ' + n + ' awaiting approval</span>'
+      + btn(ap.all ? 'mine' : 'all', ap.all ? 'filter' : 'globe', ap.all ? 'This worktree' : 'All worktrees', ap.all ? 'Only messages this worktree sent or will receive' : 'Every worktree’s messages')
+      + (n > 1 ? btn('approveAll', 'check-all', 'Approve all', 'Approve the ' + n + ' messages shown', 'pri') + btn('denyAll', 'close-all', 'Deny all', 'Deny the ' + n + ' messages shown') : '');
+    const card = (m, auto) => {
+      const editing = !auto && apEdit[m.id] != null;
+      return '<div class="am' + (auto ? ' auto' : '') + '" data-id="' + m.id + '">'
+        + '<div class="ah"><span class="who">#' + m.id + ' ' + esc(m.from) + '</span><span class="codicon codicon-arrow-right"></span><span class="who">' + esc(m.to) + '</span>'
+        + '<span class="grow"></span>' + (m.gone ? '<span class="note"><span class="codicon codicon-warning"></span> target gone</span>' : '')
+        + (auto ? '<span class="note"><span class="codicon codicon-pass"></span> auto (family) · ' + esc(m.state) + '</span>' : '') + '<span class="when">' + since(m.created) + '</span></div>'
+        + (editing ? '<textarea data-edit="' + m.id + '" spellcheck="false">' + esc(apEdit[m.id]) + '</textarea>' : '<pre class="ab">' + esc(m.body) + '</pre>')
+        + (auto ? '' : '<div class="acts">' + (editing
+          ? btn('send', 'send', 'Send edited', 'Approve this message with your edits', 'pri') + btn('cancel', 'discard', 'Cancel', 'Back to the original text')
+          : btn('approve', 'check', 'Approve', 'Deliver it to ' + m.to + '’s agent when its current turn ends', 'pri') + btn('edit', 'edit', 'Edit', 'Change the text, then send it') + btn('deny', 'close', 'Deny', 'Drop it: nothing is delivered'))
+          + '</div>')
+        + '</div>';
+    };
+    apList.innerHTML = (n ? ap.pending.map((m) => card(m)).join('') : '<div class="apnone"><span class="codicon codicon-check"></span> Nothing awaiting approval' + (ap.all ? '' : ' for this worktree') + '.</div>')
+      + (ap.auto.length ? '<div class="apsec">Auto (family): a delegator and its own workers, no approval needed</div>' + ap.auto.map((m) => card(m, true)).join('') : '');
+  }
+  apList.addEventListener('input', (e) => { const t = e.target.closest('textarea[data-edit]'); if (t) apEdit[t.dataset.edit] = t.value; });
+  function apAct(e) {
+    const b = e.target.closest('[data-ap]'); if (!b || !ap) return;
+    const a = b.dataset.ap, card = b.closest('.am'), id = card && +card.dataset.id;
+    if (a === 'all' || a === 'mine') { vs.postMessage({ cmd: 'approvalsScope', all: a === 'all' }); return; }
+    if (a === 'approveAll' || a === 'denyAll') { vs.postMessage({ cmd: 'decideMany', ids: ap.pending.map((m) => m.id), approve: a === 'approveAll' }); return; }
+    if (a === 'edit') {
+      const m = ap.pending.find((x) => x.id === id); if (!m) return;
+      apEdit[id] = m.body; renderApprovals();
+      const t = apList.querySelector('textarea[data-edit="' + id + '"]'); if (t) t.focus();
+      return;
+    }
+    if (a === 'cancel') { delete apEdit[id]; renderApprovals(); return; }
+    if (a === 'send') { vs.postMessage({ cmd: 'decide', id, approve: true, body: apEdit[id] }); delete apEdit[id]; return; }
+    if (a === 'approve' || a === 'deny') vs.postMessage({ cmd: 'decide', id, approve: a === 'approve' });
+  }
+  apHead.addEventListener('click', apAct); apList.addEventListener('click', apAct);
 
   // ---------- the plan and previews ----------
   function clearDoc() { pvShown = null; dhEl.innerHTML = ''; mdEl.innerHTML = ''; mdEl.hidden = false; pvEl.hidden = true; pvEl.removeAttribute('srcdoc'); }
@@ -710,7 +792,7 @@
     const forUs = (t) => list && t && targetKey(t) === targetKey(list.target);
     if (m.type === 'tests') { if (hideTests === !!m.hide) return; hideTests = !!m.hide; renderSide(); renderDiff(true); }
     else if (m.type === 'clear') {
-      list = null; diff = null; previews = []; clearDoc();
+      list = null; diff = null; previews = []; ap = null; clearDoc();
       document.querySelector('#empty div').textContent = m.text || 'Open a session to see its commits and changes here.';
       renderList(); renderTabs(); dvEl.innerHTML = '';
     }
@@ -718,7 +800,8 @@
       const newTarget = !list || targetKey(list.target) !== targetKey(m.target);
       list = m;
       if (newTarget) {
-        diff = null; file = null; msgOpen = false; previews = []; clearDoc();
+        diff = null; file = null; msgOpen = false; previews = []; ap = null; apSig = ''; clearDoc();
+        for (const k of Object.keys(apEdit)) delete apEdit[k];
         for (const k of Object.keys(pvY)) delete pvY[k];
         for (const k of Object.keys(fileBySel)) delete fileBySel[k];
         for (const k of Object.keys(folded)) delete folded[k];
@@ -754,6 +837,14 @@
       const again = pvShown && pvShown.id === m.id && pvShown.sig === m.sig;
       if (again && m.kind === 'html') return;   // reloading the frame would reset it
       showDoc(m);
+    }
+    else if (m.type === 'approvals') {
+      if (!forUs(m.target)) return;
+      ap = m;
+      for (const k of Object.keys(apEdit)) if (!m.pending.some((x) => String(x.id) === k)) delete apEdit[k];   // decided elsewhere
+      if (pendingTab && hasTab(pendingTab)) { const t = pendingTab; pendingTab = null; setTab(t); }
+      else if (!hasTab(tab)) setTab('diff');
+      else { renderTabs(); renderApprovals(); }
     }
     else if (m.type === 'tab') {
       st.tabs[targetKey(m.target)] = m.tab; save();

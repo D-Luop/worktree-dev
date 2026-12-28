@@ -350,6 +350,8 @@ async fn serve(dev: PathBuf) -> Result<()> {
     }
 
     resume::reload(&d);
+    crate::messages::forget_auto_approve(&dev);
+    messages::release_family(&d);
     rescan(&d).await;
     tokio::spawn(scan_loop(d.clone()));
     tokio::spawn(git_loop(d.clone()));

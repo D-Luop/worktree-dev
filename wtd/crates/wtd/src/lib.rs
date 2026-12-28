@@ -29,6 +29,7 @@ pub mod issues;
 pub mod limit;
 pub mod linked;
 pub mod mcp;
+pub mod messages;
 pub mod new;
 pub mod nudge;
 pub mod paths;
@@ -75,6 +76,10 @@ Worktrees & sessions (also on PATH as plain `agent`, `archive`, … via ~/.local
   wtd agent tail <slug> <name> [n]   the last n messages of that session's conversation
   wtd agent send <slug> <name> <text…>|--file p
                                      type instructions into it (sent by an agent, you approve it first)
+  wtd messages [ls] [--json] | approve <id…>|--all | deny <id…>|--all
+                                     agent messages awaiting your approval: list, approve, deny
+  wtd messages auto-approve [off|delegator-to-own-workers]
+                                     what is approved without asking (off by default)
   wtd agent fresh [<slug> <name>]    a new conversation in the same worktree, starting from its plan
   wtd new [<slug>] [--in terminal|zed]
                                      New Session wizard in the console (repo → branch)
@@ -203,6 +208,7 @@ fn dispatch(cmd: &str, rest: &[String]) -> Result<i32> {
         "ls" => ls_cmd(rest.iter().any(|a| a == "--json")),
         "top" => top::main(rest),
         "agent" => agent::main(rest),
+        "messages" => messages::main(rest),
         "archive" => agent::archive_main(rest),
         "close" => agent::close_main(),
         "assistant" => agent::assistant_main(rest),

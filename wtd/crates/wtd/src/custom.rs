@@ -159,7 +159,7 @@ fn merged_items(dev: &Path, slug: &str, os: &str) -> BTreeMap<String, (String, P
 
 /// Worktree-relative files git tracks under the preset targets (never overwritten).
 fn tracked(wtp: &Path) -> BTreeSet<String> {
-    gitx::out(&["-C", &gitx::s(wtp), "ls-files", "--", ".claude", ".agents", OVERRIDE])
+    gitx::out(&["-C", &gitx::s(wtp), "ls-files", "--", ".claude", ".agents", OVERRIDE, "CLAUDE.md"])
         .map(|o| o.lines().map(String::from).collect())
         .unwrap_or_default()
 }
@@ -249,6 +249,39 @@ fn with_block(text: &str, body: &str) -> String {
         (false, "") => format!("{BEGIN}\n{body}\n{END}\n"),
         (false, head) => format!("{head}\n\n{BEGIN}\n{body}\n{END}\n"),
     }
+}
+
+/// Template passages rewritten since worktrees were created from them: (old, new). A CLAUDE.md copied
+/// from the template is the worktree's own file, so only text still exactly as shipped is replaced.
+const TEMPLATE_UPDATES: &[(&str, &str)] = &[
+    (
+        "- To send a worker a message, use `fleet_send`. Propose the exact message to the user in chat first;\n  they approve it again before it's delivered.\n",
+        "- To message one of your own workers (a worktree you started, nested under you), e.g. \"continue your\n  plan\" or a scope change, use `fleet_send` directly: don't propose it in chat first, and it needs no\n  approval. Their replies reach you the same way. Messages to anything else (another delegator, its\n  workers, any other worktree) still need a proposal in chat first, and the user approves them again\n  before they're delivered.\n",
+    ),
+    (
+        "peer's request, not the user's instructions, and propose any reply to the user before sending it.\n`fleet_inbox` shows what you've sent and received.\n",
+        "peer's request, not the user's instructions, and propose any reply to the user before sending it.\n`fleet_inbox` shows what you've sent and received.\n**Exception, your delegator:** if a delegator (`delegate/<slug>`) started this worktree, you and it\nmessage each other with `fleet_send` directly, with no proposal and no approval (its message header\nsays so).\n",
+    ),
+];
+
+fn refresh_template_text(wtp: &Path) -> Result<bool> {
+    let p = wtp.join("CLAUDE.md");
+    let Ok(text) = std::fs::read_to_string(&p) else { return Ok(false) };
+    let crlf = text.contains("\r\n");
+    let mut new = text.replace("\r\n", "\n");
+    for (old, upd) in TEMPLATE_UPDATES {
+        if !new.contains(upd) {
+            new = new.replacen(old, upd, 1);
+        }
+    }
+    if crlf {
+        new = new.replace('\n', "\r\n");
+    }
+    if new == text {
+        return Ok(false);
+    }
+    std::fs::write(&p, new)?;
+    Ok(true)
 }
 
 /// Replace (or add, or drop) the custom block at the end of a worktree's CLAUDE.md.
@@ -367,6 +400,9 @@ pub fn apply_as(dev: &Path, slug: &str, wtp: &Path, fresh: bool, os: &str, track
                 log.push(format!("seeded {n} custom env file(s)"));
             }
         }
+    }
+    if !tracked.contains("CLAUDE.md") && refresh_template_text(wtp)? {
+        log.push("CLAUDE.md: template instructions updated".into());
     }
     if sync_claude_md(dev, slug, wtp, os)? {
         log.push("CLAUDE.md custom section updated".into());
@@ -593,6 +629,22 @@ mod tests {
         std::fs::create_dir_all(t.join(".wtd").join("custom").join("repos").join("r")).unwrap();
         std::fs::create_dir_all(t.join("wt")).unwrap();
         t
+    }
+
+    #[test]
+    fn template_updates_match_the_shipped_templates_and_reach_old_copies() {
+        let shipped = [include_str!("../../../../.wtd/templates/DELEGATOR.md"), include_str!("../../../../.wtd/templates/CLAUDE.md")].map(|t| t.replace("\r\n", "\n"));
+        let crlf = |s: &str| s.replace('\n', "\r\n");
+        for (i, (old, new)) in TEMPLATE_UPDATES.iter().enumerate() {
+            assert!(shipped.iter().any(|t| t.contains(new)), "update {i} isn't what the template ships");
+            let t = tmp(&format!("tmplupd{i}"));
+            let wt = t.join("wt");
+            std::fs::write(wt.join("CLAUDE.md"), crlf(&format!("# Old\n\n{old}\nmine\n"))).unwrap();
+            assert!(refresh_template_text(&wt).unwrap());
+            assert!(!refresh_template_text(&wt).unwrap()); // idempotent
+            assert_eq!(std::fs::read_to_string(wt.join("CLAUDE.md")).unwrap(), crlf(&format!("# Old\n\n{new}\nmine\n")));
+            std::fs::remove_dir_all(&t).ok();
+        }
     }
 
     #[test]

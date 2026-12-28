@@ -271,6 +271,9 @@ pub struct Message {
     /// Relayed from a peer: `<its instance>:<its message id>`, so a retry can't deliver it twice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
+    /// Delivered without the user's approval: sent within a delegator's family.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

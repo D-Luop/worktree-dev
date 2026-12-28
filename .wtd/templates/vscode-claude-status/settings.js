@@ -41,7 +41,9 @@ class SettingsPanel {
   // run `wtd <args>` → parsed JSON. onLine streams stdout lines (clone progress).
   wtd(args, onLine) {
     return new Promise((resolve, reject) => {
-      const p = cp.spawn(this.d.wtdExe(), args, { windowsHide: true });
+      // this page is the user, even when VS Code was started from an agent's shell
+      const env = Object.assign({}, process.env, { WTD_WORKTREE: '', CLAUDECODE: '' });
+      const p = cp.spawn(this.d.wtdExe(), args, { windowsHide: true, env });
       let out = '', err = '', buf = '';
       p.stdout.on('data', (b) => {
         const s = b.toString(); out += s;
