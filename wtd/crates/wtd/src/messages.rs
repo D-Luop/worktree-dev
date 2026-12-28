@@ -3,71 +3,43 @@
 //!   wtd messages [ls] [--json]                 what's pending approval or queued for delivery
 //!   wtd messages approve <id…> | --all         deliver them (each when its target's turn ends)
 //!   wtd messages deny <id…> | --all            drop them
-//!   wtd messages auto-approve [off|delegator-to-own-workers]
-//!                                              show or set what the daemon approves by itself
 //!
-//! Deciding is the user's: an agent's shell can't approve its own requests.
+//! Deciding is the user's: an agent's shell can't approve its own requests. A delegator and the
+//! worktrees nested under it message each other without approval; those are listed as "auto (family)".
 
 use std::io::IsTerminal;
 use std::path::Path;
 
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
-use wtd_core::model::{Message, MessageState, Worktree};
+use wtd_core::model::{Message, MessageState};
 use wtd_core::protocol::method;
 
-use crate::{client::Client, paths, settings};
+use crate::{client::Client, settings};
 
-const USAGE: &str = "usage: wtd messages [ls] [--json] | approve <id…>|--all | deny <id…>|--all | auto-approve [off|delegator-to-own-workers]";
+const USAGE: &str = "usage: wtd messages [ls] [--json] | approve <id…>|--all | deny <id…>|--all";
 
-/// `config.json` → `messages.autoApprove`: what the daemon approves without asking.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum AutoApprove {
-    #[default]
-    Off,
-    /// A delegator's messages to the worktrees nested under it (their `parent` is the delegator).
-    DelegatorToOwnWorkers,
-}
-
-impl AutoApprove {
-    const KEY: &'static str = "/messages/autoApprove";
-
-    pub fn name(self) -> &'static str {
-        match self {
-            AutoApprove::Off => "off",
-            AutoApprove::DelegatorToOwnWorkers => "delegator-to-own-workers",
-        }
+/// `messages.autoApprove` (an opt-in for what is now always on, within a family) means nothing any
+/// more: drop it from `config.json`, quietly.
+pub fn forget_auto_approve(dev: &Path) {
+    let cfg = settings::load_config(dev);
+    if cfg.pointer("/messages/autoApprove").is_none() {
+        return;
     }
-
-    fn parse(s: &str) -> Option<AutoApprove> {
-        [AutoApprove::Off, AutoApprove::DelegatorToOwnWorkers].into_iter().find(|m| m.name() == s)
-    }
-
-    pub fn load(dev: &Path) -> AutoApprove {
-        settings::load_config(dev).pointer(Self::KEY).and_then(Value::as_str).and_then(Self::parse).unwrap_or_default()
-    }
-
-    pub fn save(self, dev: &Path) -> Result<()> {
-        settings::update_config(dev, |cfg| {
-            if !cfg["messages"].is_object() {
-                cfg["messages"] = json!({});
+    let _ = settings::update_config(dev, |cfg| {
+        if let Some(m) = cfg["messages"].as_object_mut() {
+            m.remove("autoApprove");
+            if m.is_empty() {
+                cfg.as_object_mut().map(|c| c.remove("messages"));
             }
-            cfg["messages"]["autoApprove"] = json!(self.name());
-        })
-    }
-
-    /// Does this mode approve `from`'s message to `to` without asking? Never across delegators, to a
-    /// peer's worktree or to one that isn't nested under the sender.
-    pub fn approves(self, from: &str, to: &Worktree) -> bool {
-        self == AutoApprove::DelegatorToOwnWorkers && paths::is_delegate_id(from) && to.peer.is_none() && to.parent.as_deref() == Some(from)
-    }
+        }
+    });
 }
 
 #[derive(Debug, PartialEq)]
 enum Cmd {
     List { json: bool },
     Decide { approve: bool, ids: Option<Vec<u64>> },
-    AutoApprove(Option<AutoApprove>),
 }
 
 fn parse(args: &[String]) -> Result<Cmd> {
@@ -80,8 +52,6 @@ fn parse(args: &[String]) -> Result<Cmd> {
             let ids = ids.iter().map(|i| i.trim_start_matches('#').parse::<u64>().with_context(|| format!("'{i}' isn't a message id"))).collect::<Result<_>>()?;
             Cmd::Decide { approve: *v == "approve", ids: Some(ids) }
         }
-        ["auto-approve"] => Cmd::AutoApprove(None),
-        ["auto-approve", m] => Cmd::AutoApprove(Some(AutoApprove::parse(m).with_context(|| format!("no mode '{m}' (off, delegator-to-own-workers)"))?)),
         _ => bail!("{USAGE}"),
     })
 }
@@ -98,7 +68,7 @@ fn pending_ids(msgs: &[Message]) -> Vec<u64> {
 fn row(m: &Message, now: i64) -> String {
     let state = match m.state {
         MessageState::Pending => "pending".to_string(),
-        _ if m.auto => "queued (auto-approved)".to_string(),
+        _ if m.auto => "queued, auto (family)".to_string(),
         _ => "queued".to_string(),
     };
     let first: String = m.body.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").chars().take(80).collect();
@@ -106,16 +76,7 @@ fn row(m: &Message, now: i64) -> String {
 }
 
 pub fn main(args: &[String]) -> Result<i32> {
-    let dev = paths::dev_root()?;
     match parse(args)? {
-        Cmd::AutoApprove(None) => settings::out(json!({ "autoApprove": AutoApprove::load(&dev).name() })),
-        Cmd::AutoApprove(Some(m)) => {
-            if crate::fleet::caller().is_some() {
-                bail!("only the user changes what is approved automatically (run this in a terminal of your own, or use the Settings page)");
-            }
-            m.save(&dev)?;
-            settings::out(json!({ "autoApprove": m.name() }))
-        }
         Cmd::List { json } => {
             let mut c = Client::connect_required()?;
             let msgs = open(serde_json::from_value(c.request(method::MESSAGE_LIST, json!({}))?)?);
@@ -183,8 +144,7 @@ mod tests {
         assert!(parse(&args("approve")).is_err());
         assert!(parse(&args("approve x")).is_err());
         assert!(parse(&args("approve --all 3")).is_err());
-        assert_eq!(parse(&args("auto-approve delegator-to-own-workers")).unwrap(), Cmd::AutoApprove(Some(AutoApprove::DelegatorToOwnWorkers)));
-        assert!(parse(&args("auto-approve always")).is_err());
+        assert!(parse(&args("auto-approve delegator-to-own-workers")).is_err());
     }
 
     #[test]
@@ -193,33 +153,20 @@ mod tests {
         assert_eq!(msgs.iter().map(|m| m.id).collect::<Vec<_>>(), [1, 2, 4]);
         assert_eq!(pending_ids(&msgs), [1, 4]);
         let auto = Message { auto: true, ..msg(9, MessageState::Queued) };
-        assert_eq!(row(&auto, 160), "#9    delegate/r → r/feat/a  [queued (auto-approved), 1m]\n      do the thing");
+        assert_eq!(row(&auto, 160), "#9    delegate/r → r/feat/a  [queued, auto (family), 1m]\n      do the thing");
     }
 
     #[test]
-    fn auto_approve_only_reaches_the_senders_own_workers() {
-        let wt = |parent: Option<&str>, peer: Option<&str>| Worktree { id: "r/feat/a".into(), parent: parent.map(String::from), peer: peer.map(String::from), ..Default::default() };
-        let on = AutoApprove::DelegatorToOwnWorkers;
-        assert!(on.approves("delegate/r", &wt(Some("delegate/r"), None)));
-        assert!(!AutoApprove::Off.approves("delegate/r", &wt(Some("delegate/r"), None)));
-        assert!(!on.approves("delegate/other", &wt(Some("delegate/r"), None)), "another delegator's worker");
-        assert!(!on.approves("delegate/r", &wt(None, None)), "not nested");
-        assert!(!on.approves("r/feat/b", &wt(Some("r/feat/b"), None)), "not a delegator");
-        assert!(!on.approves("delegate/r", &wt(Some("delegate/r"), Some("wsl"))), "a peer's worktree");
-        let delegator = Worktree { id: "delegate/other".into(), ..Default::default() };
-        assert!(!on.approves("delegate/r", &delegator), "delegator to delegator");
-    }
-
-    #[test]
-    fn auto_approve_setting_round_trips_and_defaults_off() {
+    fn the_old_auto_approve_setting_is_dropped_quietly() {
         let t = std::env::temp_dir().join(format!("wtd-msgcfg-{}", std::process::id()));
         std::fs::create_dir_all(t.join(".wtd")).unwrap();
-        assert_eq!(AutoApprove::load(&t), AutoApprove::Off);
-        settings::save_config(&t, &json!({ "reposDir": "/r", "messages": "junk" })).unwrap();
-        assert_eq!(AutoApprove::load(&t), AutoApprove::Off);
-        AutoApprove::DelegatorToOwnWorkers.save(&t).unwrap();
-        assert_eq!(AutoApprove::load(&t), AutoApprove::DelegatorToOwnWorkers);
-        assert_eq!(settings::load_config(&t)["reposDir"], "/r");
+        forget_auto_approve(&t); // no config at all
+        settings::save_config(&t, &json!({ "reposDir": "/r", "messages": { "autoApprove": "delegator-to-own-workers" } })).unwrap();
+        forget_auto_approve(&t);
+        assert_eq!(settings::load_config(&t), json!({ "reposDir": "/r" }));
+        settings::save_config(&t, &json!({ "messages": { "autoApprove": "off", "other": 1 } })).unwrap();
+        forget_auto_approve(&t);
+        assert_eq!(settings::load_config(&t), json!({ "messages": { "other": 1 } }));
         std::fs::remove_dir_all(&t).ok();
     }
 }

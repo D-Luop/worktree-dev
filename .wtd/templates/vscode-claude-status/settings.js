@@ -61,7 +61,7 @@ class SettingsPanel {
 
   async reload(refreshPlatforms) {
     if (!this.panel) return;
-    const [repos, accounts, env, config, custom, update, platforms, platformConfig, installs, automation, msgAuto] = await Promise.all([
+    const [repos, accounts, env, config, custom, update, platforms, platformConfig, installs, automation] = await Promise.all([
       this.wtd(['repo', 'ls']).catch((e) => ({ error: e.message })),
       this.wtd(['account', 'ls']).catch((e) => ({ error: e.message })),
       this.wtd(['env']).catch((e) => ({ error: e.message })),
@@ -72,9 +72,7 @@ class SettingsPanel {
       this.wtd(['config', 'platform']).catch(() => ({})),
       this.wtd(['migrate', 'scan']).catch((e) => ({ error: e.message })),
       this.wtd(['automation', 'ls']).catch(() => null),
-      this.wtd(['messages', 'auto-approve']).catch(() => null),
     ]);
-    if (automation && msgAuto) automation.messagesAutoApprove = msgAuto.autoApprove;
     identities.load(this._ids());
     this.post({ type: 'data', repos, accounts, env, config, custom, update, platforms, platformConfig, installs, automation, peers: (this.d.daemon && this.d.daemon.peers) || [], os: process.platform, daemon: this._daemonState(), usage: this._usage() });
   }
@@ -225,7 +223,6 @@ class SettingsPanel {
       case 'traySpawn': return run(['tray', '--spawn'], null, false);
 
       case 'autoSet': return run(['automation', 'set', m.name, m.on ? 'on' : 'off']);
-      case 'msgAuto': return run(['messages', 'auto-approve', m.on ? 'delegator-to-own-workers' : 'off']);
 
       // --- updates ---
       case 'updConfig': return run(['update', 'config', m.flag, m.value]);
@@ -722,8 +719,6 @@ function settingsHtml() {
       + row('resumeAfterLimit','Continue sessions after a usage limit resets','A minute or two after the reset, sends “continue where you left off” to each Claude session the limit stopped. <b>This uses your quota while you may be away.</b> Skipped if you typed in the session, or it is waiting for an answer. The row shows when it will happen.')
       + row('dailyLog','Keep a daily log','Your commits, PRs, tickets and finished worktrees, per day. Stays on this machine. Open it with <span class="mono">wtd daylog</span> or Daily log in the panel’s … menu.')
       + row('dailyLogSummaries','Have Claude sum up each finished day','Sends that day’s log to Claude (Haiku), which uses your quota. Only for repo owners with their own login under Defaults → Reviews, and only through that login.')
-      + (s.messagesAutoApprove ? '<label class="toggle"><input type="checkbox" data-act="msgAuto"'+(s.messagesAutoApprove==='delegator-to-own-workers'?' checked':'')+'> Approve a delegator’s messages to its own workers</label>'
-        + '<div class="help">Messages a delegator sends with <span class="mono">fleet_send</span> to the worktrees nested under it are delivered without asking. They are logged and listed as auto-approved in the Approvals tab. Messages to any other worktree, or to another delegator’s workers, still wait for you. (<span class="mono">wtd messages auto-approve</span>)</div>' : '')
       + '</div></div>';
   }
 
@@ -806,7 +801,6 @@ function settingsHtml() {
     else if(t.dataset.act==='boardSet'||t.dataset.act==='baseSet'){ delete ui.results['set:'+t.dataset.slug]; send({op:t.dataset.act, key:'set:'+t.dataset.slug, slug:t.dataset.slug, value:t.value.trim()}); }
     else if(t.dataset.act==='reviewFor') send({op:'reviewFor', owner:t.dataset.owner, value:t.value});
     else if(t.dataset.act==='autoSet') send({op:'autoSet', name:t.dataset.name, on:t.checked});
-    else if(t.dataset.act==='msgAuto') send({op:'msgAuto', on:t.checked});
     else if(t.dataset.act==='trayLogon') send({op:'trayLogon', on:t.checked});
     else if(t.dataset.act==='updAuto') send({op:'updConfig', flag:'--auto', value:t.checked?'on':'off'});
     else if(t.dataset.act==='updChannel') send({op:'updConfig', flag:'--channel', value:t.value});
@@ -834,7 +828,7 @@ function settingsHtml() {
     const n=e.target.closest('[data-to]'); if(n){ document.getElementById(n.dataset.to).scrollIntoView({behavior:'smooth'}); return; }
     const b=e.target.closest('[data-act]'); if(!b||b.disabled) return;
     const a=b.dataset.act, k=b.dataset.k;
-    if(a==='role'||a==='autoSet'||a==='msgAuto'||a==='trayLogon'||a==='updAuto'||a==='updChannel'||a==='updLive'||a==='customAddRepo'||a==='customAddPlatform'||a==='customDisable'||a==='platformSet'||a==='boardSet'||a==='baseSet'||a==='reviewFor') return;   // handled on change
+    if(a==='role'||a==='autoSet'||a==='trayLogon'||a==='updAuto'||a==='updChannel'||a==='updLive'||a==='customAddRepo'||a==='customAddPlatform'||a==='customDisable'||a==='platformSet'||a==='boardSet'||a==='baseSet'||a==='reviewFor') return;   // handled on change
     if(a==='toggle'){ ui.open[k]=!ui.open[k]; render(); }
     else if(a==='kind'){ const f=ui.forms[k]; const v=b.dataset.v; const slug=k.slice(5); const r=D.repos.find(x=>x.slug===slug)||{};
       f.issueSource = v==='none'?null:(v==='repo'?{kind:'repo',repo:(f.repo||r.github_detected||''),labels:[],assignee:''}:{kind:'project'});

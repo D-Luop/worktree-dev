@@ -321,6 +321,8 @@ async fn serve(dev: PathBuf) -> Result<()> {
     eprintln!("[{}] wtd daemon {} up: pid {}, dev {}", now(), env!("CARGO_PKG_VERSION"), std::process::id(), dev.display());
 
     resume::reload(&d);
+    crate::messages::forget_auto_approve(&dev);
+    messages::release_family(&d);
     rescan(&d).await;
     tokio::spawn(scan_loop(d.clone()));
     tokio::spawn(git_loop(d.clone()));

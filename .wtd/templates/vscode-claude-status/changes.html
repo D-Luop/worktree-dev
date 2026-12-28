@@ -713,7 +713,7 @@
       return '<div class="am' + (auto ? ' auto' : '') + '" data-id="' + m.id + '">'
         + '<div class="ah"><span class="who">#' + m.id + ' ' + esc(m.from) + '</span><span class="codicon codicon-arrow-right"></span><span class="who">' + esc(m.to) + '</span>'
         + '<span class="grow"></span>' + (m.gone ? '<span class="note"><span class="codicon codicon-warning"></span> target gone</span>' : '')
-        + (auto ? '<span class="note"><span class="codicon codicon-pass"></span> auto-approved · ' + esc(m.state) + '</span>' : '') + '<span class="when">' + since(m.created) + '</span></div>'
+        + (auto ? '<span class="note"><span class="codicon codicon-pass"></span> auto (family) · ' + esc(m.state) + '</span>' : '') + '<span class="when">' + since(m.created) + '</span></div>'
         + (editing ? '<textarea data-edit="' + m.id + '" spellcheck="false">' + esc(apEdit[m.id]) + '</textarea>' : '<pre class="ab">' + esc(m.body) + '</pre>')
         + (auto ? '' : '<div class="acts">' + (editing
           ? btn('send', 'send', 'Send edited', 'Approve this message with your edits', 'pri') + btn('cancel', 'discard', 'Cancel', 'Back to the original text')
@@ -722,7 +722,7 @@
         + '</div>';
     };
     apList.innerHTML = (n ? ap.pending.map((m) => card(m)).join('') : '<div class="apnone"><span class="codicon codicon-check"></span> Nothing awaiting approval' + (ap.all ? '' : ' for this worktree') + '.</div>')
-      + (ap.auto.length ? '<div class="apsec">Auto-approved (delegator to its own workers)</div>' + ap.auto.map((m) => card(m, true)).join('') : '');
+      + (ap.auto.length ? '<div class="apsec">Auto (family): a delegator and its own workers, no approval needed</div>' + ap.auto.map((m) => card(m, true)).join('') : '');
   }
   apList.addEventListener('input', (e) => { const t = e.target.closest('textarea[data-edit]'); if (t) apEdit[t.dataset.edit] = t.value; });
   function apAct(e) {

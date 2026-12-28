@@ -67,7 +67,7 @@ class ChangesPanel {
     this._pvSent = '';     // id + mtime + size of the document last posted
     this._pvText = null;   // its markdown: a ticked checkbox is only written over the line it was rendered from
     this._apAll = false;   // the Approvals tab shows every worktree's messages, not just the target's
-    this._apAuto = [];     // recently auto-approved messages (message.list), refreshed on every message push
+    this._apAuto = [];     // recent family messages (auto, no approval) (message.list), refreshed on every message push
     context.subscriptions.push({ dispose: () => { this._unwatch(); this._stopPoll(); } });
     context.subscriptions.push(vscode.window.registerWebviewViewProvider('claudeStatus.changesView', this, { webviewOptions: { retainContextWhenHidden: true } }));
   }
@@ -180,7 +180,7 @@ class ChangesPanel {
     const autoIds = new Set(open.filter((m) => m.auto).map((m) => m.id));
     const auto = open.filter((m) => m.auto).map(view).concat(this._apAuto.filter((m) => mine(m) && !autoIds.has(m.id)));
     this._post({ type: 'approvals', target: { slug: t.slug, name: t.name }, all, pending, auto });
-    // delivered auto-approvals have left the pushed list: ask for the last day's
+    // delivered family messages have left the pushed list: ask for the last day's
     const gen = this._apGen = (this._apGen || 0) + 1;
     d.request('message.list', all ? {} : { worktree: id }).then((list) => {
       if (gen !== this._apGen || t !== this.target) return;
