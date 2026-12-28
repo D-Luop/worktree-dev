@@ -459,12 +459,13 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
     let caller = crate::fleet::caller();
     // an agent's shell has no terminal to show the session in
     detach |= launch_agent && caller.is_some() && !std::io::stdin().is_terminal();
-    let message = if prompt.is_some() && launch_agent && crate::fleet::is_message(dev, &id) { prompt.take() } else { None };
-    // a leading dash would read as an option
-    let prompt = prompt.map(|p| if p.starts_with('-') { format!(" {p}") } else { p });
+    let (message, prompt) = route_prompt(prompt, launch_agent, || crate::fleet::is_live(&id));
     if let Some(m) = &message {
         println!("{}", crate::fleet::send(dev, &id, m)?);
     }
+    let given = prompt.clone();
+    // a leading dash would read as an option
+    let prompt = prompt.map(|p| if p.starts_with('-') { format!(" {p}") } else { p });
     let platform = platforms::choose(platforms::existing_platform(dev, &id), platform, &id, || platforms::resolve_for(dev, &slug, None))?;
     if platform != Platform::host() && !platform.is_wsl() {
         bail!("this machine is '{}', not '{platform}'", Platform::host());
@@ -726,12 +727,26 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
     if detach {
         if crate::attach::host_detached(&hargs, caller.as_deref())?["created"] == false {
             println!("{id} is already running");
+            // it opened since we looked: the prompt can only go in as a message now
+            if let Some(p) = &given {
+                println!("{}", crate::fleet::send(dev, &id, p)?);
+            }
             return Ok(0);
         }
         println!("started {id} in the background (open it from the roster, or `wtd attach {id}`)");
         return Ok(0);
     }
     crate::attach::host_main(&hargs)
+}
+
+/// Where `--prompt` goes: `(message, first prompt)`. An open session gets it as a message (through the
+/// user's approval when an agent runs this); otherwise the session this starts or resumes takes it as its
+/// first prompt, and nothing is queued.
+fn route_prompt(prompt: Option<String>, launch_agent: bool, live: impl FnOnce() -> bool) -> (Option<String>, Option<String>) {
+    match prompt {
+        Some(p) if launch_agent && live() => (Some(p), None),
+        p => (None, p),
+    }
 }
 
 fn set_subagent_model() {
@@ -846,6 +861,15 @@ pub fn assistant_main(args: &[String]) -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_prompt_is_a_message_only_for_an_open_session() {
+        let p = || Some("x".to_string());
+        assert_eq!(route_prompt(p(), true, || false), (None, p()), "starts or resumes the session with it");
+        assert_eq!(route_prompt(p(), true, || true), (p(), None));
+        assert_eq!(route_prompt(p(), false, || panic!("no session to ask about")), (None, p()));
+        assert_eq!(route_prompt(None, true, || panic!("nothing to route")), (None, None));
+    }
 
     #[test]
     fn retires_only_the_shipped_plan_skill() {

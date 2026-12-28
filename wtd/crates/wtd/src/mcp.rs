@@ -1,7 +1,8 @@
 //! `wtd mcp`: stdio MCP server giving every agent read-only fleet awareness.
 //!
 //! Tools: `fleet_list`, `fleet_get`, `fleet_read_file` (read-only), `fleet_send` (a prompt to another
-//! worktree's agent — held by the daemon until the user approves it in VSCode), `fleet_inbox`,
+//! worktree's agent — held by the daemon until the user approves it in VSCode, except within a
+//! delegator's family), `fleet_inbox`,
 //! `preset_list` (what presets a repo's sessions get) and `preset_propose` (a preset change the user
 //! must accept before anything is written).
 
@@ -44,7 +45,7 @@ pub fn main() -> Result<i32> {
                 "protocolVersion": params.get("protocolVersion").cloned().unwrap_or(json!("2025-06-18")),
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "wtd", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": "WorkTreeDev fleet tools. Other worktrees (parallel agents on other branches/repos) can be inspected read-only — never modify another worktree. To message another worktree's agent, first propose the message and the reason to the user in chat; only call fleet_send if they agree. The user then approves it again in VS Code before anything is delivered — approval said in chat doesn't release it.",
+                "instructions": "WorkTreeDev fleet tools. Other worktrees (parallel agents on other branches/repos) can be inspected read-only — never modify another worktree. To message another worktree's agent, first propose the message and the reason to the user in chat; only call fleet_send if they agree. The user then approves it again in VS Code before anything is delivered — approval said in chat doesn't release it. The exception is a delegator's family: a delegator and the worktrees nested under it (its own workers) message each other with fleet_send directly, no proposal or approval needed.",
             }),
             "ping" => json!({}),
             "tools/list" => json!({ "tools": tools() }),
@@ -85,7 +86,7 @@ fn tools() -> Value {
         },
         {
             "name": "fleet_send",
-            "description": "Send a prompt to ANOTHER worktree's agent (e.g. to coordinate on a shared API or ask about unmerged work). ONLY call this after you proposed the exact message and the reason to the user in chat and they agreed. Nothing is delivered until the user approves it in VS Code (they may edit or deny it); then it reaches the target agent when its current turn ends. Never send unprompted, never to yourself.",
+            "description": "Send a prompt to ANOTHER worktree's agent (e.g. to coordinate on a shared API or ask about unmerged work). ONLY call this after you proposed the exact message and the reason to the user in chat and they agreed. Nothing is delivered until the user approves it in VS Code (they may edit or deny it); then it reaches the target agent when its current turn ends. Exception — your delegator family: a delegator messaging its own workers (worktrees nested under it), or a worker messaging its own delegator, sends directly with no user proposal needed; it's delivered without approval. Never send unprompted, never to yourself.",
             "inputSchema": { "type": "object", "properties": {
                 "to": { "type": "string", "description": "target worktree id from fleet_list, e.g. luop/feat/billing" },
                 "message": { "type": "string", "description": "the prompt for the other agent; self-contained (it can't see your conversation)" }
@@ -171,9 +172,12 @@ fn call(dev: &Path, me: Option<&str>, name: &str, args: &Value) -> Result<String
             let body = args.get("message").and_then(Value::as_str).context("message is required")?;
             let mut c = Client::connect()?.context("the WorkTreeDev daemon isn't running, so messages can't be sent — ask the user to start it (tray icon or fleet panel)")?;
             let r = c.request(method::MESSAGE_SEND, json!({ "from_dir": paths::worktree_root(dev, me).to_string_lossy(), "to": to, "body": body }))?;
+            if r["auto"] == true {
+                return Ok(format!("Message #{} to {to} needs no approval (within your delegator family): it's delivered when {to}'s agent finishes its current turn.", r["id"]));
+            }
             Ok(format!(
-                "Message #{} to {to} is waiting for the user's approval in VS Code: the notification, the \"awaiting approval\" status-bar item, or the 💬 on your row in the Fleet panel (Approve / Edit / Deny). Saying \"approved\" in chat doesn't release it. Once approved it's delivered when {to}'s agent finishes its current turn. Tell the user where to approve it.",
-                r["id"]
+                "Message #{} to {to} is waiting for the user's approval in VS Code: the \"awaiting approval\" status-bar item, the 💬 badge on your row in the Fleet panel, or the Approvals tab in the Changes panel (Approve / Edit / Deny); or `wtd messages approve {}` in their own terminal. Saying \"approved\" in chat doesn't release it. Once approved it's delivered when {to}'s agent finishes its current turn. Tell the user where to approve it.",
+                r["id"], r["id"]
             ))
         }
         "fleet_inbox" => {
@@ -188,6 +192,7 @@ fn call(dev: &Path, me: Option<&str>, name: &str, args: &Value) -> Result<String
                 let dir = if m["from"] == me { format!("→ to {}", m["to"].as_str().unwrap_or("?")) } else { format!("← from {}", m["from"].as_str().unwrap_or("?")) };
                 let state = match m["state"].as_str().unwrap_or("?") {
                     "pending" => "pending — awaiting the user's approval in VS Code",
+                    "queued" if m["auto"] == true => "queued — auto (family), delivered when the target's turn ends",
                     "queued" => "queued — approved, delivered when the target's turn ends",
                     "expired" => "expired — the target worktree was removed",
                     s => s,

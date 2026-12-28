@@ -284,9 +284,17 @@ WSL are not read for commits by a Windows daemon.
 worktree (`fleet_send`). Every message needs two approvals before delivery:
 
 1. The sending agent asks you in its chat.
-2. You **Approve / Edit / Deny** it in VS Code: the notification, the "awaiting approval" status-bar item, or
-   the 💬 on the sender's roster row. **WorkTreeDev: Review Agent Messages** lists every pending request
-   for bulk approve/deny. Saying "approved" in the agent's chat doesn't release it.
+2. You **Approve / Edit / Deny** it: the "awaiting approval" status-bar item, the 💬 badge (with a count) on
+   the sender's and the target's roster rows, and the notification all open the **Approvals** tab in the
+   Changes panel, which shows each message in full, with Approve all / Deny all and a switch to every
+   worktree's messages. **WorkTreeDev: Review Agent Messages** is the same as a quick pick. From your own
+   terminal: `wtd messages ls`, `wtd messages approve <id…>|--all`, `wtd messages deny <id…>|--all`.
+   Saying "approved" in the agent's chat doesn't release it.
+
+A delegator and the worktrees nested under it (its own workers) message each other without asking, both
+ways. The link is the daemon's own record of who started whom, not anything the sender claims. Those
+messages are logged by the daemon and listed as "auto (family)" in the Approvals tab. Messages between
+siblings, to another delegator or to its workers still wait for you.
 
 Once approved, the message is typed into the target session after its current turn ends (right away if it's
 idle). Messages to a worktree that's been archived or deleted expire.
@@ -304,6 +312,7 @@ On Windows: `wtd help`. Each command below also works as a bare name through its
 | `agent list [--repo <r>] [--status <s>] [--json]` · `agent show <slug> <name>` | Every worktree and what it's doing · one in detail: changes, ticket, plan and next step. |
 | `agent tail <slug> <name> [n]` | The last `n` messages of that session's conversation, whichever account it ran on. |
 | `agent send <slug> <name> <text…>\|--file <p>` | Type instructions into that session once its turn ends. Run by an agent, it needs your approval (see Agent messaging). |
+| `wtd messages [ls] [--json]` · `approve <id…>\|--all` · `deny <id…>\|--all` | Agent messages awaiting your approval: list them, deliver them or drop them. Refuses to run from an agent's shell. |
 | `agent <slug> <name> --detach --prompt <text>\|--prompt-file <p>` | Start one in the background with instructions. When an agent does it, VS Code tells you and offers to open it. |
 | `agent fresh [<slug> <name>] [--account <a>]` | A new conversation in the same worktree, starting from its plan. |
 | `agent stop <slug> <name>` · `agent rm <slug> <name> [--branch] [--force] [-y]` | End a session but keep the worktree · remove the worktree (and the branch with `--branch`). |

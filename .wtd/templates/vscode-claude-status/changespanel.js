@@ -8,7 +8,8 @@
 // daemon's git-state pushes for commits.
 //
 // Its bottom pane also has a Plan tab (.claude/plans/active-plan.md) and one tab per preview (previews.js):
-// markdown is rendered into the page by markdown.js, HTML mockups go in a sandboxed iframe.
+// markdown is rendered into the page by markdown.js, HTML mockups go in a sandboxed iframe. An Approvals tab
+// shows while agent messages to or from the worktree wait for the user's decision.
 
 const vscode = require('vscode');
 const cp = require('child_process');
@@ -65,6 +66,8 @@ class ChangesPanel {
     this._pvId = null;     // the document tab the webview shows, 'plan' or a preview id (kept fresh by the poll)
     this._pvSent = '';     // id + mtime + size of the document last posted
     this._pvText = null;   // its markdown: a ticked checkbox is only written over the line it was rendered from
+    this._apAll = false;   // the Approvals tab shows every worktree's messages, not just the target's
+    this._apAuto = [];     // recent family messages (auto, no approval) (message.list), refreshed on every message push
     context.subscriptions.push({ dispose: () => { this._unwatch(); this._stopPoll(); } });
     context.subscriptions.push(vscode.window.registerWebviewViewProvider('claudeStatus.changesView', this, { webviewOptions: { retainContextWhenHidden: true } }));
   }
@@ -127,6 +130,7 @@ class ChangesPanel {
     if (why) { this.target = null; this._unwatch(); this._post({ type: 'clear', text: why }); return; }   // not the last one's changes
     if (!fs.existsSync(path.join(wt, '.git'))) return;
     this.target = { slug, name, wt }; this.sel = null; this._shown = null;
+    this._apAll = false; this._apAuto = [];
     this._pvIds = ''; this._pvId = null; this._pvSent = ''; this._pvText = null;
     this._watchTarget();
     this.refresh(true);
@@ -155,6 +159,39 @@ class ChangesPanel {
     this.panel.show(true);
     this._post({ type: 'tab', target: { slug, name }, tab: first ? first.id : 'plan' });
   }
+  // ---- agent messages awaiting approval ----
+  // the Approvals tab: messages the target sent or will receive (or every worktree's, with `all`)
+  async showApprovals(slug, name, all) {
+    await this.follow(slug, name);
+    if (!this.panel || !this.target) return;
+    this._apAll = !!all;
+    this.panel.show(true);
+    this._postApprovals();
+    this._post({ type: 'tab', target: { slug, name }, tab: 'approvals' });
+  }
+  onMessages() { this._postApprovals(); }
+  _postApprovals() {
+    const t = this.target; if (!t || !this.panel) return;
+    const d = this.dev.daemon, id = t.slug + '/' + t.name, all = this._apAll;
+    const mine = (m) => all || m.from === id || m.to === id;
+    const view = (m) => ({ id: m.id, from: m.from, to: m.to, body: m.body, created: m.created, state: m.state, gone: !d.wts.has(m.to) });
+    const open = (d.messages || []).filter(mine);
+    const pending = open.filter((m) => m.state === 'pending').map(view);
+    const autoIds = new Set(open.filter((m) => m.auto).map((m) => m.id));
+    const auto = open.filter((m) => m.auto).map(view).concat(this._apAuto.filter((m) => mine(m) && !autoIds.has(m.id)));
+    this._post({ type: 'approvals', target: { slug: t.slug, name: t.name }, all, pending, auto });
+    // delivered family messages have left the pushed list: ask for the last day's
+    const gen = this._apGen = (this._apGen || 0) + 1;
+    d.request('message.list', all ? {} : { worktree: id }).then((list) => {
+      if (gen !== this._apGen || t !== this.target) return;
+      const since = Date.now() / 1000 - 86400;
+      const recent = (list || []).filter((m) => m.auto && m.created >= since).map(view);
+      if (JSON.stringify(recent) === JSON.stringify(this._apAuto)) return;
+      this._apAuto = recent;
+      this._postApprovals();
+    }, () => {});
+  }
+
   // select a specific commit (a SHA clicked in a session terminal)
   async showCommit(slug, name, sha) {
     const wt = this.dev._wtPath(slug, name);
@@ -264,7 +301,8 @@ class ChangesPanel {
   async _loadList() {
     const t = this.target; if (!t) return;
     if (!fs.existsSync(t.wt)) { this.forget(t.slug, t.name); return; }   // archived / removed
-    const gen = ++this._gen;
+    const gen = ++this._gen, newTarget = this._listed !== t;
+    this._listed = t;
     const branch = ((await git(t.wt, ['rev-parse', '--abbrev-ref', 'HEAD'])) || 'HEAD').trim();
     const base = await baseRef(t.wt, branch);
     const fmt = '%H%x1f%h%x1f%an%x1f%ar%x1f%ad%x1f%s%x1e';
@@ -290,6 +328,7 @@ class ChangesPanel {
     this._post({ type: 'tests', hide: this._hideTests() });
     this._post({ type: 'list', target: { slug: t.slug, name: t.name }, branch, base, upstream, fallback, commits, changes, sel });
     this._postPreviews(true);
+    if (newTarget) this._postApprovals();
     // live working-tree edits: re-send the shown diff even though the list didn't change
     if (this._shown === WORKING) this._loadDiff(WORKING);
   }
@@ -345,6 +384,9 @@ class ChangesPanel {
         break;
       }
       case 'pick': await this.pick(); break;
+      case 'decide': await this.dev._decide(+m.id, !!m.approve, m.approve && typeof m.body === 'string' ? m.body : undefined); break;
+      case 'decideMany': if (Array.isArray(m.ids) && m.ids.length) await this.dev._decideMany(m.ids.map(Number), !!m.approve); break;
+      case 'approvalsScope': this._apAll = !!m.all; this._apAuto = []; this._postApprovals(); break;
       case 'copy': await vscode.env.clipboard.writeText(m.text || ''); vscode.window.setStatusBarMessage('$(copy) Copied ' + String(m.text).slice(0, 12), 2000); break;
       case 'toggleTests': {
         try {

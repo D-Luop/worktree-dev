@@ -13,7 +13,9 @@ const layerName = (m) => (m.repo ? 'every ' + m.repo + ' worktree' : 'every work
 // run `wtd <args…>`, streaming each output line to onLine; resolves with its last JSON line (or null)
 function wtdStream(exe, args, onLine) {
   return new Promise((resolve, reject) => {
-    const p = cp.spawn(exe, args, { windowsHide: true });
+    // the caller is the user, even when VS Code was started from an agent's shell
+    const env = Object.assign({}, process.env, { WTD_WORKTREE: '', CLAUDECODE: '' });
+    const p = cp.spawn(exe, args, { windowsHide: true, env });
     let out = '', err = '', buf = '';
     p.stdout.on('data', (b) => {
       const s = b.toString(); out += s;
