@@ -15,6 +15,7 @@ use wtd_core::status::Status;
 
 use super::{now, pty::Pty, resume, Daemon, Inner};
 use crate::fleet::USER;
+use crate::messages::AutoApprove;
 
 const MAX_BODY: usize = 32 * 1024;
 /// Open (pending) requests one sender may have at a time.
@@ -53,7 +54,7 @@ pub fn send(d: &Arc<Daemon>, p: &Value) -> Result<Value> {
     }
     if by_user {
         let id = inner.store.next();
-        inner.store.messages.push(Message { id, from, to: to.clone(), body, state: MessageState::Queued, created: now(), delivered_at: 0, origin: None });
+        inner.store.messages.push(Message { id, from, to: to.clone(), body, state: MessageState::Queued, created: now(), ..Default::default() });
         d.messages_changed(&mut inner);
         drop(inner);
         deliver_next(d, &to);
@@ -62,12 +63,21 @@ pub fn send(d: &Arc<Daemon>, p: &Value) -> Result<Value> {
         let live = inner.worktrees.get(&to).is_some_and(|w| w.live);
         return Ok(json!({ "id": id, "state": state, "from": USER, "to": to, "live": live }));
     }
+    if AutoApprove::load(&d.dev).approves(&from, &inner.worktrees[&to]) {
+        let id = inner.store.next();
+        inner.store.messages.push(Message { id, from: from.clone(), to: to.clone(), body, state: MessageState::Queued, created: now(), auto: true, ..Default::default() });
+        d.messages_changed(&mut inner);
+        eprintln!("[{}] message #{id} {from} → {to} auto-approved (delegator to its own worker)", now());
+        drop(inner);
+        deliver_next(d, &to);
+        return Ok(json!({ "id": id, "state": "queued", "auto": true, "from": from, "to": to }));
+    }
     let pending = inner.store.messages.iter().filter(|m| m.from == from && m.state == MessageState::Pending).count();
     if pending >= MAX_PENDING_PER_SENDER {
-        bail!("{pending} of your messages are already waiting for the user's approval — wait for a decision");
+        bail!("{pending} of your messages are already waiting for the user's approval — ask them to decide (the status bar's \"awaiting approval\" item, the Approvals tab, or `wtd messages ls`), then send again");
     }
     let id = inner.store.next();
-    inner.store.messages.push(Message { id, from: from.clone(), to: to.clone(), body, state: MessageState::Pending, created: now(), delivered_at: 0, origin: None });
+    inner.store.messages.push(Message { id, from: from.clone(), to: to.clone(), body, state: MessageState::Pending, created: now(), ..Default::default() });
     d.messages_changed(&mut inner);
     eprintln!("[{}] message #{id} {from} → {to} pending approval", now());
     Ok(json!({ "id": id, "state": "pending", "from": from, "to": to }))
@@ -92,7 +102,7 @@ pub fn relay(d: &Arc<Daemon>, p: &Value) -> Result<Value> {
             return Ok(json!({})); // the sender never heard that it arrived
         }
         let id = inner.store.next();
-        inner.store.messages.push(Message { id, from: from.clone(), to: to.clone(), body: body.into(), state: MessageState::Queued, created: now(), delivered_at: 0, origin });
+        inner.store.messages.push(Message { id, from: from.clone(), to: to.clone(), body: body.into(), state: MessageState::Queued, created: now(), origin, ..Default::default() });
         d.messages_changed(&mut inner);
         eprintln!("[{}] message #{id} {from} → {to} from a peer", now());
     }
@@ -267,6 +277,15 @@ mod tests {
         Arc::new(Daemon { dev, inner: Mutex::new(inner), tx, next_conn: AtomicU64::new(1), watchers: Mutex::new(HashMap::new()), updates: Default::default(), platforms: Default::default(), metrics_wake: Default::default(), disk_wake: Default::default(), docs_port: None, peers: Default::default() })
     }
 
+    fn nest(d: &Arc<Daemon>, id: &str, parent: &str) {
+        d.lock().worktrees.get_mut(id).unwrap().parent = Some(parent.into());
+    }
+
+    fn auto_approve(d: &Arc<Daemon>) {
+        std::fs::create_dir_all(d.dev.join(".wtd")).unwrap();
+        AutoApprove::DelegatorToOwnWorkers.save(&d.dev).unwrap();
+    }
+
     fn send_from(d: &Arc<Daemon>, from: &str, to: &str) -> u64 {
         let dir = crate::paths::worktree_root(&d.dev, from);
         send(d, &json!({ "from_dir": dir.to_string_lossy(), "to": to, "body": "hi" })).unwrap()["id"].as_u64().unwrap()
@@ -306,6 +325,47 @@ mod tests {
         assert_eq!(r["decided"], json!([b, c]));
         assert_eq!((state(&d, a), state(&d, b), state(&d, c)), (MessageState::Queued, MessageState::Denied, MessageState::Denied));
         assert!(d.lock().store.open_messages().iter().all(|m| m.id == a));
+    }
+
+    #[test]
+    fn auto_approve_is_off_by_default() {
+        let d = daemon("auto-off", &["delegate/r", "r/feat/a"]);
+        nest(&d, "r/feat/a", "delegate/r");
+        let id = send_from(&d, "delegate/r", "r/feat/a");
+        assert_eq!(state(&d, id), MessageState::Pending);
+    }
+
+    #[test]
+    fn auto_approve_covers_only_a_delegators_own_workers() {
+        let d = daemon("auto-on", &["delegate/r", "delegate/q", "r/feat/a", "r/feat/b", "q/feat/c"]);
+        nest(&d, "r/feat/a", "delegate/r");
+        nest(&d, "q/feat/c", "delegate/q");
+        auto_approve(&d);
+        let own = send_from(&d, "delegate/r", "r/feat/a");
+        let unrelated = send_from(&d, "delegate/r", "r/feat/b");
+        let others_worker = send_from(&d, "delegate/r", "q/feat/c");
+        let to_delegator = send_from(&d, "delegate/r", "delegate/q");
+        let worker_up = send_from(&d, "r/feat/a", "delegate/r");
+        assert_eq!(state(&d, own), MessageState::Queued);
+        assert!(d.lock().store.messages.iter().find(|m| m.id == own).unwrap().auto);
+        for id in [unrelated, others_worker, to_delegator, worker_up] {
+            assert_eq!(state(&d, id), MessageState::Pending, "#{id}");
+        }
+        // auto-approved ones don't count against the sender's pending limit
+        for _ in 0..MAX_PENDING_PER_SENDER + 1 {
+            send_from(&d, "delegate/r", "r/feat/a");
+        }
+    }
+
+    #[test]
+    fn decides_many_for_the_cli() {
+        let d = daemon("cli", &["delegate/r", "r/feat/a", "r/feat/b"]);
+        let (a, b) = (send_from(&d, "delegate/r", "r/feat/a"), send_from(&d, "delegate/r", "r/feat/b"));
+        let listed: Vec<Message> = serde_json::from_value(list(&d, &json!({})).unwrap()).unwrap();
+        assert_eq!(listed.iter().map(|m| (m.id, m.state)).collect::<Vec<_>>(), [(b, MessageState::Pending), (a, MessageState::Pending)]);
+        let r = decide(&d, &json!({ "ids": [a, b, 99], "approve": true })).unwrap();
+        assert_eq!(r["decided"], json!([a, b]));
+        assert_eq!((state(&d, a), state(&d, b)), (MessageState::Queued, MessageState::Queued));
     }
 
     #[test]
