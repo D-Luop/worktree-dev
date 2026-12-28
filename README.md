@@ -124,13 +124,19 @@ extension's:
 *WorkTreeDev: New Session*:
 
 1. Pick the account, showing live usage for Claude and Codex.
-2. Pick the repo.
+2. Pick the repo, or paste an issue or PR link (`https://github.com/owner/repo/issues/123`, `/pull/123`
+   or `owner/repo#123`) and choose *Start on owner/repo#123*. That skips step 3. If WorkTreeDev doesn't
+   have the repo yet, it clones it first under a name you can edit. *Add a repository…* clones a GitHub
+   URL, `owner/repo` or any git URL from here, and *New local repo…* makes an empty one, so you don't
+   need Settings.
 3. Pick an issue from the repo's GitHub Issues or from its Project board (yours first), or start a
-   blank session or an existing branch.
-4. Name the branch.
+   blank session or an existing branch. You can paste an issue or PR link here too, even one from
+   another repo.
+4. Name the branch. For an issue it's proposed as `fix/123-…`, `docs/123-…` or `feat/123-…` from its
+   labels.
 
-The chosen issue is seeded into the worktree's `CLAUDE.md`. If the repo's Project source names a
-"started" column, the card moves there.
+The chosen issue is seeded into the worktree's `CLAUDE.md` and linked as its ticket. If the repo's
+Project source names a "started" column, the card moves there.
 
 **The Changes panel** is in VS Code's right sidebar, next to the focused session's Claude chat, and shows
 its commits and diff:
@@ -191,7 +197,7 @@ straight off the clone. Registered repos keep working alongside it; a registered
 clone with the same name.
 
 **Linked ticket on disk:** a worktree can be linked to a GitHub issue or PR. New Session links the
-issue you pick; the roster's ticket button links anything else, and the PR for the worktree's branch
+issue you pick or paste; the roster's ticket button links anything else, and the PR for the worktree's branch
 is found automatically. The linked item is written to `.claude-ticket.md` in the worktree:
 
 - its description and comments
