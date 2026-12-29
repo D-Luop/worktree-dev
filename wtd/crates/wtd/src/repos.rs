@@ -9,6 +9,8 @@
 //! live under [`Repo::admin`].
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Result};
 use serde::Serialize;
@@ -29,6 +31,15 @@ pub struct Repo {
 impl Repo {
     pub fn is_folder(&self) -> bool {
         self.kind == "folder"
+    }
+
+    /// `(distro, /linux/path)` of a clone inside a WSL distro, seen from Windows. Its git and its
+    /// worktrees run in that distro.
+    pub fn wsl(&self) -> Option<(String, String)> {
+        if cfg!(unix) {
+            return None;
+        }
+        crate::wsl_backend::path::from_unc(&self.path.to_string_lossy())
     }
 }
 
@@ -67,7 +78,23 @@ fn valid_slug(s: &str) -> bool {
 
 /// Clones found under the repos folder (two levels deep), first name wins.
 pub fn discovered(dev: &Path) -> Vec<Repo> {
+    static SEEN: Mutex<Option<(PathBuf, Instant, Vec<Repo>)>> = Mutex::new(None);
     let Some(root) = repos_dir(dev) else { return vec![] };
+    if crate::wsl_backend::path::from_unc(&root.to_string_lossy()).is_none() {
+        return clones_in(&root);
+    }
+    // a distro's files are slow to list from Windows, and one command looks repos up many times
+    if let Some((r, at, list)) = SEEN.lock().unwrap().as_ref() {
+        if *r == root && at.elapsed() < Duration::from_secs(20) {
+            return list.clone();
+        }
+    }
+    let list = clones_in(&root);
+    *SEEN.lock().unwrap() = Some((root, Instant::now(), list.clone()));
+    list
+}
+
+fn clones_in(root: &Path) -> Vec<Repo> {
     let mut out: Vec<Repo> = vec![];
     let push = |d: PathBuf, out: &mut Vec<Repo>| {
         let slug = d.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -77,7 +104,7 @@ pub fn discovered(dev: &Path) -> Vec<Repo> {
         let admin = d.join(".git");
         out.push(Repo { url: origin_url(&admin), slug, path: d, admin, kind: "folder" });
     };
-    let mut level1: Vec<PathBuf> = std::fs::read_dir(&root).map(|r| r.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect()).unwrap_or_default();
+    let mut level1: Vec<PathBuf> = std::fs::read_dir(root).map(|r| r.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect()).unwrap_or_default();
     level1.sort();
     let mut groups = vec![];
     for d in level1 {
@@ -155,6 +182,9 @@ pub fn require(dev: &Path, slug: &str) -> Result<Repo> {
 /// attribution stripper as commit-msg, and the guardrail pre-push hook. Existing hooks that aren't
 /// ours are left alone.
 pub fn prepare(dev: &Path, repo: &Repo) -> Result<()> {
+    if repo.wsl().is_some() {
+        return Ok(()); // hooks naming a Windows program would break it; `wsl_backend::repo::ensure_repo` sets it up
+    }
     let excl = repo.admin.join("info").join("exclude");
     std::fs::create_dir_all(excl.parent().unwrap())?;
     let mut text = std::fs::read_to_string(&excl).unwrap_or_default();
@@ -199,7 +229,7 @@ fn pre_push() -> String {
 /// The hooks that keep git identities apart, there only while identities are configured. A clone shared
 /// with another install gets none; its sessions are guarded through their environment instead.
 pub fn identity_hooks(dev: &Path, repo: &Repo) -> Result<()> {
-    if crate::isolated::name(dev).is_some() && !repo.admin.starts_with(dev) {
+    if repo.wsl().is_some() || crate::isolated::name(dev).is_some() && !repo.admin.starts_with(dev) {
         return Ok(());
     }
     let hooks = repo.admin.join("hooks");

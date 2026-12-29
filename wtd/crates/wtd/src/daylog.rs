@@ -154,7 +154,7 @@ pub fn capture(dev: &Path) {
         let e = Event { repo: w.slug.clone(), owner: owner_of(dev, &w.slug, &root), task: w.name.clone(), ..Default::default() };
         out.extend(commits(&root, "HEAD", base.as_deref(), &e));
     }
-    for r in repos::all(dev).into_iter().filter(|r| r.path.is_dir()) {
+    for r in repos::all(dev).into_iter().filter(|r| r.wsl().is_none() && r.path.is_dir()) {
         if let Some(b) = base_ref(dev, &r.slug, &r.path) {
             let e = Event { repo: r.slug.clone(), owner: owner_of(dev, &r.slug, &r.path), ..Default::default() };
             out.extend(commits(&r.path, &b, None, &e));

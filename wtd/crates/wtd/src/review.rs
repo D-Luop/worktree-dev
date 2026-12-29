@@ -464,7 +464,11 @@ pub fn main(args: &[String]) -> Result<i32> {
         // the distro's clone always has the origin it was cloned from
         Host::Wsl { distro, .. } => {
             host.git(&wt, &["fetch", "--quiet", "origin"]);
-            (wsl_backend::repo::default_branch(&wsl_backend::repo::Sh::Wsl(distro.clone()), &wsl_backend::layout(&dev, distro)?, &slug), true)
+            let br = match crate::repos::base(&dev, &slug) {
+                Some(b) => b,
+                None => wsl_backend::repo::default_branch(&wsl_backend::repo::Sh::Wsl(distro.clone()), &wsl_backend::git_dir(&dev, distro, &slug)?),
+            };
+            (br, true)
         }
     };
     // local-only repos (New local repo, no remote yet) diff against their local default branch

@@ -499,6 +499,11 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
     if platform != Platform::host() && !platform.is_wsl() {
         bail!("this machine is '{}', not '{platform}'", Platform::host());
     }
+    if platform == Platform::host() && !paths::repo_less(&slug) {
+        if let Some((d, _)) = crate::repos::find(dev, &slug).and_then(|r| r.wsl()) {
+            bail!("'{slug}' is a clone inside {d}, so its worktrees run there: use --platform wsl:{d}");
+        }
+    }
     if let Platform::Wsl(distro) = &platform {
         if cfg!(unix) {
             bail!("already on Linux: drop --platform {platform}");

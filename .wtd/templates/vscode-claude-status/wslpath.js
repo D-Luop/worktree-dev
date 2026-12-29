@@ -43,4 +43,9 @@ function remoteUri(fp) {
   return w ? 'vscode-remote://wsl+' + encodeURIComponent(w.distro) + w.linux.split('/').map(encodeURIComponent).join('/') : null;
 }
 
-module.exports = { fromUnc, windowsWorktree, gitCommand, wslShell, remoteUri };
+// a distro user's home as Windows sees it, to open a folder dialog in
+function home(distro, user) {
+  return '\\\\wsl.localhost\\' + distro + (user === 'root' ? '\\root' : '\\home' + (user ? '\\' + user : ''));
+}
+
+module.exports = { home, fromUnc, windowsWorktree, gitCommand, wslShell, remoteUri };

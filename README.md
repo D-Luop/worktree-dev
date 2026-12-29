@@ -196,6 +196,13 @@ keep your git clones. Every clone in it, or one subfolder down, becomes a repo, 
 straight off the clone. Registered repos keep working alongside it; a registered name wins over a
 clone with the same name.
 
+On Windows the folder can be inside a WSL distro (**WSL folder…**). Worktrees of those repos are cut from
+your clones there and always run in that distro.
+
+**Signing in to accounts:** Settings → Accounts shows a sign-in link you can open in any browser or profile it
+finds, or copy to another device. For Claude, paste the code you get back. Codex works the other way
+round: it gives you a code to enter on the page.
+
 **Linked ticket on disk:** a worktree can be linked to a GitHub issue or PR. New Session links the
 issue you pick or paste; the roster's ticket button links anything else, and the PR for the worktree's branch
 is found automatically. The linked item is written to `.claude-ticket.md` in the worktree:

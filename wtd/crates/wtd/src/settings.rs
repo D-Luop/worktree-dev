@@ -191,7 +191,7 @@ fn read_ref(p: &Path) -> Option<String> {
     std::fs::read_to_string(p).ok()?.trim().strip_prefix("ref: ").map(String::from)
 }
 
-fn default_branch(bare: &Path) -> Option<String> {
+pub(crate) fn default_branch(bare: &Path) -> Option<String> {
     read_ref(&bare.join("refs").join("remotes").join("origin").join("HEAD"))
         .and_then(|r| r.strip_prefix("refs/remotes/origin/").map(String::from))
         .or_else(|| read_ref(&bare.join("HEAD")).and_then(|r| r.strip_prefix("refs/heads/").map(String::from)))
@@ -215,6 +215,10 @@ struct RepoInfo {
     guardrails: Value,
     /// this repo's own default platform (`windows` | `wsl:<distro>`), overriding the global one
     platform: Option<String>,
+    /// the branch new worktrees start from, when it isn't `default_branch`
+    base: Option<String>,
+    /// the distro a clone in a WSL repos folder lives in: its worktrees run there
+    wsl: Option<String>,
 }
 
 fn repo_list(dev: &Path) -> Vec<RepoInfo> {
@@ -234,7 +238,9 @@ fn repo_list(dev: &Path) -> Vec<RepoInfo> {
                 github_detected: github_repo_from_url(&r.url),
                 github: cfg.pointer(&format!("/repos/{slug}/github")).cloned().unwrap_or(Value::Null),
                 guardrails: crate::guard::effective(dev, &slug),
-                platform: crate::platforms::repo_default(dev, &cfg, &slug).map(|p| p.to_string()),
+                platform: crate::platforms::repo_platform(dev, &cfg, &r).map(|p| p.to_string()),
+                base: crate::repos::base(dev, &slug),
+                wsl: r.wsl().map(|(d, _)| d),
                 kind: r.kind,
                 path: r.path.to_string_lossy().to_string(),
                 slug,
@@ -769,6 +775,14 @@ fn session_label(s: &str) -> String {
     s.strip_prefix("claude:").unwrap_or(s).to_string()
 }
 
+/// A `BROWSER` that opens nothing.
+fn no_browser() -> PathBuf {
+    if cfg!(unix) {
+        return "true".into();
+    }
+    PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())).join("System32").join("where.exe")
+}
+
 /// Errors unless `label` (`<name>`, `default` or `codex:<name>`) is a login that exists here.
 pub(crate) fn require_login(label: &str) -> Result<()> {
     let (provider, name) = split_label(label);
@@ -841,6 +855,26 @@ pub fn account_main(args: &[String]) -> Result<i32> {
             }
             remove_tree(&dir).with_context(|| format!("removing {}", dir.display()))?;
             out(json!({ "ok": true }))
+        }
+        // for a program to drive (Settings): prints the link instead of opening it, then reads the code
+        ["login", provider, name, "--paste"] => {
+            let dir = account_dir(&home, provider, name)?;
+            let codex = *provider == "codex";
+            let (exe, prefix) = crate::run::command_for(if codex { "codex" } else { "claude" });
+            let mut c = Command::new(exe);
+            c.args(&prefix).args(if codex { ["login", "--device-auth"].as_slice() } else { ["auth", "login", "--claudeai"].as_slice() });
+            c.env_clear().envs(crate::session_env::current()).env("BROWSER", no_browser());
+            let var = if codex { "CODEX_HOME" } else { "CLAUDE_CONFIG_DIR" };
+            if *name == "default" {
+                c.env_remove(var);
+            } else {
+                std::fs::create_dir_all(&dir)?;
+                c.env(var, &dir);
+            }
+            #[cfg(unix)] // become it, so cancelling stops it too
+            return Err(std::os::unix::process::CommandExt::exec(&mut c)).with_context(|| format!("starting {provider}"));
+            #[cfg(windows)]
+            Ok(c.status().with_context(|| format!("starting {provider}"))?.code().unwrap_or(1))
         }
         ["login", provider, name] | ["login", provider, name, ..] => {
             // an interactive sign-in under that account's config dir, in this terminal

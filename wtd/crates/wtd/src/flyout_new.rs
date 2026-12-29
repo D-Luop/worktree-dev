@@ -626,7 +626,7 @@ pub fn load_repos(dev: &Path) -> Vec<RepoOpt> {
     crate::repos::all(dev)
         .into_iter()
         .map(|r| RepoOpt {
-            default_branch: if r.path.is_dir() { gitx::default_branch(&r.path) } else { "main".into() },
+            default_branch: crate::settings::default_branch(&r.admin).unwrap_or_else(|| "main".into()),
             platform: platforms::resolve_for(dev, &r.slug, None).to_string(),
             slug: r.slug,
             path: r.path,
