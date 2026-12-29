@@ -248,6 +248,11 @@ pub fn repo_default(dev: &Path, cfg: &Value, slug: &str) -> Option<Platform> {
         .or_else(|| tsv_platforms(dev).into_iter().find(|(s, _)| s == slug).map(|(_, p)| p))
 }
 
+/// Where a repo's worktrees run unless told otherwise: a clone inside a distro runs in it.
+pub fn repo_platform(dev: &Path, cfg: &Value, r: &crate::repos::Repo) -> Option<Platform> {
+    r.wsl().map(|(d, _)| Platform::Wsl(d)).or_else(|| repo_default(dev, cfg, &r.slug))
+}
+
 /// Explicit choice, then the repo default, then the global default, then this machine.
 pub fn resolve(explicit: Option<Platform>, repo: Option<Platform>, global: Option<Platform>) -> Platform {
     explicit.or(repo).or(global).unwrap_or_default()
@@ -259,7 +264,11 @@ pub fn resolve_for(dev: &Path, slug: &str, explicit: Option<Platform>) -> Platfo
         return explicit.unwrap_or_default();
     }
     let cfg = crate::settings::load_config(dev);
-    resolve(explicit, repo_default(dev, &cfg, slug), global_default(&cfg))
+    let repo = match crate::repos::find(dev, slug) {
+        Some(r) => repo_platform(dev, &cfg, &r),
+        None => repo_default(dev, &cfg, slug),
+    };
+    resolve(explicit, repo, global_default(&cfg))
 }
 
 /// Copy legacy tsv platforms into config.json (an existing config value wins). True if any existed.
@@ -293,7 +302,7 @@ fn show(dev: &Path) -> Value {
     let cfg = crate::settings::load_config(dev);
     let repos: serde_json::Map<String, Value> = crate::repos::all(dev)
         .into_iter()
-        .filter_map(|r| Some((r.slug.clone(), json!(repo_default(dev, &cfg, &r.slug)?.to_string()))))
+        .filter_map(|r| Some((r.slug.clone(), json!(repo_platform(dev, &cfg, &r)?.to_string()))))
         .collect();
     json!({ "default_platform": global_default(&cfg).unwrap_or_default().to_string(), "repos": repos })
 }

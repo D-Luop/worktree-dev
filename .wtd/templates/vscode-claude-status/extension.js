@@ -7,6 +7,7 @@ const { GitView } = require('./gitview.js');   // the native Worktree Changes tr
 const pvs = require('./previews.js');
 const { ChangesPanel } = require('./changespanel.js');   // the commits/diff view in the right sidebar
 const { SettingsPanel, wtdStream } = require('./settings.js');   // the WorkTreeDev Settings editor tab
+const pi = require('./pickicons.js');     // New Session: coloured icons
 const ns = require('./newsession.js');   // New Session: pasted tickets and repo URLs
 const { ResourcesPanel } = require('./resources.js'); // per-session CPU / memory / disk editor tab
 const { Boards } = require('./boards.js');   // roster sections from GitHub projects
@@ -2132,6 +2133,14 @@ function ticketOf(wtPath) {
 
 const BACK = Symbol('back');
 
+const _icons = new Map();
+// a coloured icon for a Quick Pick item
+function pickIcon(shape, color) {
+  const k = shape + ' ' + color;
+  if (!_icons.has(k)) { const i = pi.icon(shape, color); _icons.set(k, { dark: vscode.Uri.parse(i.dark), light: vscode.Uri.parse(i.light) }); }
+  return _icons.get(k);
+}
+
 // One wizard step. `items` may be a promise (shown busy until it resolves). `pinned(filter)` may return an
 // item (with a `key`) to show on top for what was typed, such as a pasted ticket; its `load` promise
 // resolves to fields to merge in later. Resolves with the chosen item, BACK, or undefined (dismissed).
@@ -2204,7 +2213,8 @@ function validBranch(v) {
 function usageText(u) {
   if (!u) return '';
   const p = (l) => (l && typeof l.used === 'number' ? Math.round(l.used) + '%' : '--');
-  return '5h ' + p(u.five_hour) + ' · 7d ' + p(u.seven_day);
+  const worst = Math.max(...[u.five_hour, u.seven_day].map((l) => (l && typeof l.used === 'number' ? l.used : -1)));
+  return (worst < 0 ? '' : pi.usageDot(worst) + ' ') + '5h ' + p(u.five_hour) + ' · 7d ' + p(u.seven_day);
 }
 
 function issueMarkdown(item, detail) {
@@ -2225,8 +2235,8 @@ function ticketPick(text, shows, describe) {
   if (!t) return null;
   const ref = t.repo + '#' + t.number;
   if (!shows.has(ref)) shows.set(ref, wtdJson(['issues', 'show', t.repo, String(t.number)]));
-  return { key: ref, label: '$(link) Start on ' + ref, description: describe(t), alwaysShow: true, ticket: t,
-    load: shows.get(ref).then((d) => (d && d.title ? { label: '$(link) Start on ' + ref + ' — ' + d.title } : null),
+  return { key: ref, iconPath: pickIcon('link', 'blue'), label: 'Start on ' + ref, description: describe(t), alwaysShow: true, ticket: t,
+    load: shows.get(ref).then((d) => (d && d.title ? { label: 'Start on ' + ref + ' — ' + d.title } : null),
       (e) => ({ detail: '$(warning) ' + e.message })) };
 }
 
@@ -2289,7 +2299,8 @@ async function newSessionWizard(dev) {
         if (!list.length) continue;
         items.push({ label: prov === 'claude' ? 'Claude' : 'Codex', kind: vscode.QuickPickItemKind.Separator });
         for (const a of list) items.push({
-          label: (prov === 'claude' ? '$(sparkle) ' : '$(symbol-misc) ') + a.name + (a.logged_in ? '' : ' $(circle-slash)'),
+          iconPath: !a.logged_in ? pickIcon(prov === 'claude' ? 'sparkle' : 'hex', 'gray') : prov === 'claude' ? pickIcon('sparkle', 'claude') : pickIcon('hex', 'teal'),
+          label: a.name + (a.logged_in ? '' : ' $(circle-slash)'),
           description: [a.email, a.plan, a.logged_in ? usageText(usage.get(prov === 'codex' ? 'codex:' + a.name : a.name)) : ''].filter(Boolean).join(' · '),
           detail: !a.logged_in ? 'Not logged in — log in from Settings → Accounts' : (a.roles || []).includes('dev') ? 'Default for new sessions' : undefined,
           acct: a,
@@ -2303,12 +2314,12 @@ async function newSessionWizard(dev) {
     }
     if (st.step === 2) {
       const repos = await reposP.catch(() => []);
-      const items = repos.map((r) => ({ label: '$(repo) ' + r.slug, description: r.github_detected || (r.local_only ? 'local repo' : r.url),
-        detail: r.worktrees + ' worktree' + (r.worktrees === 1 ? '' : 's') + (r.default_branch ? ' · ' + r.default_branch : ''), repo: r }));
+      const items = repos.map((r) => ({ iconPath: pickIcon('repo', pi.hue(r.slug)), label: r.slug, description: r.github_detected || (r.local_only ? 'local repo' : r.url),
+        detail: [r.worktrees ? r.worktrees + ' worktree' + (r.worktrees === 1 ? '' : 's') : '', r.base || r.default_branch, r.wsl && '🐧 ' + r.wsl].filter(Boolean).join(' · '), repo: r }));
       items.push({ label: '', kind: vscode.QuickPickItemKind.Separator },
-        { label: '$(lightbulb) Planning agent', description: 'no repo yet — scope a new app', plan: true },
-        { label: '$(add) Add a repository…', description: 'clone from GitHub or any git URL', add: true },
-        { label: '$(new-folder) New local repo…', description: 'empty, no remote', local: true },
+        { iconPath: pickIcon('bulb', 'yellow'), label: 'Planning agent', description: 'no repo yet — scope a new app', plan: true },
+        { iconPath: pickIcon('plus', 'green'), label: 'Add a repository…', description: 'clone from GitHub or any git URL', add: true },
+        { iconPath: pickIcon('folder', 'teal'), label: 'New local repo…', description: 'empty, no remote', local: true },
         { label: '$(gear) Manage repositories in Settings', settings: true });
       const it = await wizardPick({ title: T, step: 2, total: 4, placeholder: 'Which repository? Or paste an issue or PR link', items,
         active: (i) => st.repo && i.repo && i.repo.slug === st.repo.slug,
@@ -2342,23 +2353,27 @@ async function newSessionWizard(dev) {
     if (st.step === 3) {
       const slug = st.repo.slug;
       const base = [
-        { label: '$(organization) Delegator', description: 'long-lived home for ' + slug + ' docs and research; its agent starts worktrees for you', delegate: true },
-        { label: '$(add) Blank session', description: 'start from ' + (st.repo.default_branch || 'the default branch'), blank: true },
-        { label: '$(git-branch) Existing branch…', description: 'check out a branch that already exists', existing: true },
+        { iconPath: pickIcon('people', 'purple'), label: 'Delegator', description: 'long-lived home for ' + slug + ' docs and research; its agent starts worktrees for you', delegate: true },
+        { iconPath: pickIcon('plus', 'green'), label: 'Blank session', description: 'start from ' + (st.repo.base || st.repo.default_branch || 'the default branch'), blank: true },
+        { iconPath: pickIcon('branch', 'blue'), label: 'Existing branch…', description: 'check out a branch that already exists', existing: true },
       ];
       const noSource = !(st.repo.github && st.repo.github.issueSource) && !st.repo.github_detected;
       const loaded = noSource ? Promise.resolve([...base, { label: '', kind: vscode.QuickPickItemKind.Separator },
-        { label: '$(link) Link this repo to GitHub issues…', description: 'Settings', settings: true }])
+        { iconPath: pickIcon('link', 'blue'), label: 'Link this repo to GitHub issues…', description: 'Settings', settings: true }])
         : wtdJson(['issues', 'ls', slug]).then((r) => {
         const src = r.source || {};
         const where = src.kind === 'project' ? 'Project #' + src.number + (src.offer && src.offer.length ? ' · ' + src.offer.join(', ') : '') : 'Issues · ' + (src.repo || '');
-        const list = dev.boards.pickable(r.items || [], dev._daemonRows().rows).map((i) => ({
-          label: (i.kind === 'draft' ? '$(note) ' : '$(issues) ') + (i.number ? '#' + i.number + ' ' : '') + i.title,
-          description: [i.status, (i.labels || []).join(', ')].filter(Boolean).join(' · '),
-          detail: (i.mine ? '$(account) assigned to you' : (i.assignees || []).length ? 'assigned to ' + i.assignees.join(', ') : undefined),
+        const items = dev.boards.pickable(r.items || [], dev._daemonRows().rows);
+        const colors = pi.areaColors(items.map((i) => i.title));
+        const row = (i) => ({
+          iconPath: pickIcon(i.kind === 'draft' ? 'note' : i.mine ? 'mine' : 'issue', colors.get(pi.area(i.title)) || 'gray'),
+          label: (i.number ? '#' + i.number + ' ' : '') + i.title,
+          description: [i.status, ...(i.labels || []).map(pi.label), i.mine || !(i.assignees || []).length ? '' : '→ ' + i.assignees.join(', ')].filter(Boolean).join(' · '),
           item: i,
-        }));
-        return [...base, { label: where + ' (' + list.length + ')', kind: vscode.QuickPickItemKind.Separator }, ...list];
+        });
+        const section = (name, l) => (l.length ? [{ label: name + ' (' + l.length + ')', kind: vscode.QuickPickItemKind.Separator }, ...l.map(row)] : []);
+        const list = [...section('Assigned to you', items.filter((i) => i.mine)), ...section(where, items.filter((i) => !i.mine))];
+        return [...base, ...(list.length ? list : [{ label: where + ' (0)', kind: vscode.QuickPickItemKind.Separator }])];
       }, (e) => [...base, { label: '', kind: vscode.QuickPickItemKind.Separator }, { label: '$(warning) Couldn’t load issues', detail: e.message, settings: true }]);
       const it = await wizardPick({ title: T, step: 3, total: 4, placeholder: 'What will this session work on? (type to search issues, or paste a link)', items: loaded,
         pinned: (v) => ticketPick(v, shows, (t) => (ns.repoFor([st.repo], t.repo) ? slug : 'in ' + slug)) });
@@ -2394,7 +2409,7 @@ async function newSessionWizard(dev) {
     if (st.step === 5) {
       const groups = (dev.daemon && dev.daemon.running && dev.daemon.groups) || [];
       if (groups.length) {
-        const items = [{ label: '$(circle-outline) Ungrouped', g: null }, ...groups.map((g) => ({ label: '$(folder) ' + g.name, g: g.id }))];
+        const items = [{ label: 'Ungrouped', iconPath: pickIcon('folder', 'gray'), g: null }, ...groups.map((g) => ({ label: g.name, iconPath: pickIcon('folder', pi.hue(g.name)), g: g.id }))];
         const it = await wizardPick({ title: T, step: 5, total: 5, placeholder: 'Add it to a group?', items });
         if (!it) return; if (it === BACK) { st.step = st.existing || st.delegate ? 3 : 4; continue; }
         st.group = it.g;
@@ -2408,13 +2423,18 @@ async function newSessionWizard(dev) {
 // resolved default) when Windows is the only platform. A Quick Pick can't disable items, so unavailable
 // distros are marked ⊘ with their hints and refused on pick.
 async function pickPlatform(repo, platformsP, cfgP) {
-  const [list, cfg] = await Promise.all([platformsP, cfgP]);
+  let [list, cfg] = await Promise.all([platformsP, cfgP]);
+  if (repo && repo.wsl) {   // the clone is inside a distro: its worktrees run there (or on the other side's own clone)
+    list = (list || []).filter((p) => p.kind === 'peer' || (p.kind === 'wsl' && p.distro === repo.wsl));
+    if (!list.some((p) => p.kind === 'peer')) return { id: 'wsl:' + repo.wsl };
+  }
   const want = (repo && repo.platform) || (cfg && cfg.default_platform) || (IS_WIN ? 'windows' : 'linux');
   if (!list || list.length < 2) return { id: null };   // `agent` resolves the default itself
-  const source = repo && repo.platform ? 'default for ' + repo.slug : cfg && cfg.default_platform && cfg.default_platform !== 'windows' ? 'global default' : '';
+  const source = repo && repo.wsl ? 'where ' + repo.slug + ' is cloned' : repo && repo.platform ? 'default for ' + repo.slug : cfg && cfg.default_platform && cfg.default_platform !== 'windows' ? 'global default' : '';
   for (;;) {
     const items = list.map((p) => ({
-      label: (p.kind === 'peer' ? '$(remote) ' + p.peer : p.kind === 'wsl' ? '$(terminal-linux) ' + p.distro : p.kind === 'linux' ? '$(terminal-linux) Linux' : '$(window) Windows') + (p.ok ? '' : ' $(circle-slash)'),
+      iconPath: p.kind === 'peer' ? pickIcon('remote', p.ok ? 'purple' : 'gray') : p.kind === 'windows' ? pickIcon('windows', p.ok ? 'blue' : 'gray') : pickIcon('terminal', p.ok ? 'orange' : 'gray'),
+      label: (p.kind === 'peer' ? p.peer : p.kind === 'wsl' ? p.distro : p.kind === 'linux' ? 'Linux' : 'Windows') + (p.ok ? '' : ' $(circle-slash)'),
       description: [p.id === want && source ? source : '', p.kind === 'peer' ? 'the other WorkTreeDev' : '', p.default_user ? 'as ' + p.default_user : '',
         ['git', 'claude', 'codex'].filter((t) => p.kind !== 'peer' && p.tools && p.tools[t]).join(' · ')].filter(Boolean).join(' · '),
       detail: p.ok ? undefined : (p.hints || []).join(' · ') || 'not available',
@@ -2442,7 +2462,7 @@ async function onPeer(peer, st) {
   const same = usable.find((a) => a.provider === st.account.provider && a.name === st.account.name);
   if (same || usable.length < 2) return { account: same || usable[0] || null };
   const it = await wizardPick({ title: 'New Session', step: 2, total: 4, placeholder: st.account.name + ' isn’t logged in on ' + peer + '. Which account there?',
-    items: usable.map((a) => ({ label: (a.provider === 'claude' ? '$(sparkle) ' : '$(symbol-misc) ') + a.name, description: [a.email, a.plan].filter(Boolean).join(' · '), a })) });
+    items: usable.map((a) => ({ iconPath: a.provider === 'claude' ? pickIcon('sparkle', 'claude') : pickIcon('hex', 'teal'), label: a.name, description: [a.email, a.plan].filter(Boolean).join(' · '), a })) });
   return !it || it === BACK ? it : { account: it.a };
 }
 
@@ -2450,13 +2470,14 @@ async function onPeer(peer, st) {
 async function pickBranch(dev, slug) {
   const repo = (await wtdJson(['repo', 'ls'])).find((r) => r.slug === slug);
   const bare = repo ? repo.path : path.join(DEV, 'repos', slug, '.bare');
-  const branches = new Promise((resolve, reject) => cp.execFile('git', ['-c', 'safe.bareRepository=all', '-C', bare, 'for-each-ref', '--sort=-committerdate',
-    '--format=%(refname:short)\t%(committerdate:relative)\t%(subject)', 'refs/remotes/origin', 'refs/heads'], { windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (e, so) => {
+  const git = wsl.gitCommand(bare, ['-c', 'safe.bareRepository=all', 'for-each-ref', '--sort=-committerdate',
+    '--format=%(refname:short)\t%(committerdate:relative)\t%(subject)', 'refs/remotes/origin', 'refs/heads']);
+  const branches = new Promise((resolve, reject) => cp.execFile(git.cmd, git.args, { windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (e, so) => {
     if (e) return reject(e);
     const seen = new Set();
     resolve((so || '').split('\n').filter(Boolean).map((l) => l.split('\t')).map(([ref, when, subj]) => ({ name: ref.replace(/^origin\//, ''), when, subj }))
       .filter((b) => b.name !== 'HEAD' && b.name !== 'origin' && !seen.has(b.name) && seen.add(b.name))
-      .map((b) => ({ label: '$(git-branch) ' + b.name, description: b.when, detail: b.subj, branch: b.name })));
+      .map((b) => ({ iconPath: pickIcon('branch', /^(main|master|qa|dev|develop)$/.test(b.name) ? 'green' : pi.hue(b.name.split('/')[0])), label: b.name, description: b.when, detail: b.subj, branch: b.name })));
   }));
   const it = await wizardPick({ title: 'New Session', step: 3, total: 4, placeholder: 'Which branch?', items: branches });
   if (!it) return undefined; if (it === BACK) return BACK;

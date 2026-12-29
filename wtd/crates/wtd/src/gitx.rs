@@ -16,9 +16,30 @@ pub fn git() -> Command {
     c
 }
 
+/// `git <args>`, run inside the distro when `-C` names a folder there (a `\\wsl.localhost\…` path):
+/// Windows' git is slow over that share and refuses a clone another user owns.
+fn command(args: &[&str]) -> Command {
+    let Some(a) = in_distro(args) else {
+        let mut c = git();
+        c.args(args);
+        return c;
+    };
+    let mut c = Command::new(crate::wsl_backend::wsl_exe());
+    c.args(a).env_remove("WSLENV");
+    sys::no_window(&mut c);
+    c
+}
+
+fn in_distro(args: &[&str]) -> Option<Vec<String>> {
+    let ["-C", dir, rest @ ..] = args else { return None };
+    let (distro, linux) = crate::wsl_backend::path::from_unc(dir)?;
+    let argv = [&["git", "-c", "safe.bareRepository=all"], rest].concat();
+    Some(crate::wsl_backend::exec_args(&distro, Some(&linux), &argv))
+}
+
 /// Run git with inherited stdio (progress visible); error if it fails.
 pub fn run(args: &[&str]) -> Result<()> {
-    let st = git().args(args).stdin(Stdio::null()).status().context("running git")?;
+    let st = command(args).stdin(Stdio::null()).status().context("running git")?;
     if !st.success() {
         bail!("git {} failed", args.join(" "));
     }
@@ -27,12 +48,12 @@ pub fn run(args: &[&str]) -> Result<()> {
 
 /// Run git quietly; Ok(true) on success.
 pub fn ok(args: &[&str]) -> bool {
-    git().args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+    command(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
 }
 
 /// Trimmed stdout, or an error carrying git's stderr.
 pub fn out(args: &[&str]) -> Result<String> {
-    let o = git().args(args).stdin(Stdio::null()).output().context("running git")?;
+    let o = command(args).stdin(Stdio::null()).output().context("running git")?;
     if !o.status.success() {
         bail!("git {}: {}", args.join(" "), String::from_utf8_lossy(&o.stderr).trim());
     }
@@ -89,7 +110,12 @@ pub fn ref_path(dev: &Path, slug: &str, branch: &str) -> PathBuf {
 
 /// Create or refresh a detached, read-only checkout of slug@branch under `refs/`. Returns its path.
 pub fn ensure_ref(dev: &Path, slug: &str, branch: &str) -> Result<PathBuf> {
-    let b = require_repo(dev, slug)?;
+    let repo = crate::repos::require(dev, slug)?;
+    if let Some((distro, _)) = repo.wsl() {
+        let (_, p) = crate::wsl_backend::ensure_ref(dev, &distro, slug, Some(branch))?;
+        return Ok(crate::wsl_backend::path::unc(&distro, &p));
+    }
+    let b = repo.path;
     let bs = s(&b);
     let _ = ok(&["-C", &bs, "fetch", "--quiet", "origin"]);
     let r = if ref_exists(&b, &format!("refs/remotes/origin/{branch}")) {
@@ -129,8 +155,8 @@ pub fn list_refs(dev: &Path) -> Vec<(String, PathBuf, String)> {
     let mut v = Vec::new();
     for repo in crate::repos::all(dev) {
         let (slug, b) = (repo.slug, repo.path);
-        if !b.is_dir() {
-            continue;
+        if crate::wsl_backend::path::from_unc(&s(&b)).is_some() || !b.is_dir() {
+            continue; // a clone in a distro keeps its refs there
         }
         let Ok(list) = out(&["-C", &s(&b), "worktree", "list", "--porcelain"]) else { continue };
         let mut path: Option<PathBuf> = None;
@@ -192,4 +218,18 @@ pub fn ref_main(args: &[String]) -> Result<i32> {
         _ => bail!("usage: ref add|sync|rm <slug>[@<branch>]… | ref sync | ref ls"),
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn git_in_a_distro_runs_there() {
+        let a = in_distro(&["-C", r"\\wsl.localhost\Ubuntu\home\u\Repos\app", "log", "-1"]).unwrap();
+        assert_eq!(a, ["-d", "Ubuntu", "--cd", "/home/u/Repos/app", "--exec", "git", "-c", "safe.bareRepository=all", "log", "-1"]);
+        assert!(in_distro(&["-C", r"C:\src\app", "log"]).is_none());
+        assert!(in_distro(&["-C", "/home/u/app", "log"]).is_none());
+        assert!(in_distro(&["version"]).is_none());
+    }
 }

@@ -196,6 +196,9 @@ keep your git clones. Every clone in it, or one subfolder down, becomes a repo, 
 straight off the clone. Registered repos keep working alongside it; a registered name wins over a
 clone with the same name.
 
+On Windows the folder can be inside a WSL distro (**WSL folder…**). Worktrees of those repos are cut from
+your clones there and always run in that distro.
+
 **Linked ticket on disk:** a worktree can be linked to a GitHub issue or PR. New Session links the
 issue you pick or paste; the roster's ticket button links anything else, and the PR for the worktree's branch
 is found automatically. The linked item is written to `.claude-ticket.md` in the worktree:

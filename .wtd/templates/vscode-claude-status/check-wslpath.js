@@ -20,4 +20,8 @@ assert.strictEqual(remoteUri('\\\\wsl.localhost\\Ubuntu\\home\\u\\a b.rs'), 'vsc
 assert.strictEqual(remoteUri('D:\\x'), null);
 assert.strictEqual(windowsWorktree('/home/u/w'), null);
 assert.strictEqual(windowsWorktree('/mnt/c/no/such/worktree'), null);
+const { home } = require('./wslpath.js');
+assert.strictEqual(home('Ubuntu', 'me'), '\\\\wsl.localhost\\Ubuntu\\home\\me');
+assert.strictEqual(home('Ubuntu', 'root'), '\\\\wsl.localhost\\Ubuntu\\root');
+assert.strictEqual(home('Ubuntu', undefined), '\\\\wsl.localhost\\Ubuntu\\home');
 console.log('wslpath: ok');

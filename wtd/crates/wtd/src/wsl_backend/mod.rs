@@ -57,11 +57,18 @@ pub fn shell_args(distro: &str, cd: &str) -> Vec<String> {
     base_args(distro, Some(cd))
 }
 
+/// Stands in for an empty argument: some versions of wsl.exe refuse those (`E_INVALIDARG`).
+const EMPTY: &str = "@wtd-empty@";
+const RESTORE_EMPTY: &str = r#"i=$#; while [ "$i" -gt 0 ]; do a=$1; shift; [ "$a" != @wtd-empty@ ] || a=; set -- "$@" "$a"; i=$((i-1)); done
+"#;
+
 /// `sh -c <script> sh <args…>`: one `wsl.exe` round trip for a batch of commands.
 pub fn sh_args(distro: &str, cd: Option<&str>, script: &str, args: &[&str]) -> Vec<String> {
-    let mut argv = vec!["sh", "-c", script, "sh"];
-    argv.extend_from_slice(args);
-    exec_args(distro, cd, &argv)
+    let restore = if args.contains(&"") { RESTORE_EMPTY } else { "" };
+    let script = format!("{restore}{script}");
+    let mut v = exec_args(distro, cd, &["sh", "-c", &script, "sh"]);
+    v.extend(args.iter().map(|a| if a.is_empty() { EMPTY } else { a }.to_string()));
+    v
 }
 
 /// The environment for a `wsl.exe` session: this process's (minus a parent Claude session's
@@ -305,6 +312,29 @@ pub fn layout(dev: &Path, distro: &str) -> Result<Layout> {
     Ok(Layout { root: dev_root(dev, distro)? })
 }
 
+/// The git dir worktrees in `distro` are cut from: the user's own clone when the repos folder is in that
+/// distro, else the one kept under the distro's dev root.
+fn source(layout: &Layout, distro: &str, r: &crate::repos::Repo) -> (String, bool) {
+    match r.wsl().filter(|(d, _)| d.eq_ignore_ascii_case(distro)) {
+        Some((_, clone)) => (path::join(&clone, ".git"), true),
+        None => (layout.bare(&r.slug), false),
+    }
+}
+
+pub fn git_dir(dev: &Path, distro: &str, slug: &str) -> Result<String> {
+    Ok(source(&layout(dev, distro)?, distro, &crate::repos::require(dev, slug)?).0)
+}
+
+/// [`source`], cloned and set up if needed.
+fn ensure_source(dev: &Path, sh: &repo::Sh, layout: &Layout, distro: &str, slug: &str) -> Result<String> {
+    let r = crate::repos::require(dev, slug)?;
+    let (git_dir, own) = source(layout, distro, &r);
+    let remote = if own { r.url.clone() } else { repo::remote_for(&r.url)? };
+    // an isolated install leaves the hooks and config of a clone it shares alone, as `repos::prepare` does
+    repo::ensure_repo(sh, dev, &git_dir, &remote, own && crate::isolated::name(dev).is_some())?;
+    Ok(git_dir)
+}
+
 /// Clone the repo into the distro if needed and check out `<slug>/<name>` there; registers it.
 /// Returns the entry and whether the worktree was just created.
 pub fn create(dev: &Path, distro: &str, slug: &str, name: &str, base: Option<&str>) -> Result<(Entry, bool)> {
@@ -318,13 +348,12 @@ pub fn create(dev: &Path, distro: &str, slug: &str, name: &str, base: Option<&st
     if let Some(e) = find_any(dev, &id).filter(|e| !e.distro.eq_ignore_ascii_case(distro)) {
         bail!("'{id}' is already a WSL worktree in '{}'", e.distro);
     }
-    let r = crate::repos::require(dev, slug)?;
-    let remote = repo::remote_for(&r.url)?;
     let layout = layout(dev, distro)?;
     let sh = repo::Sh::Wsl(distro.to_string());
-    repo::ensure_repo(&sh, dev, &layout, slug, &remote)?;
-    let created = repo::create_worktree(&sh, &layout, slug, name, base)?;
-    let e = Entry { id, slug: slug.into(), name: name.into(), distro: distro.into(), wsl_path: layout.worktree(slug, name), archived: false };
+    let git_dir = ensure_source(dev, &sh, &layout, distro, slug)?;
+    let wsl_path = layout.worktree(slug, name);
+    let created = repo::create_worktree(&sh, &git_dir, &wsl_path, name, base, crate::repos::base(dev, slug).as_deref())?;
+    let e = Entry { id, slug: slug.into(), name: name.into(), distro: distro.into(), wsl_path, archived: false };
     upsert(dev, e.clone())?;
     Ok((e, created))
 }
@@ -360,12 +389,12 @@ pub fn restore(dev: &Path, e: &Entry) -> Result<Entry> {
 /// A read-only checkout of `slug@branch` inside the distro (`<root>/refs/<slug>/<branch>`), cloning the
 /// repo there first if needed. Returns its Linux path.
 pub fn ensure_ref(dev: &Path, distro: &str, slug: &str, branch: Option<&str>) -> Result<(String, String)> {
-    let r = crate::repos::require(dev, slug)?;
     let layout = layout(dev, distro)?;
     let sh = repo::Sh::Wsl(distro.to_string());
-    repo::ensure_repo(&sh, dev, &layout, slug, &repo::remote_for(&r.url)?)?;
-    let branch = branch.map(String::from).unwrap_or_else(|| repo::default_branch(&sh, &layout, slug));
-    let p = repo::ensure_ref(&sh, &layout, slug, &branch)?;
+    let git_dir = ensure_source(dev, &sh, &layout, distro, slug)?;
+    let branch = branch.map(String::from).unwrap_or_else(|| repo::default_branch(&sh, &git_dir));
+    let p = layout.reference(slug, &branch);
+    repo::ensure_ref(&sh, &git_dir, &p, &branch)?;
     Ok((branch, p))
 }
 
@@ -386,6 +415,15 @@ mod tests {
         );
         assert_eq!(shell_args("Debian", "/w"), sv(&["-d", "Debian", "--cd", "/w"]));
         assert_eq!(sh_args("U", None, "echo \"$1\"", &["a b"]), sv(&["-d", "U", "--exec", "sh", "-c", "echo \"$1\"", "sh", "a b"]));
+    }
+
+    #[test]
+    fn empty_arguments_survive_wsl_exe() {
+        let v = sh_args("U", None, r#"printf '%s|' "$#" "$@""#, &["a b", "", "c", ""]);
+        assert!(v.iter().all(|a| !a.is_empty()));
+        // what runs inside the distro, with this machine's sh
+        let Ok(o) = Command::new("sh").args(&v[4..]).env("MSYS2_ARG_CONV_EXCL", "*").output() else { return };
+        assert_eq!(String::from_utf8_lossy(&o.stdout), "4|a b||c||");
     }
 
     #[test]

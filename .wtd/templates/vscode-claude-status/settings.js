@@ -4,6 +4,7 @@
 // module in plain node to parse-check the page script (settingsHtml).
 
 const cp = require('child_process');
+const wslpath = require('./wslpath.js');
 const identities = require('./identities');
 
 // a customization layer from a webview message: { repo?, platform? }
@@ -174,6 +175,18 @@ class SettingsPanel {
       case 'reposDirPick': {
         const pick = await vscode.window.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, canSelectMany: false,
           openLabel: 'Use as repos folder', title: 'The folder that holds your git clones' });
+        if (!pick || !pick[0]) return done(false, { cancelled: true });
+        return run(['repo', 'set-dir', pick[0].fsPath]);
+      }
+      // the same dialog, opened inside a distro (it can't be browsed to from the usual places)
+      case 'reposDirPickWsl': {
+        const distros = (await this.wtd(['platforms']).catch(() => [])).filter((p) => p.kind === 'wsl');
+        if (!distros.length) return done(false, { error: 'No WSL distro found.' });
+        const d = distros.length === 1 ? distros[0] : ((await vscode.window.showQuickPick(distros.map((p) => ({ label: p.distro, description: p.default_user ? 'as ' + p.default_user : '', p })),
+          { title: 'Repos folder in WSL', placeHolder: 'Which distro?' })) || {}).p;
+        if (!d) return done(false, { cancelled: true });
+        const pick = await vscode.window.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, canSelectMany: false,
+          defaultUri: vscode.Uri.file(wslpath.home(d.distro, d.default_user)), openLabel: 'Use as repos folder', title: 'The folder in ' + d.distro + ' that holds your git clones' });
         if (!pick || !pick[0]) return done(false, { cancelled: true });
         return run(['repo', 'set-dir', pick[0].fsPath]);
       }
@@ -436,8 +449,9 @@ function settingsHtml() {
       +(dir?(c.reposDirOk?'<span class="chip ok">'+n+' repo'+(n===1?'':'s')+' found</span>':'<span class="chip warn">folder missing</span>'):'')+'</div>'
       +'<div class="sub'+(dir?' mono':'')+'">'+(dir?esc(dir):'Optional — point at the folder where you keep your git clones, and each clone becomes a repo here (no cloning or registering).')+'</div></div>'
       +'<div class="acts"><button class="secondary" data-act="reposDirPick">'+ico('folder-opened')+(dir?'Change…':'Choose folder…')+'</button>'
+      +((Array.isArray(D.platforms)?D.platforms:[]).some(p=>p.kind==='wsl')?'<button class="secondary" title="A folder inside a WSL distro. Its repos run in that distro." data-act="reposDirPickWsl">'+ico('terminal-linux')+'WSL folder…</button>':'')
       +(dir?'<button class="icon" title="Stop using a repos folder" data-act="reposDirClear">'+ico('close')+'</button>':'')+'</div></div>'
-      +(dir?'<div class="body help" style="margin:0">Worktrees are cut straight off those clones. Clones one level down (e.g. <span class="mono">work/api</span>) count too; a name registered below wins over a clone with the same name.</div>':'')
+      +(dir?'<div class="body help" style="margin:0">Worktrees are cut straight off those clones. Clones one level down (e.g. <span class="mono">work/api</span>) count too; a name registered below wins over a clone with the same name.'+(/^[\\\\/]{2}wsl/i.test(dir)?' This folder is inside WSL, so its worktrees and sessions run in that distro.':'')+'</div>':'')
       +'</div>';
   }
   function addRepoCard(){
@@ -862,6 +876,7 @@ function settingsHtml() {
     else if(a==='updCheck') send({op:'updCheck'});
     else if(a==='updApply') send({op:'updApply'});
     else if(a==='reposDirPick') send({op:'reposDirPick'});
+    else if(a==='reposDirPickWsl') send({op:'reposDirPickWsl'});
     else if(a==='reposDirClear') send({op:'reposDirClear'});
     else if(a==='migrateLink'||a==='migrateUnlink'||a==='migratePick'){ ui.busy.migrate=true; delete ui.results.migrate; render(); send({op:a, key:'migrate', dir:b.dataset.dir}); }
     else if(a==='peerRetry') send({op:'peerRetry', key:'peers', name:b.dataset.n});
@@ -919,7 +934,7 @@ function settingsHtml() {
         if(!m.ok) ui.results.migrate=m.cancelled?null:{ok:false,html:esc(m.error)};
         else ui.results.migrate={ok:true,html:m.op==='migrateUnlink'?'Undone. Its worktrees are untouched.':'Migrated '+r.active+' active and '+r.archived+' archived worktrees.'+(miss.length?' Add these repos before opening theirs: '+miss.map(esc).join(', ')+'.':'')}; }
       else if((m.op==='boardSet'||m.op==='baseSet')&&!m.ok) ui.results[k]={ok:false,html:esc(m.error)};
-      else if(m.op==='reposDirPick'||m.op==='reposDirClear'){ if(!m.ok&&!m.cancelled) ui.results['repo:+']={ok:false,html:esc(m.error)}; }
+      else if(m.op==='reposDirPick'||m.op==='reposDirPickWsl'||m.op==='reposDirClear'){ if(!m.ok&&!m.cancelled) ui.results['repo:+']={ok:false,html:esc(m.error)}; }
       else if(m.op==='accountAdd'){ ui.results[k]=m.ok?{ok:true,html:'Created — finish signing in in the terminal that just opened.'}:{ok:false,html:esc(m.error)}; if(m.ok) ui.forms['acct:+']={provider:ui.forms['acct:+'].provider}; }
       render();
     }
