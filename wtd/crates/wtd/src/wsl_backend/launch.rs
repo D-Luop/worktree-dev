@@ -153,6 +153,9 @@ pub fn launch(dev: &Path, distro: &str, o: Opts) -> Result<i32> {
                     sid
                 }
             };
+            if !fresh {
+                agent::carry_or_warn(&path::unc(distro, &home), Path::new(&e.wsl_path), &sid, &path::unc(distro, &cfg));
+            }
             let resume = !fresh && agent::transcript(&path::unc(distro, &cfg), Path::new(&e.wsl_path), &sid).is_file();
             v.extend([if resume { "--resume" } else { "--session-id" }.to_string(), sid]);
             v.extend(seed_prompt);
@@ -226,12 +229,7 @@ fn seed(dev: &Path, e: &Entry, created: bool, o: &Opts) -> Result<()> {
             Err(err) => eprintln!("warning: --ticket {spec}: {err:#}"),
         }
     }
-    if crate::ticket::link_of(dev, &e.id).is_some() || crate::repos::github_repo(dev, &e.slug).is_some() {
-        let (d, i) = (dev.to_path_buf(), e.id.clone());
-        std::thread::spawn(move || {
-            let _ = crate::ticket::sync(&d, &i);
-        });
-    }
+    crate::ticket::sync_at_launch(dev, &e.id);
     let mut refs = vec![];
     for t in &o.ref_tokens {
         let (rs, rb) = t.split_once('@').map(|(a, b)| (a.to_string(), Some(b.to_string()))).unwrap_or((t.clone(), None));

@@ -916,13 +916,9 @@ pub fn account_main(args: &[String]) -> Result<i32> {
                     .max_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
             });
             let mode = match &claude_src {
-                Some(src) if to_provider == "claude" => {
+                Some(_) if to_provider == "claude" => {
                     let id = crate::wt::read_state(&dev, "session-ids", &key).unwrap_or_default();
-                    let dst = crate::agent::transcript(&account_dir(&home, "claude", to_name)?, &wtp, &id);
-                    if *src != dst {
-                        std::fs::create_dir_all(dst.parent().unwrap())?;
-                        std::fs::copy(src, &dst)?;
-                    }
+                    crate::agent::carry_transcript(&home, &wtp, &id, &account_dir(&home, "claude", to_name)?)?;
                     crate::wt::forget_state(&dev, crate::handoff::PENDING, &key);
                     "resume"
                 }

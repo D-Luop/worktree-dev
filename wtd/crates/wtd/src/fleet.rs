@@ -253,7 +253,7 @@ fn newest_first(mut v: Vec<PathBuf>) -> Vec<PathBuf> {
 }
 
 /// A provider's login folders in `home`: the default one, then each named account.
-fn logins(home: &Path, provider: &str) -> Vec<PathBuf> {
+pub(crate) fn logins(home: &Path, provider: &str) -> Vec<PathBuf> {
     let named = std::fs::read_dir(home.join(format!(".{provider}-accounts"))).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir());
     std::iter::once(home.join(format!(".{provider}"))).chain(named).collect()
 }

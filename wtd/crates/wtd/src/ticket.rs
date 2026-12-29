@@ -12,6 +12,8 @@
 //!   wtd ticket link-branch                      (see pr.rs)
 
 use std::path::Path;
+use std::sync::mpsc;
+use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
@@ -269,6 +271,38 @@ pub fn sync(dev: &Path, id: &str) -> Result<bool> {
     }
 }
 
+/// How long a session start waits for its linked ticket's first copy.
+const FIRST_SYNC: Duration = Duration::from_secs(20);
+
+/// Refresh the ticket file as a session starts, in the background. A linked ticket that isn't on disk yet
+/// is waited for, so the session's first look at the worktree finds it.
+pub fn sync_at_launch(dev: &Path, id: &str) {
+    let linked = link_of(dev, id).is_some();
+    if !linked && crate::repos::github_repo(dev, id.split('/').next().unwrap_or("")).is_none() {
+        return;
+    }
+    let first = linked && !paths::worktree_root(dev, id).join(FILE).is_file();
+    let (d, i) = (dev.to_path_buf(), id.to_string());
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(sync(&d, &i).map(|_| ()));
+    });
+    if first {
+        println!("fetching the linked ticket ({FILE})…");
+        if let Some(w) = first_sync_warning(&rx, FIRST_SYNC) {
+            eprintln!("warning: {w}");
+        }
+    }
+}
+
+fn first_sync_warning(rx: &mpsc::Receiver<Result<()>>, wait: Duration) -> Option<String> {
+    match rx.recv_timeout(wait) {
+        Ok(Ok(())) => None,
+        Ok(Err(e)) => Some(format!("couldn't fetch the linked ticket: {e:#}")),
+        Err(_) => Some(format!("the linked ticket hasn't arrived after {}s; starting without it", wait.as_secs())),
+    }
+}
+
 pub fn main(args: &[String]) -> Result<i32> {
     let dev = paths::dev_root()?;
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -323,6 +357,20 @@ pub fn main(args: &[String]) -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_launch_waits_for_the_first_sync_but_not_forever() {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            let _ = tx.send(Ok(()));
+        });
+        assert_eq!(first_sync_warning(&rx, Duration::from_secs(10)), None);
+        let (tx, rx) = mpsc::channel();
+        assert!(first_sync_warning(&rx, Duration::from_millis(10)).unwrap().contains("starting without it"));
+        tx.send(Err(anyhow::anyhow!("offline"))).unwrap();
+        assert!(first_sync_warning(&rx, Duration::from_secs(10)).unwrap().contains("offline"));
+    }
 
     #[test]
     fn parses_urls_and_refs() {
