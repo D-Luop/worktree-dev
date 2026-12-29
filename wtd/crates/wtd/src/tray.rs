@@ -22,6 +22,7 @@ use wtd_core::model::{Account, Metrics, Worktree};
 use wtd_core::protocol::{method, Push, ServerLine};
 use wtd_core::status::Status;
 
+use crate::flyout::{self, Action};
 use crate::{client::Client, paths, sys};
 
 const WM_TRAY: u32 = WM_APP + 1;
@@ -53,8 +54,6 @@ pub(crate) struct View {
     pub running: bool,
     pub sessions: u32,
     pub need_you: u32,
-    /// sessions the daemon hosts (stopping it ends them)
-    pub hosted: u32,
 }
 
 struct Tray {
@@ -203,7 +202,7 @@ pub fn main(args: &[String]) -> Result<i32> {
 fn watch_daemon(hwnd: isize) {
     let post = |v: View| unsafe {
         let packed = ((v.sessions.min(0xFFFF) as isize) << 16) | v.need_you.min(0xFFFF) as isize;
-        PostMessageW(hwnd as HWND, WM_STATE, (v.running as usize) | ((v.hosted.min(0xFFFF) as usize) << 1), packed);
+        PostMessageW(hwnd as HWND, WM_STATE, v.running as usize, packed);
     };
     loop {
         if let Ok(Some(mut c)) = Client::connect() {
@@ -219,7 +218,6 @@ fn watch_daemon(hwnd: isize) {
                     running: true,
                     sessions: wts.values().filter(|w| w.live).count() as u32,
                     need_you: wts.values().filter(|w| w.status == Status::Input && !w.unreachable).count() as u32 + approvals,
-                    hosted: wts.values().filter(|w| w.hosted && w.peer.is_none()).count() as u32,
                 };
                 loop {
                     match c.read() {
@@ -271,7 +269,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             0
         }
         WM_STATE => {
-            let v = View { running: wp & 1 != 0, hosted: ((wp >> 1) & 0xFFFF) as u32, sessions: ((lp >> 16) & 0xFFFF) as u32, need_you: (lp & 0xFFFF) as u32 };
+            let v = View { running: wp != 0, sessions: ((lp >> 16) & 0xFFFF) as u32, need_you: (lp & 0xFFFF) as u32 };
             let changed = {
                 let mut t = TRAY.lock().unwrap();
                 let t = t.as_mut().unwrap();
@@ -406,7 +404,7 @@ fn update_balloon(u: &serde_json::Value) {
         return;
     }
     let mut last = UPDATE_BALLOON.lock().unwrap();
-    if *last != ver && balloon(&format!("WorkTreeDev {ver} is ready"), &format!("Restart to update from the ⚙ menu ({hosted} live session{} will end), or it installs once they've closed.", if hosted == 1 { "" } else { "s" })) {
+    if *last != ver && balloon(&format!("WorkTreeDev {ver} is ready"), &format!("Restart to update from the ⚙ menu ({hosted} live session{} will restart), or it installs once they've closed.", if hosted == 1 { "" } else { "s" })) {
         *last = ver.to_string();
     }
 }
@@ -466,22 +464,15 @@ fn spawn_hidden(cmd: &mut Command) {
     let _ = sys::no_window(cmd).spawn();
 }
 
-/// Hosted sessions end with the daemon: ask first when there are any. `owner` keeps the box on top.
-fn confirm_end_sessions(owner: HWND, question: &str) -> bool {
-    let hosted = view().hosted;
-    if hosted == 0 {
-        return true;
-    }
-    let text = sys::wide(&format!(
-        "{hosted} agent session{} running in the daemon and will end.\n\nTheir conversations can be resumed by reopening the worktrees.\n\n{question}",
-        if hosted == 1 { " is" } else { "s are" }));
-    let title = sys::wide("WorkTreeDev");
-    unsafe { MessageBoxW(owner, text.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES }
+/// The daemon hosts sessions that stop with it: ask first when there are any. `owner` keeps the dialog on top.
+fn confirmed(owner: HWND, action: Action) -> bool {
+    let hosted: Vec<Worktree> = FLEET.lock().unwrap().iter().filter(|w| w.hosted && w.peer.is_none()).cloned().collect();
+    flyout::confirm(owner, action, &hosted)
 }
 
 pub(crate) fn toggle_daemon(owner: HWND) {
     let running = view().running;
-    if running && !confirm_end_sessions(owner, "Stop the daemon?") {
+    if running && !confirmed(owner, Action::Stop) {
         return;
     }
     // we may be wtd-tray.exe: daemon control lives in the console CLI next to us
@@ -490,14 +481,14 @@ pub(crate) fn toggle_daemon(owner: HWND) {
 }
 
 pub(crate) fn restart_daemon(owner: HWND) {
-    if confirm_end_sessions(owner, "Restart the daemon?") {
+    if confirmed(owner, Action::Restart) {
         spawn_hidden(Command::new(paths::wtd_exe()).args(["daemon", "restart"]));
     }
 }
 
 /// Apply the staged update now (the CLI hands it to the apply helper, which restarts the daemon and tray).
 pub(crate) fn restart_to_update(owner: HWND) {
-    if confirm_end_sessions(owner, "Restart to update?") {
+    if confirmed(owner, Action::Update) {
         spawn_hidden(Command::new(paths::wtd_exe()).args(["update", "--apply-now", "--yes"]));
     }
 }
