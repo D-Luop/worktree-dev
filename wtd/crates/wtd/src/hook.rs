@@ -7,9 +7,12 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 use wtd_core::protocol::{method, HookParams};
-use wtd_core::status::{apply, Event};
+use wtd_core::status::{apply, Event, StatusState};
 
 use crate::{client::Client, paths, statusfile};
+
+/// Notifications that are a question to the user.
+const ASKING: [&str; 2] = ["permission_prompt", "elicitation_dialog"];
 
 #[derive(Deserialize, Default)]
 struct HookInput {
@@ -31,6 +34,9 @@ struct HookInput {
     /// SessionStart: `startup` | `resume` | `clear` | `compact`.
     #[serde(default)]
     source: Option<String>,
+    /// SessionEnd: `clear` | `logout` | `prompt_input_exit` | …
+    #[serde(default)]
+    reason: Option<String>,
 }
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -80,7 +86,11 @@ fn run(args: &[String]) -> anyhow::Result<()> {
             path = format!("{}/{}", c.trim_end_matches(['/', '\\']), path);
         }
     }
-    let mut ev = if word == "session-start" { Some(Event::Idle) } else { Event::from_word(word, &path) };
+    let mut ev = match word {
+        "session-start" => Some(Event::Idle),
+        "sessionend" if input.reason.as_deref() == Some("clear") => Some(Event::Clear),
+        _ => Event::from_word(word, &path),
+    };
     if ev.is_none() && word != "plan-nudge" {
         anyhow::bail!("unknown event '{word}'");
     }
@@ -93,7 +103,7 @@ fn run(args: &[String]) -> anyhow::Result<()> {
             .unwrap_or(0);
     }
     // the turn has paused on a question, which looks like any other pause otherwise
-    let asking = word == "stop" && matches!(input.notification_type.as_deref(), Some("permission_prompt" | "elicitation_dialog"));
+    let asking = word == "stop" && input.notification_type.as_deref().is_some_and(|t| ASKING.contains(&t));
     let session = input.session_id.take().unwrap_or_default();
 
     let dir: PathBuf = std::env::var("CLAUDE_PROJECT_DIR")
@@ -108,6 +118,7 @@ fn run(args: &[String]) -> anyhow::Result<()> {
     let Some(ev) = ev else { return crate::nudge::hook(&dev, &wt, &session, &path) };
 
     let old = statusfile::read(&wt.root);
+    let ev = if nothing_ended(word, input.notification_type.as_deref(), old) { Event::Sync } else { ev };
     let new = apply(old, &ev);
     let changed = new != old;
     if changed {
@@ -130,4 +141,31 @@ fn run(args: &[String]) -> anyhow::Result<()> {
         crate::sys::ring_terminal_bell();
     }
     Ok(())
+}
+
+/// Claude's "waiting for your input" notification on a session that hasn't been prompted yet (new, or
+/// just `/clear`ed): no turn ended, so it stays unstarted. A permission question still counts.
+fn nothing_ended(word: &str, notification: Option<&str>, old: StatusState) -> bool {
+    word == "stop" && old == StatusState::default() && notification.is_some_and(|t| !ASKING.contains(&t))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wtd_core::status::Status;
+
+    #[test]
+    fn idle_notification_leaves_an_unstarted_session_alone() {
+        let new = StatusState::default();
+        assert!(nothing_ended("stop", Some("idle_prompt"), new));
+        assert!(!nothing_ended("stop", Some("permission_prompt"), new));
+        assert!(!nothing_ended("stop", None, new), "a Stop hook: a turn did end");
+        assert!(!nothing_ended("stop", Some("idle_prompt"), StatusState { status: Status::Working, ..new }));
+    }
+
+    #[test]
+    fn reads_why_a_session_ended() {
+        let i: HookInput = serde_json::from_str(r#"{"hook_event_name":"SessionEnd","reason":"clear"}"#).unwrap();
+        assert_eq!(i.reason.as_deref(), Some("clear"));
+    }
 }

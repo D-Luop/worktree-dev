@@ -562,16 +562,13 @@ fn test_issues(dev: &Path, slug: &str) -> Result<i32> {
         Some("project") => {
             let owner = src.get("owner").and_then(Value::as_str).context("missing owner")?;
             let num = src.get("number").and_then(Value::as_u64).context("missing number")?.to_string();
-            let v = gh_json(&["project", "item-list", &num, "--owner", owner, "--format", "json", "--limit", "300"])?;
-            let items = v.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
-            let field = src.get("statusField").and_then(Value::as_str).unwrap_or("Status").to_lowercase();
+            let items = crate::issues::open_items(owner, &num, src.get("statusField").and_then(Value::as_str).unwrap_or("Status"))?;
             let offer: Vec<String> = src.get("offer").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_lowercase)).collect()).unwrap_or_default();
-            // `gh project item-list` flattens single-select fields to lower-cased keys
             let matching: Vec<&Value> = items
                 .iter()
-                .filter(|it| offer.is_empty() || it.get(&field).and_then(Value::as_str).is_some_and(|s| offer.contains(&s.to_lowercase())))
+                .filter(|it| offer.is_empty() || crate::issues::status_of(it).is_some_and(|s| offer.contains(&s.to_lowercase())))
                 .collect();
-            let sample: Vec<Value> = matching.iter().take(3).map(|it| json!({ "title": it.get("title"), "status": it.get(&field) })).collect();
+            let sample: Vec<Value> = matching.iter().take(3).map(|it| json!({ "title": it.pointer("/content/title"), "status": crate::issues::status_of(it) })).collect();
             out(json!({ "ok": true, "count": matching.len(), "total": items.len(), "sample": sample }))
         }
         _ => bail!("issue source kind must be 'repo' or 'project'"),
@@ -919,13 +916,9 @@ pub fn account_main(args: &[String]) -> Result<i32> {
                     .max_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
             });
             let mode = match &claude_src {
-                Some(src) if to_provider == "claude" => {
+                Some(_) if to_provider == "claude" => {
                     let id = crate::wt::read_state(&dev, "session-ids", &key).unwrap_or_default();
-                    let dst = crate::agent::transcript(&account_dir(&home, "claude", to_name)?, &wtp, &id);
-                    if *src != dst {
-                        std::fs::create_dir_all(dst.parent().unwrap())?;
-                        std::fs::copy(src, &dst)?;
-                    }
+                    crate::agent::carry_transcript(&home, &wtp, &id, &account_dir(&home, "claude", to_name)?)?;
                     crate::wt::forget_state(&dev, crate::handoff::PENDING, &key);
                     "resume"
                 }

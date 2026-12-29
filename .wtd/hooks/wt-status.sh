@@ -61,6 +61,12 @@ put() {
 # unread highlight) and drop the stash, whereas a read-only turn (e.g. a question) RESTORES the
 # stashed milestone. `reviewing` stays protected (review.sh owns it).
 rf="$f.resume"
+# `/clear` ends the conversation, not the session → unstarted again. The idle "waiting for your input"
+# notification on an unstarted session isn't a finished turn (a permission question still counts).
+if [ "$ev" = sessionend ] && [[ "$input" =~ \"reason\"[[:space:]]*:[[:space:]]*\"clear\" ]]; then ev=clear; fi
+if [ "$ev" = stop ] && [ -z "$cur" ] && [ ! -s "$rf" ] && [[ "$input" =~ \"notification_type\"[[:space:]]*:[[:space:]]*\"([a-z_]+)\" ]]; then
+  case "${BASH_REMATCH[1]}" in permission_prompt|elicitation_dialog) ;; *) ev=sync ;; esac
+fi
 case "$ev" in
   sync)        : ;;                                              # no file change — just refresh the glyph from the file
   wip)         put working; rm -f "$rf" ;;                       # manual revert: clears the milestone too
@@ -83,10 +89,11 @@ case "$ev" in
                  reviewing)  ;;
                  *)          put limited ;;
                esac ;;
-  stop|sessionend)
+  stop|sessionend|clear)
                if [ "$ev" = stop ] && [ "$cur" = limited ]; then :     # idle notification → keep the limit visible
                elif [ -s "$rf" ]; then IFS= read -r m < "$rf" || true; put "$m"; rm -f "$rf"   # read-only turn → restore milestone
                elif [ "$ev" = stop ]; then case "$cur" in reviewing|done|merged|pr) ;; *) put input;; esac   # turn ended → your turn (unread)
+               elif [ "$ev" = clear ]; then case "$cur" in done|merged|pr|reviewing) ;; *) put "";; esac      # fresh conversation → unstarted
                else case "$cur" in done|merged|pr|reviewing) ;; *) put stopped;; esac; fi ;;              # session gone → red (sticky if idle milestone)
 esac
 

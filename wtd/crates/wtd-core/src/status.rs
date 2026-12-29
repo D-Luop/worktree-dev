@@ -97,6 +97,8 @@ pub enum Event {
     /// The turn is over though no Stop came (session start/resume, interrupt, a quiet session): ends a
     /// `working` turn, leaves every other state alone.
     Idle,
+    /// `/clear`: the session lives on with a fresh conversation, so it's unstarted again.
+    Clear,
     /// Session ended (SessionEnd).
     SessionEnd,
 }
@@ -120,6 +122,7 @@ impl Event {
             "limited" => Event::Limited { resets_at: 0 },
             "stop" => Event::Stop,
             "idle" => Event::Idle,
+            "clear" => Event::Clear,
             "sessionend" => Event::SessionEnd,
             _ => return None,
         })
@@ -192,7 +195,7 @@ fn transition(status: Status, stash: Status, ev: &Event) -> (Status, Status) {
         Event::Idle => transition(status, stash, &Event::Stop),
         // a turn-end notification (e.g. idle) after the limit hit must not hide it
         Event::Stop if status == Status::Limited => cur,
-        Event::Stop | Event::SessionEnd => {
+        Event::Stop | Event::Clear | Event::SessionEnd => {
             if stash != none {
                 return (stash, none);
             }
@@ -200,6 +203,7 @@ fn transition(status: Status, stash: Status, ev: &Event) -> (Status, Status) {
             match (ev, keep) {
                 (_, true) => cur,
                 (Event::Stop, false) => (Status::Input, stash),
+                (Event::Clear, false) => (none, none),
                 _ => (Status::Stopped, stash),
             }
         }
@@ -339,6 +343,20 @@ mod tests {
             assert_eq!(apply(s, &Event::Idle), s);
         }
         assert_eq!(Event::from_word("idle", ""), Some(Event::Idle));
+    }
+
+    #[test]
+    fn clear_starts_over_but_keeps_milestones() {
+        for s in [st(None, None), st(Working, None), st(Input, None), st(Stopped, None), lim(7, None)] {
+            assert_eq!(apply(s, &Event::Clear), StatusState::default(), "{s:?}");
+        }
+        for m in [Done, Pr, Ir, Hold] {
+            assert_eq!(apply(st(m, None), &Event::Clear), st(m, None));
+            assert_eq!(apply(st(Working, m), &Event::Clear), st(m, None));
+        }
+        assert_eq!(apply(st(Reviewing, None), &Event::Clear), st(Reviewing, None));
+        // SessionStart(clear) follows
+        assert_eq!(run(st(Input, None), &[Event::Clear, Event::Idle]), StatusState::default());
     }
 
     // Sequences the bash differential test found worth pinning (old vs new hook, 400 transitions).

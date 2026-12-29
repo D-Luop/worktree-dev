@@ -157,7 +157,15 @@
       {
         "command": "claudeStatus.smartPaste",
         "key": "ctrl+v",
-        "when": "terminalFocus && isWindows"
+        "when": "terminalFocus && !terminalEditorFocus && isWindows"
+      },
+      {
+        "command": "claudeStatus.smartPaste",
+        "key": "ctrl+v",
+        "args": {
+          "editor": true
+        },
+        "when": "terminalEditorFocus && isWindows"
       }
     ],
     "colors": [

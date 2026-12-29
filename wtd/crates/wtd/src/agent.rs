@@ -254,6 +254,35 @@ pub(crate) fn transcript(config_dir: &Path, cwd: &Path, id: &str) -> PathBuf {
     config_dir.join("projects").join(enc).join(format!("{id}.jsonl"))
 }
 
+/// Claude only finds a conversation under the login it runs as. When another login holds a newer copy of
+/// this one, bring it (and its side folder) to `to`; the original stays put. → whether anything was copied
+pub(crate) fn carry_transcript(home: &Path, cwd: &Path, id: &str, to: &Path) -> std::io::Result<bool> {
+    let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let Some(src) = crate::fleet::logins(home, "claude").iter().map(|d| transcript(d, cwd, id)).filter(|p| p.is_file()).max_by_key(|p| modified(p)) else {
+        return Ok(false);
+    };
+    let dst = transcript(to, cwd, id);
+    // `>=`: also the same file, reached through a linked folder
+    if dst.is_file() && modified(&dst) >= modified(&src) {
+        return Ok(false);
+    }
+    std::fs::create_dir_all(dst.parent().unwrap())?;
+    std::fs::copy(&src, &dst)?;
+    let side = src.with_extension("");
+    if side.is_dir() {
+        copy_dir(&side, &dst.with_extension(""))?;
+    }
+    Ok(true)
+}
+
+pub(crate) fn carry_or_warn(home: &Path, cwd: &Path, id: &str, to: &Path) {
+    match carry_transcript(home, cwd, id, to) {
+        Ok(true) => println!("brought the conversation over to this account"),
+        Ok(false) => {}
+        Err(e) => eprintln!("warning: couldn't bring the conversation over to this account: {e}"),
+    }
+}
+
 pub fn uuid4() -> String {
     use std::hash::{BuildHasher, Hasher};
     let mut b = [0u8; 16];
@@ -596,17 +625,15 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
             eprintln!("warning: zed task: {e:#}");
         }
     }
-    // the linked ticket: link it (New Session passes the picked issue), then refresh
-    // .claude-ticket.md in the background so the session doesn't wait on GitHub
+    // the linked ticket: link it (New Session passes the picked issue), then refresh .claude-ticket.md
     if let (Some(spec), false) = (&ticket, repo_less) {
         match crate::ticket::parse_spec(dev, &slug, spec) {
             Ok((repo, n)) => crate::ticket::link(dev, &id, &repo, n)?,
             Err(e) => eprintln!("warning: --ticket {spec}: {e:#}"),
         }
     }
-    if !repo_less && (crate::ticket::link_of(dev, &id).is_some() || crate::repos::github_repo(dev, &slug).is_some()) {
-        let (d, i) = (dev.to_path_buf(), id.clone());
-        std::thread::spawn(move || { let _ = crate::ticket::sync(&d, &i); });
+    if !repo_less {
+        crate::ticket::sync_at_launch(dev, &id);
     }
     // the delegator reads the repo through a read-only checkout of its default branch, fresh each open
     if let Some(r) = &delegated {
@@ -716,6 +743,9 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
             wt::write_state(dev, "session-ids", &key, &id)?;
             v.extend(["--session-id".into(), id]);
         } else {
+            if let Some(id) = wt::read_state(dev, "session-ids", &key) {
+                carry_or_warn(&paths::home_dir()?, &wtp, &id, &cfg);
+            }
             v.extend(claude_session_args(dev, &key, &wtp, &cfg)?);
         }
         v.extend(seed);
@@ -933,6 +963,32 @@ mod tests {
         add_worktree(&bare, "x", "feat/b", &t.join("b"), None, None).unwrap();
         assert_eq!(gitx::out(&["-C", &s(&bare), "config", "branch.feat/b.merge"]).unwrap(), "refs/heads/feat/b");
         std::fs::remove_dir_all(&t).ok();
+    }
+
+    #[test]
+    fn a_conversation_follows_its_session_to_another_account() {
+        let home = std::env::temp_dir().join(format!("wtd-carry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let (cwd, a, b) = (Path::new("/w/app/x"), home.join(".claude"), home.join(".claude-accounts/alt"));
+        let (ta, tb) = (transcript(&a, cwd, "id1"), transcript(&b, cwd, "id1"));
+        std::fs::create_dir_all(&b).unwrap();
+        assert!(!carry_transcript(&home, cwd, "id1", &b).unwrap(), "no conversation yet");
+        std::fs::create_dir_all(ta.with_extension("").join("subagents")).unwrap();
+        std::fs::write(&ta, "one").unwrap();
+        std::fs::write(ta.with_extension("").join("subagents/s.jsonl"), "side").unwrap();
+        assert!(!carry_transcript(&home, cwd, "id1", &a).unwrap(), "already there");
+        assert!(carry_transcript(&home, cwd, "id1", &b).unwrap());
+        assert_eq!(std::fs::read_to_string(&tb).unwrap(), "one");
+        assert_eq!(std::fs::read_to_string(tb.with_extension("").join("subagents/s.jsonl")).unwrap(), "side");
+        assert!(ta.is_file(), "the original stays");
+        // an older copy elsewhere never replaces a newer one
+        std::fs::write(&tb, "two").unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&tb).unwrap().set_modified(later).unwrap();
+        assert!(!carry_transcript(&home, cwd, "id1", &b).unwrap());
+        assert!(carry_transcript(&home, cwd, "id1", &a).unwrap());
+        assert_eq!(std::fs::read_to_string(&ta).unwrap(), "two");
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

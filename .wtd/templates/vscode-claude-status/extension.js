@@ -222,6 +222,18 @@ function quietFor(w) {
   const s = Math.floor(Date.now() / 1000) - w.last_activity;
   return s >= QUIET_WORKING ? s : 0;
 }
+
+// activeTerminal is the terminal shown last, which needn't be the focused one: the shell under a session is
+// revealed without taking the focus. With an editor-area terminal focused, the active editor tab names it.
+function focusedTerminal(args) {
+  const active = vscode.window.activeTerminal;
+  if (!args || !args.editor) return active;
+  const tab = vscode.window.tabGroups.activeTabGroup.activeTab;
+  if (!tab || !(tab.input instanceof vscode.TabInputTerminal)) return active;
+  if (active && active.name === tab.label) return active;
+  return vscode.window.terminals.find((t) => t.name === tab.label && t.exitStatus === undefined) || active;
+}
+
 class DaemonClient {
   constructor(onChange) {
     this.onChange = onChange;   // (kind) => void   kind: 'daemon' | 'fleet' | 'accounts' | 'metrics'
@@ -600,7 +612,7 @@ class DevSummaryProvider {
   // and INSERT that absolute path into the terminal (no Enter). Claude Code auto-detects the image
   // path on submit and loads the picture — see the file-path image-input mechanism.
   pasteImage() {
-    const target = vscode.window.activeTerminal || this._current;
+    const target = this._current || vscode.window.activeTerminal;   // the session, not the shell under it
     if (!target) { vscode.window.showInformationMessage('claude-status: open a session first, then add an image.'); return; }
     const pick = () => {
       vscode.window.showOpenDialog({ canSelectMany: true, openLabel: 'Add image',
@@ -620,14 +632,16 @@ class DevSummaryProvider {
   // pictures — the same trick as the 📷 button, minus the file-picker fallback. Bound to ctrl+v when a
   // terminal is focused (Windows only; tmux/native paste handles it elsewhere). We check clipboard text
   // first so the common text paste stays instant and never spawns powershell.
-  async smartPaste() {
+  // `args.editor` (from the keybinding): an editor-area terminal has the focus.
+  async smartPaste(args) {
+    const target = focusedTerminal(args) || this._current;
+    // the paste command acts on the active terminal, so make it the one being typed in
+    if (target && target !== vscode.window.activeTerminal) target.show(false);
     const normalPaste = () => vscode.commands.executeCommand('workbench.action.terminal.paste');
     let text = '';
     try { text = await vscode.env.clipboard.readText(); } catch {}
     if (text) return normalPaste();          // any text on the clipboard → ordinary paste
-    if (!IS_WIN) return normalPaste();
-    const target = vscode.window.activeTerminal || this._current;
-    if (!target) return normalPaste();
+    if (!IS_WIN || !target) return normalPaste();
     this._stageClipboardImages((files) => (files.length ? this._insertImages(target, files) : normalPaste()));
   }
 
@@ -2600,7 +2614,7 @@ function activate(context) {
     else if (uri.path === '/new') dev.newAgent();
   } }));
   // ctrl+v in a focused session → image-aware paste (see DevSummaryProvider.smartPaste)
-  context.subscriptions.push(vscode.commands.registerCommand('claudeStatus.smartPaste', () => dev.smartPaste()));
+  context.subscriptions.push(vscode.commands.registerCommand('claudeStatus.smartPaste', (args) => dev.smartPaste(args)));
   context.subscriptions.push(vscode.commands.registerCommand('claudeStatus.reopenArchived', async () => {
     const it = await vscode.window.showQuickPick(archivedEverywhere(dev).then((l) => l.map((a) => ({ label: a.name, description: a.slug, a }))),
       { title: 'Reopen an archived worktree', placeHolder: 'Its branch, notes and conversation come back', matchOnDescription: true });
