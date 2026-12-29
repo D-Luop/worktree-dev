@@ -6,6 +6,7 @@
 const cp = require('child_process');
 const wslpath = require('./wslpath.js');
 const identities = require('./identities');
+const { Logins } = require('./login.js');
 
 // a customization layer from a webview message: { repo?, platform? }
 const layerArgs = (m) => (m.repo ? ['--repo', m.repo] : []).concat(m.platform ? ['--platform', m.platform] : []);
@@ -34,7 +35,11 @@ function wtdStream(exe, args, onLine) {
 
 class SettingsPanel {
   // deps: { vscode, wtdExe(), media (Uri), daemon (DaemonClient|null), daemonInstalled(), toggleDaemon(want), restartToUpdate(), log(msg) }
-  constructor(deps) { this.d = deps; this.panel = null; this._logins = new Map(); }
+  constructor(deps) { this.d = deps; this.panel = null; this._logins = new Map();
+    this.signIns = new Logins({ exe: () => this.d.wtdExe(), post: (m) => this.post(m), done: () => this.reload(),
+      copy: (t) => this.d.vscode.env.clipboard.writeText(t),
+      openDefault: (u) => this.d.vscode.env.openExternal(u) });   // a string: a Uri would re-encode the link's query
+  }
 
   open() {
     const vscode = this.d.vscode;
@@ -44,13 +49,13 @@ class SettingsPanel {
     const css = this.panel.webview.asWebviewUri(vscode.Uri.joinPath(this.d.media, 'codicon.css')).toString();
     this.panel.webview.html = settingsHtml().replace('__CODICON_HREF__', css);
     this.panel.webview.onDidReceiveMessage((m) => this._onMsg(m).catch((e) => this.d.log('settings: ' + (e && e.stack || e))));
-    this.panel.onDidDispose(() => { this.panel = null; });
+    this.panel.onDidDispose(() => { this.panel = null; this.signIns.dispose(); });
     this._closeSub = vscode.window.onDidCloseTerminal((t) => {   // a login terminal finished → re-read accounts / GitHub
       if (this._logins.has(t)) { this._logins.delete(t); setTimeout(() => this.reload(), 500); }
     });
   }
 
-  dispose() { if (this._closeSub) this._closeSub.dispose(); if (this.panel) this.panel.dispose(); }
+  dispose() { this.signIns.dispose(); if (this._closeSub) this._closeSub.dispose(); if (this.panel) this.panel.dispose(); }
 
   post(m) { if (this.panel) this.panel.webview.postMessage(m); }
 
@@ -149,10 +154,13 @@ class SettingsPanel {
       // --- accounts ---
       case 'accountAdd': {
         const r = await run(['account', 'add', m.provider, m.name]);
-        if (r && r.dir) this._login(m.provider, m.name, r.dir);
+        if (r && r.dir) this.signIns.start(m.provider, m.name);
         return;
       }
-      case 'accountLogin': return this._login(m.provider, m.name, m.dir);
+      case 'accountLogin': return this.signIns.start(m.provider, m.name);
+      case 'loginOpen': return this.signIns.open(m.key, m.place);
+      case 'loginCode': return this.signIns.code(m.key, m.code);
+      case 'loginCancel': return this.signIns.cancel(m.key);
       case 'accountRm': {
         const ch = await vscode.window.showWarningMessage('Remove the ' + m.provider + ' account "' + m.name + '"?',
           { modal: true, detail: 'Deletes ' + m.dir + ' — its login and local history. Roles that used it fall back to the default login.' }, 'Remove account');
@@ -245,17 +253,6 @@ class SettingsPanel {
       case 'updCheck': return run(['update']);
       case 'updApply': this.d.restartToUpdate(); return;
     }
-  }
-
-  _login(provider, name, dir) {
-    const isDefault = name === 'default';
-    if (provider === 'codex') {
-      return this.terminal('Codex login · ' + name, isDefault ? {} : { CODEX_HOME: dir }, 'codex login',
-        'Sign in to Codex in the browser; close the terminal when it reports success.');
-    }
-    // a fresh config dir starts Claude's own sign-in flow; an existing one needs /login
-    return this.terminal('Claude login · ' + name, isDefault ? {} : { CLAUDE_CONFIG_DIR: dir }, 'claude',
-      'Sign in to "' + name + '" (type /login if Claude does not ask), then /exit and close the terminal.');
   }
 }
 
@@ -363,7 +360,7 @@ function settingsHtml() {
   const vsc = acquireVsCodeApi();
   window.addEventListener('error', e => { try{ vsc.postMessage({op:'jsError', msg:String(e.message||e)}); }catch(_){} });
   let D = null;                       // last data payload
-  const ui = { open:{}, addMode:'clone', logs:{}, busy:{}, results:{}, forms:{}, fields:{} };
+  const ui = { open:{}, addMode:'clone', logs:{}, busy:{}, results:{}, forms:{}, fields:{}, logins:{}, loginPlace:(vsc.getState()||{}).loginPlace||'default' };
   const esc = s => String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
   const ico = (n,x) => '<i class="codicon codicon-'+n+(x?' '+x:'')+'"></i>';
   const send = m => vsc.postMessage(m);
@@ -589,8 +586,30 @@ function settingsHtml() {
       + '</div><div class="acts">'
       + '<button class="secondary" data-act="accountLogin" data-p="'+a.provider+'" data-n="'+esc(a.name)+'" data-dir="'+esc(a.dir)+'"'+(a.provider==='codex'&&!D.env.codex?' disabled title="Install the Codex CLI first"':'')+'>'+ico('sign-in')+(a.logged_in?'Re-login':'Log in')+'</button>'
       + (a.name!=='default'?'<button class="icon danger" title="Remove account" data-act="accountRm" data-p="'+a.provider+'" data-n="'+esc(a.name)+'" data-dir="'+esc(a.dir)+'">'+ico('trash')+'</button>':'')
-      + '</div></div></div>';
+      + '</div></div>'+signInBox(a)+'</div>';
   }
+  // signing in: the link to open anywhere, then the code it gives back
+  function signInBox(a){
+    const k=a.provider+':'+a.name, s=ui.logins[k]; if(!s) return '';
+    const btn=(act,icon,text,cls,dis)=>'<button class="'+cls+'" data-act="'+act+'" data-k="'+esc(k)+'"'+(dis?' disabled':'')+'>'+ico(icon,icon==='loading'?'spin':'')+text+'</button>';
+    const cancel=btn('loginCancel','close','Cancel','secondary');
+    if(s.state==='done') return '<div class="body"><div class="note ok">'+ico('pass')+'<div>Signed in.</div></div></div>';
+    if(s.state==='failed') return '<div class="body"><div class="note err">'+ico('error')+'<div>'+esc(s.error)+'</div></div><div style="display:flex;gap:6px">'+btn('loginRetry','refresh','Get a new link','primary')+cancel+'</div></div>';
+    if(!s.url) return '<div class="body"><div class="help" style="margin:0 0 8px">'+ico('loading','spin')+' Getting a sign-in link…</div>'+cancel+'</div>';
+    const places=[{id:'default',label:'Default browser'}].concat(s.places||[]), checking=s.state==='checking';
+    const where=places.some(p=>p.id===ui.loginPlace)?ui.loginPlace:'default';
+    let h='<div class="body"><div class="row"><label class="k">1. Open the link</label><div class="v">'
+      +'<div style="display:flex;gap:6px;flex-wrap:wrap"><select data-act="loginPlace" style="width:auto;flex:1;min-width:180px">'+places.map(p=>'<option value="'+esc(p.id)+'"'+(p.id===where?' selected':'')+'>'+esc(p.label)+'</option>').join('')+'</select>'
+      +btn('loginOpen','link-external','Open','primary')+btn('loginCopy',s.copied?'check':'copy',s.copied?'Copied':'Copy link','secondary')+'</div>'
+      +'<div class="help">Sign in there as the account you want for “'+esc(a.name)+'”. The link works in any browser, on any device.</div></div></div>';
+    if(a.provider==='codex') h+='<div class="row"><label class="k">2. Enter this code there</label><div class="v"><span class="mono" style="font-size:18px;user-select:all">'+esc(s.code)+'</span>'
+      +'<div class="help">'+ico('loading','spin')+' Codex works the other way round: type this code into the page. This finishes by itself.</div></div></div>'+cancel;
+    else h+='<div class="row"><label class="k">2. Paste the code</label><div class="v"><input type="text" id="loginCode:'+esc(k)+'" data-login="'+esc(k)+'" value="'+esc(s.input||'')+'" placeholder="The code shown after you sign in" autocomplete="off" spellcheck="false"'+(checking?' disabled':'')+'>'
+      +(s.error?'<div class="note err">'+ico('error')+'<div>'+esc(s.error)+'</div></div>':'')+'</div></div>'
+      +'<div style="display:flex;gap:6px">'+btn('loginSend',checking?'loading':'sign-in',checking?'Signing in…':'Sign in','primary',checking)+cancel+'</div>';
+    return h+'</div>';
+  }
+  function sendCode(k){ const s=ui.logins[k]; if(s&&(s.input||'').trim()&&s.state==='ready') send({op:'loginCode', key:k, code:s.input}); }
   function accountsSection(){
     const accts=Array.isArray(D.accounts)?D.accounts:[];
     const claude=accts.filter(a=>a.provider==='claude'), codex=accts.filter(a=>a.provider==='codex');
@@ -800,6 +819,7 @@ function settingsHtml() {
     const t=e.target;
     if(t.id==='addUrl'){ const f=ui.forms['repo:+']; f.url=t.value; const m=t.value.match(/([^\\/:]+?)(\\.git)?\\/?$/); if(m&&!f.slugTouched){ f.slug=m[1].toLowerCase().replace(/[^a-z0-9_-]/g,'-'); const s=document.getElementById('addSlug'); if(s) s.value=f.slug; } return; }
     if(t.id==='addSlug'){ ui.forms['repo:+'].slug=t.value; ui.forms['repo:+'].slugTouched=true; return; }
+    if(t.dataset.login){ const s=ui.logins[t.dataset.login]; if(s) s.input=t.value; return; }
     if(t.id==='acctName'){ ui.forms['acct:+'].name=t.value; return; }
     if(t.dataset.gr){ const f=ui.forms[t.dataset.k]; if(f) f[t.dataset.gr]=t.type==='checkbox'?t.checked:t.value; if(t.type==='checkbox') render(); return; }
     const k=t.dataset.k, fp=t.dataset.f; if(!k||!fp) return;
@@ -811,9 +831,11 @@ function settingsHtml() {
     else if(fp.startsWith('src.')) setPath(f,'issueSource.'+fp.slice(4),t.value);
     else f[fp]=t.value;
   });
+  document.addEventListener('keydown', e=>{ if(e.key==='Enter'&&e.target.dataset&&e.target.dataset.login) sendCode(e.target.dataset.login); });
   document.addEventListener('change', e=>{
     const t=e.target;
-    if(t.dataset.act==='role') send({op:'roleSet', role:t.dataset.role, target:t.value});
+    if(t.dataset.act==='loginPlace'){ ui.loginPlace=t.value; vsc.setState({loginPlace:t.value}); }
+    else if(t.dataset.act==='role') send({op:'roleSet', role:t.dataset.role, target:t.value});
     else if(t.dataset.act==='platformSet') send({op:'platformSet', repo:t.dataset.repo||null, value:t.value});
     else if(t.dataset.act==='boardSet'||t.dataset.act==='baseSet'){ delete ui.results['set:'+t.dataset.slug]; send({op:t.dataset.act, key:'set:'+t.dataset.slug, slug:t.dataset.slug, value:t.value.trim()}); }
     else if(t.dataset.act==='reviewFor') send({op:'reviewFor', owner:t.dataset.owner, value:t.value});
@@ -845,7 +867,7 @@ function settingsHtml() {
     const n=e.target.closest('[data-to]'); if(n){ document.getElementById(n.dataset.to).scrollIntoView({behavior:'smooth'}); return; }
     const b=e.target.closest('[data-act]'); if(!b||b.disabled) return;
     const a=b.dataset.act, k=b.dataset.k;
-    if(a==='role'||a==='autoSet'||a==='trayLogon'||a==='updAuto'||a==='updChannel'||a==='updLive'||a==='customAddRepo'||a==='customAddPlatform'||a==='customDisable'||a==='platformSet'||a==='boardSet'||a==='baseSet'||a==='reviewFor') return;   // handled on change
+    if(a==='role'||a==='autoSet'||a==='trayLogon'||a==='updAuto'||a==='updChannel'||a==='updLive'||a==='customAddRepo'||a==='customAddPlatform'||a==='customDisable'||a==='platformSet'||a==='boardSet'||a==='baseSet'||a==='reviewFor'||a==='loginPlace') return;   // handled on change
     if(a==='toggle'){ ui.open[k]=!ui.open[k]; render(); }
     else if(a==='kind'){ const f=ui.forms[k]; const v=b.dataset.v; const slug=k.slice(5); const r=D.repos.find(x=>x.slug===slug)||{};
       f.issueSource = v==='none'?null:(v==='repo'?{kind:'repo',repo:(f.repo||r.github_detected||''),labels:[],assignee:''}:{kind:'project'});
@@ -865,7 +887,12 @@ function settingsHtml() {
     else if(a==='acctProv'){ ui.forms['acct:+'].provider=b.dataset.v; render(); }
     else if(a==='accountAdd'){ const f=ui.forms['acct:+']; if(!f.name){ ui.results['acct:+']={ok:false,html:'Give the account a name.'}; return render(); }
       delete ui.results['acct:+']; send({op:'accountAdd', key:'acct:+', provider:f.provider, name:f.name}); }
-    else if(a==='accountLogin') send({op:'accountLogin', provider:b.dataset.p, name:b.dataset.n, dir:b.dataset.dir});
+    else if(a==='accountLogin') send({op:'accountLogin', provider:b.dataset.p, name:b.dataset.n});
+    else if(a==='loginRetry') send({op:'accountLogin', provider:k.split(':')[0], name:k.slice(k.indexOf(':')+1)});
+    else if(a==='loginCancel'){ delete ui.logins[k]; render(); send({op:'loginCancel', key:k}); }
+    else if(a==='loginOpen') send({op:'loginOpen', key:k, place:ui.loginPlace||'default'});
+    else if(a==='loginCopy'){ const s=ui.logins[k]; s.copied=true; render(); setTimeout(()=>{ s.copied=false; render(); }, 1500); send({op:'loginOpen', key:k, place:'copy'}); }
+    else if(a==='loginSend') sendCode(k);
     else if(a==='accountRm') send({op:'accountRm', provider:b.dataset.p, name:b.dataset.n, dir:b.dataset.dir});
     else if(a==='installCodex') send({op:'installCodex'});
     else if(a==='ghLogin') send({op:'ghLogin'});
@@ -905,6 +932,13 @@ function settingsHtml() {
       Object.keys(ui.forms).forEach(k=>{ if((k.startsWith('repo:') && k!=='repo:+' || k.startsWith('gr:')) && !ui.open[k]) delete ui.forms[k]; });
       render(); }
     else if(m.type==='live'){ if(D){ D.daemon=m.daemon; D.usage=m.usage; if(m.peers) D.peers=m.peers; if(m.update) D.update=m.update; render(); } }
+    else if(m.type==='login'){
+      const was=ui.logins[m.key]||{}, first=m.state==='ready'&&!was.url;
+      ui.logins[m.key]=m.state==='starting'?{state:m.state}:Object.assign({}, was, {error:null}, m);
+      if(m.state==='done') setTimeout(()=>{ if((ui.logins[m.key]||{}).state==='done'){ delete ui.logins[m.key]; render(); } }, 4000);
+      render();
+      if(first||m.error){ const i=document.getElementById('loginCode:'+m.key); if(i) i.focus(); }
+    }
     else if(m.type==='log'){ (ui.logs[m.key]=ui.logs[m.key]||[]).push(m.line); if(ui.logs[m.key].length>200) ui.logs[m.key].shift();
       render(); }
     else if(m.type==='done'){
@@ -935,7 +969,7 @@ function settingsHtml() {
         else ui.results.migrate={ok:true,html:m.op==='migrateUnlink'?'Undone. Its worktrees are untouched.':'Migrated '+r.active+' active and '+r.archived+' archived worktrees.'+(miss.length?' Add these repos before opening theirs: '+miss.map(esc).join(', ')+'.':'')}; }
       else if((m.op==='boardSet'||m.op==='baseSet')&&!m.ok) ui.results[k]={ok:false,html:esc(m.error)};
       else if(m.op==='reposDirPick'||m.op==='reposDirPickWsl'||m.op==='reposDirClear'){ if(!m.ok&&!m.cancelled) ui.results['repo:+']={ok:false,html:esc(m.error)}; }
-      else if(m.op==='accountAdd'){ ui.results[k]=m.ok?{ok:true,html:'Created — finish signing in in the terminal that just opened.'}:{ok:false,html:esc(m.error)}; if(m.ok) ui.forms['acct:+']={provider:ui.forms['acct:+'].provider}; }
+      else if(m.op==='accountAdd'){ ui.results[k]=m.ok?{ok:true,html:'Created. Sign in to it above.'}:{ok:false,html:esc(m.error)}; if(m.ok) ui.forms['acct:+']={provider:ui.forms['acct:+'].provider}; }
       render();
     }
   });

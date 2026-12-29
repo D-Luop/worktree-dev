@@ -775,6 +775,14 @@ fn session_label(s: &str) -> String {
     s.strip_prefix("claude:").unwrap_or(s).to_string()
 }
 
+/// A `BROWSER` that opens nothing.
+fn no_browser() -> PathBuf {
+    if cfg!(unix) {
+        return "true".into();
+    }
+    PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())).join("System32").join("where.exe")
+}
+
 /// Errors unless `label` (`<name>`, `default` or `codex:<name>`) is a login that exists here.
 pub(crate) fn require_login(label: &str) -> Result<()> {
     let (provider, name) = split_label(label);
@@ -847,6 +855,26 @@ pub fn account_main(args: &[String]) -> Result<i32> {
             }
             remove_tree(&dir).with_context(|| format!("removing {}", dir.display()))?;
             out(json!({ "ok": true }))
+        }
+        // for a program to drive (Settings): prints the link instead of opening it, then reads the code
+        ["login", provider, name, "--paste"] => {
+            let dir = account_dir(&home, provider, name)?;
+            let codex = *provider == "codex";
+            let (exe, prefix) = crate::run::command_for(if codex { "codex" } else { "claude" });
+            let mut c = Command::new(exe);
+            c.args(&prefix).args(if codex { ["login", "--device-auth"].as_slice() } else { ["auth", "login", "--claudeai"].as_slice() });
+            c.env_clear().envs(crate::session_env::current()).env("BROWSER", no_browser());
+            let var = if codex { "CODEX_HOME" } else { "CLAUDE_CONFIG_DIR" };
+            if *name == "default" {
+                c.env_remove(var);
+            } else {
+                std::fs::create_dir_all(&dir)?;
+                c.env(var, &dir);
+            }
+            #[cfg(unix)] // become it, so cancelling stops it too
+            return Err(std::os::unix::process::CommandExt::exec(&mut c)).with_context(|| format!("starting {provider}"));
+            #[cfg(windows)]
+            Ok(c.status().with_context(|| format!("starting {provider}"))?.code().unwrap_or(1))
         }
         ["login", provider, name] | ["login", provider, name, ..] => {
             // an interactive sign-in under that account's config dir, in this terminal
