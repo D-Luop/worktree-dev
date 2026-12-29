@@ -1476,7 +1476,7 @@ class DevSummaryProvider {
     } else if (v.kind === 'ready' && v.hosted > 0 && v.policy !== 'auto') {
       this._toasted.add(key);
       vscode.window.showInformationMessage('WorkTreeDev ' + v.version + ' is ready. ' + (v.policy === 'never'
-        ? 'It installs once no agent session is running in the daemon.' : 'Restarting to update ends the agent sessions running in the daemon.'), 'Restart to update')
+        ? 'It installs once no agent session is running in the daemon.' : 'Restarting to update interrupts the agent sessions running in the daemon; they reopen by themselves.'), 'Restart to update')
         .then((c) => { if (c) this.restartToUpdate(); });
     }
   }
@@ -1487,7 +1487,7 @@ class DevSummaryProvider {
     const go = () => this.daemon.request('update.apply', { force: true }).catch((e) => vscode.window.showErrorMessage('Couldn’t start the update: ' + e.message));
     if (!hosted) return go();
     vscode.window.showWarningMessage('Restart to update?', { modal: true,
-      detail: hosted + ' agent session' + (hosted === 1 ? ' is' : 's are') + ' running in the daemon and will end. Their conversations can be resumed by reopening the worktrees.' }, 'Restart and end sessions')
+      detail: hosted + ' agent session' + (hosted === 1 ? ' is' : 's are') + ' running in the daemon and will restart. Any turn in progress is interrupted; sessions reopen by themselves and keep their conversations.' }, 'Restart and update')
       .then((c) => { if (c) go(); });
   }
 

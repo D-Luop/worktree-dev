@@ -27,6 +27,9 @@ use crate::flyout_new::{self as new, Choice, Field, Form, IssueOpt, Kind, Platfo
 use crate::frontend::{self, Frontend};
 use crate::{paths, tray, sys};
 
+mod confirm;
+pub use confirm::{confirm, Action};
+
 const CLASS: &str = "wtd-flyout";
 const WIDTH: f32 = 300.0;
 const PAD: f32 = 12.0;
@@ -529,7 +532,11 @@ fn text_width(f: &Fly, font: Font, s: &str) -> f32 {
 }
 
 fn font_of(f: &Fly, font: Font) -> HFONT {
-    f.fonts.iter().find(|(k, _)| *k == font).map(|(_, h)| *h).unwrap_or(std::ptr::null_mut())
+    font_in(&f.fonts, font)
+}
+
+fn font_in(fonts: &[(Font, HFONT)], font: Font) -> HFONT {
+    fonts.iter().find(|(k, _)| *k == font).map(|(_, h)| *h).unwrap_or(std::ptr::null_mut())
 }
 
 fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> Rf {
@@ -990,7 +997,6 @@ unsafe fn paint(hwnd: HWND) {
     let dc = BeginPaint(hwnd, &mut ps);
     let mut cr: RECT = std::mem::zeroed();
     GetClientRect(hwnd, &mut cr);
-    let (w, h) = (cr.right.max(1), cr.bottom.max(1));
     FLY.with(|fl| {
         let mut b = fl.borrow_mut();
         let Some(f) = b.as_mut() else { return };
@@ -998,52 +1004,56 @@ unsafe fn paint(hwnd: HWND) {
         let s = f.scale;
         let (ops, hits, _) = layout(f, &t);
         f.hits = hits;
-
-        let mem = CreateCompatibleDC(dc);
-        let mut bmi: BITMAPINFO = std::mem::zeroed();
-        bmi.bmiHeader = BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32,
-            biCompression: BI_RGB, ..std::mem::zeroed() };
-        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-        let dib = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
-        let old_bmp = SelectObject(mem, dib);
-        let px = std::slice::from_raw_parts_mut(bits as *mut u32, (w * h) as usize);
-        let bg = 0xff00_0000 | (t.bg.0 as u32) << 16 | (t.bg.1 as u32) << 8 | t.bg.2 as u32;
-        px.fill(bg);
         let clip = ((f.list.0 * s).round() as i32, (f.list.1 * s).round() as i32);
-        let mut cv = Canvas { px, w, h, clip };
-        for op in &ops {
-            match *op {
-                Op::Round { x0, y0, x1, y1, r, c, clip } => cv.round(x0 * s, y0 * s, x1 * s, y1 * s, r * s, c, clip),
-                Op::Ring { cx, cy, r, t, c, clip } => cv.ring(cx * s, cy * s, r * s, t * s, c, clip),
-                Op::Arc { cx, cy, r, t, c, start, sweep } => cv.arc(cx * s, cy * s, r * s, t * s, c, start, sweep),
-                Op::Text { .. } => {}
-            }
-        }
-        GdiFlush();
-        SetBkMode(mem, TRANSPARENT as i32);
-        for op in &ops {
-            if let Op::Text { r, s: ref text, font, c, flags, clip: clipped } = *op {
-                let mut rr = RECT { left: (r.0 * s).round() as i32, top: (r.1 * s).round() as i32, right: (r.2 * s).round() as i32, bottom: (r.3 * s).round() as i32 };
-                if clipped && (rr.bottom <= clip.0 || rr.top >= clip.1) {
-                    continue;
-                }
-                let saved = SaveDC(mem);
-                if clipped {
-                    IntersectClipRect(mem, 0, clip.0, w, clip.1);
-                }
-                SelectObject(mem, font_of(f, font));
-                SetTextColor(mem, c.cref());
-                let wt = sys::wide(text);
-                DrawTextW(mem, wt.as_ptr(), (wt.len() - 1) as i32, &mut rr, flags);
-                RestoreDC(mem, saved);
-            }
-        }
-        BitBlt(dc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
-        SelectObject(mem, old_bmp);
-        DeleteObject(dib);
-        DeleteDC(mem);
+        draw(dc, cr.right.max(1), cr.bottom.max(1), s, t.bg, clip, &ops, &f.fonts);
     });
     EndPaint(hwnd, &ps);
+}
+
+/// Draw `ops` (DIP, at scale `s`) over `bg` onto `dc`. `clip`: the band clipped ops stay in, in pixels.
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw(dc: HDC, w: i32, h: i32, s: f32, bg: Rgb, clip: (i32, i32), ops: &[Op], fonts: &[(Font, HFONT)]) {
+    let mem = CreateCompatibleDC(dc);
+    let mut bmi: BITMAPINFO = std::mem::zeroed();
+    bmi.bmiHeader = BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32,
+        biCompression: BI_RGB, ..std::mem::zeroed() };
+    let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+    let dib = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+    let old_bmp = SelectObject(mem, dib);
+    let px = std::slice::from_raw_parts_mut(bits as *mut u32, (w * h) as usize);
+    px.fill(0xff00_0000 | (bg.0 as u32) << 16 | (bg.1 as u32) << 8 | bg.2 as u32);
+    let mut cv = Canvas { px, w, h, clip };
+    for op in ops {
+        match *op {
+            Op::Round { x0, y0, x1, y1, r, c, clip } => cv.round(x0 * s, y0 * s, x1 * s, y1 * s, r * s, c, clip),
+            Op::Ring { cx, cy, r, t, c, clip } => cv.ring(cx * s, cy * s, r * s, t * s, c, clip),
+            Op::Arc { cx, cy, r, t, c, start, sweep } => cv.arc(cx * s, cy * s, r * s, t * s, c, start, sweep),
+            Op::Text { .. } => {}
+        }
+    }
+    GdiFlush();
+    SetBkMode(mem, TRANSPARENT as i32);
+    for op in ops {
+        if let Op::Text { r, s: ref text, font, c, flags, clip: clipped } = *op {
+            let mut rr = RECT { left: (r.0 * s).round() as i32, top: (r.1 * s).round() as i32, right: (r.2 * s).round() as i32, bottom: (r.3 * s).round() as i32 };
+            if clipped && (rr.bottom <= clip.0 || rr.top >= clip.1) {
+                continue;
+            }
+            let saved = SaveDC(mem);
+            if clipped {
+                IntersectClipRect(mem, 0, clip.0, w, clip.1);
+            }
+            SelectObject(mem, font_in(fonts, font));
+            SetTextColor(mem, c.cref());
+            let wt = sys::wide(text);
+            DrawTextW(mem, wt.as_ptr(), (wt.len() - 1) as i32, &mut rr, flags);
+            RestoreDC(mem, saved);
+        }
+    }
+    BitBlt(dc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
+    SelectObject(mem, old_bmp);
+    DeleteObject(dib);
+    DeleteDC(mem);
 }
 
 // --- input ------------------------------------------------------------------------------------------
