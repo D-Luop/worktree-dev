@@ -12,6 +12,7 @@ const ns = require('./newsession.js');   // New Session: pasted tickets and repo
 const { ResourcesPanel } = require('./resources.js'); // per-session CPU / memory / disk editor tab
 const { Boards } = require('./boards.js');   // roster sections from GitHub projects
 const peers = require('./peers.js');
+const { SharedShells } = require('./sharedshell.js');
 const termlog = require('./termlog.js');   // the session shell, recorded for `wtd term`
 const wsl = require('./wslpath.js');   // WSL worktrees: git and shells through wsl.exe
 
@@ -781,6 +782,32 @@ class DevSummaryProvider {
   }
 
   // ---- layout: Claude chat over the worktree's shell (bottom panel), Changes in the right sidebar ----
+  // one shell that follows the selected worktree, rather than one each
+  _sharedOn() { return vscode.workspace.getConfiguration('claudeStatus').get('sharedShell', true); }
+  _shared() {
+    return this._sharedShells || (this._sharedShells = new SharedShells({
+      dir: path.join(WTD, 'state', 'shells'),
+      terminals: () => vscode.window.terminals,
+      create: (name, place) => vscode.window.createTerminal(Object.assign({ name, location: vscode.TerminalLocation.Panel, iconPath: new vscode.ThemeIcon('terminal') }, place.options)),
+    }));
+  }
+  // where a worktree's shared shell runs: this machine or a distro. null: it needs a shell of its own.
+  // Its folder is the dev root's, not a worktree's: on Windows that would keep the worktree from being removed.
+  _shellPlace(slug, name) {
+    const row = this._row(slug, name), other = peers.shell(row, IS_WIN), wt = this._wtPath(slug, name);
+    if (other) return other.shellPath === 'wsl.exe' ? { id: 'wsl:' + other.shellArgs[1], cd: row.peer_path, wsl: true, options: { shellPath: 'wsl.exe', shellArgs: ['-d', other.shellArgs[1], '--cd', '~'] } } : null;
+    if ((row && (row.unreachable || row.peer)) || !fs.existsSync(wt)) return null;
+    const own = fs.existsSync(path.join(WTD, 'custom', 'repos', slug, 'tools')) ? slug : '';   // this repo's tools are on its PATH
+    return { id: 'local:' + own, cd: wt.replace(/\\/g, IS_WIN ? '/' : '\\'), options: { cwd: DEV, env: wtdTermEnv(slug), shellPath: bashShell(), shellArgs: ['-l', '-i'] } };
+  }
+  // shells left from when every worktree had one
+  _offerCloseShells() {
+    if (this._offered) return;
+    this._offered = true;
+    const old = vscode.window.terminals.filter((t) => /^sh · /.test(termName(t)) && t.exitStatus === undefined);
+    if (old.length) vscode.window.showInformationMessage('Worktrees now share one terminal. ' + old.length + ' separate one' + (old.length === 1 ? ' is' : 's are') + ' still open.', 'Close ' + (old.length === 1 ? 'it' : 'them'))
+      .then((c) => { if (c) for (const t of old) { try { t.dispose(); } catch {} } });
+  }
   _shellOn() { return vscode.workspace.getConfiguration('claudeStatus').get('sessionShell', true); }
   // drop an empty editor column left by an earlier layout
   async ensureLayout() {
@@ -791,6 +818,7 @@ class DevSummaryProvider {
   _shellKey(t) {
     if (!t) return null;
     for (const [k, v] of this._shells) if (v === t) return k;
+    const own = this._shared().entry(t); if (own) return own.key;
     const m = /^sh · ([^/]+)\/(.+)$/.exec(termName(t));   // a reload-revived shell
     if (m) { const k = this._key(m[1], m[2]); if (!this._shells.has(k) && t.exitStatus === undefined) this._shells.set(k, t); return k; }
     return null;
@@ -812,6 +840,16 @@ class DevSummaryProvider {
   async _showShell(slug, name, session) {
     if (!this._shellOn()) return;
     const key = this._key(slug, name);
+    const place = this._sharedOn() && this._shellPlace(slug, name);
+    if (place) {
+      if (this._shownShell === key) return;
+      this._offerCloseShells();
+      const t = this._shared().forWorktree(key, place);
+      this._shownShell = key;
+      t.show(true);
+      if (session && session.exitStatus === undefined) session.show(true);
+      return;
+    }
     let sh = this._shells.get(key);
     if (sh && sh.exitStatus !== undefined) { this._shells.delete(key); sh = null; }
     if (sh && this._shownShell === key) return;   // already the one showing
@@ -859,6 +897,7 @@ class DevSummaryProvider {
     const kill = new Set();
     const t = this._terms.get(key); if (t) kill.add(t);
     const sh = this._shells.get(key); if (sh) kill.add(sh);
+    for (const x of vscode.window.terminals) { const e = this._shared().entry(x); if (e && e.key === key) kill.add(x); }
     const others = new Set([...this._terms.entries()].filter(([k]) => k !== key).map(([, v]) => v));
     const under = (p) => { if (!p) return false; const a = path.resolve(p).toLowerCase(), b = path.resolve(wt).toLowerCase(); return a === b || a.startsWith(b + path.sep); };
     for (const x of vscode.window.terminals) {
@@ -905,7 +944,7 @@ class DevSummaryProvider {
     else vscode.window.showInformationMessage('Focus a worktree session first.');
   }
 
-  onTermClosed(t) { const sk = this._shellKey(t); if (sk) { this._shells.delete(sk); if (this._shownShell === sk) this._shownShell = null; return; }
+  onTermClosed(t) { const sk = this._shellKey(t); this._shared().closed(t); if (sk) { if (this._shells.get(sk) === t) this._shells.delete(sk); if (this._shownShell === sk) this._shownShell = null; return; }
     if (this._current === t) { this._current = null; this._postRoster(); } if (this._asstTerm === t) this._asstTerm = null; if (this._term === t) this._term = null; for (const [k, v] of this._terms) if (v === t) { this._terms.delete(k); break; } }
   // → resolves once its shell + Changes panel are docked
   onTermActive(t) {
@@ -2666,6 +2705,13 @@ function activate(context) {
   };
   syncDividers();
   context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((e) => { if (e.affectsConfiguration('peacock.color')) syncDividers(); }));
+  context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((e) => {
+    if (!e.affectsConfiguration('claudeStatus')) return;
+    settings.reloadEditor();
+    if (!e.affectsConfiguration('claudeStatus.sharedShell') && !e.affectsConfiguration('claudeStatus.sessionShell')) return;
+    dev._shownShell = null; dev._offered = false;
+    if (dev._current) dev.onTermActive(dev._current);   // the selected session gets the other kind now
+  }));
 
   // agents propose preset changes (MCP preset_propose → .wtd/state/preset-proposals/<id>.json); each
   // pending one asks the user once, with a diff, before anything is written
@@ -2720,7 +2766,7 @@ function activate(context) {
   // the dev base is derived from the open folders — re-resolve it (and repaint) if they change
   context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => { refreshDevRoot(); dev._postRoster(); }));
   // keep the roster's terminal map + unread flags in sync with the actual terminals
-  context.subscriptions.push(termlog.watch(vscode, (t) => dev._shellLog(t)));
+  context.subscriptions.push(termlog.watch(vscode, (t, command) => (dev._shared().ours(t, command) ? null : dev._shellLog(t))));
   context.subscriptions.push(vscode.window.onDidCloseTerminal((t) => dev.onTermClosed(t)));
   context.subscriptions.push(vscode.window.onDidChangeActiveTerminal((t) => dev.onTermActive(t)));
   // Status changes arrive through ONE central folder the status hook mirrors into: $WTD/state/status/<key>

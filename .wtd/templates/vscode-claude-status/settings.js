@@ -89,8 +89,12 @@ class SettingsPanel {
       this.wtd(['automation', 'ls']).catch(() => null),
     ]);
     identities.load(this._ids());
-    this.post({ type: 'data', repos, accounts, env, config, custom, update, platforms, platformConfig, installs, automation, peers: (this.d.daemon && this.d.daemon.peers) || [], os: process.platform, daemon: this._daemonState(), usage: this._usage() });
+    this.post({ type: 'data', editor: this._editor(), repos, accounts, env, config, custom, update, platforms, platformConfig, installs, automation, peers: (this.d.daemon && this.d.daemon.peers) || [], os: process.platform, daemon: this._daemonState(), usage: this._usage() });
   }
+
+  // the panel's own VS Code settings
+  _editor() { const c = this.d.vscode.workspace.getConfiguration('claudeStatus'); return { sessionShell: c.get('sessionShell', true), sharedShell: c.get('sharedShell', true), shellLog: c.get('shellLog', true) }; }
+  reloadEditor() { if (this.panel) this.post({ type: 'editor', editor: this._editor() }); }
 
   _ids() { return { wtd: (a) => this.wtd(a), post: (m) => this.post(m), exe: () => this.d.wtdExe() }; }
 
@@ -252,6 +256,9 @@ class SettingsPanel {
       case 'trayLogon': return run(['tray', '--logon', m.on ? 'on' : 'off']);
       case 'traySpawn': return run(['tray', '--spawn'], null, false);
 
+      case 'editorSet':
+        if (!(m.name in this._editor())) return;
+        return vscode.workspace.getConfiguration('claudeStatus').update(m.name, !!m.on, vscode.ConfigurationTarget.Global);
       case 'autoSet': return run(['automation', 'set', m.name, m.on ? 'on' : 'off']);
 
       // --- updates ---
@@ -357,6 +364,7 @@ function settingsHtml() {
     <a data-to="platforms"><i class="codicon codicon-vm"></i>Platforms</a>
     <a data-to="peers"><i class="codicon codicon-remote"></i>Other side</a>
     <a data-to="github"><i class="codicon codicon-github"></i>GitHub</a>
+    <a data-to="terminals"><i class="codicon codicon-terminal"></i>Terminals</a>
     <a data-to="automation"><i class="codicon codicon-zap"></i>Automation</a>
     <a data-to="daemon"><i class="codicon codicon-server-process"></i>Daemon<span id="navTray"> &amp; tray</span></a>
     <a data-to="updates"><i class="codicon codicon-cloud-download"></i>Updates</a>
@@ -766,6 +774,15 @@ function settingsHtml() {
   }
 
   // ---------- Automation ----------
+  function terminalsSection(){
+    const s=D.editor||{}, off=s.sessionShell===false;
+    const row=(key,label,help,dis)=>'<label class="toggle"'+(dis?' style="opacity:.55"':'')+'><input type="checkbox" data-act="editorSet" data-name="'+key+'"'+(s[key]!==false?' checked':'')+(dis?' disabled':'')+'> '+label+'</label><div class="help">'+help+'</div>';
+    return '<div class="card"><div class="body">'
+      + row('sessionShell','Show a terminal under each session','A plain shell in the selected worktree, in the bottom panel.')
+      + row('sharedShell','Share one terminal between worktrees','It changes folder when you select another worktree. If it is running something, it stays with its worktree and another one opens. Off: every worktree has its own.', off)
+      + row('shellLog','Let agents read it','Records what you run there, on this machine only, so the worktree’s agent can read it with <span class="mono">wtd term</span>.', off)
+      + '</div></div>';
+  }
   function automationSection(){
     const s=D.automation;
     if(!s) return '<div class="empty">Unavailable: this needs a newer wtd.</div>';
@@ -835,6 +852,7 @@ function settingsHtml() {
       + section('platforms','vm','Platforms','Run a worktree on Windows or inside a WSL distro (its own clone in the distro’s filesystem). Pick per session in New Session; set the defaults here.', platformsSection())
       + section('peers','remote','Other side','A second WorkTreeDev on this machine (Windows from WSL, or a WSL distro from Windows), managed from here too.', peersSection())
       + section('github','github','GitHub','Used to list issues and project items in New Session.', githubSection())
+      + section('terminals','terminal','Terminals','The shell in VS Code’s bottom panel.', terminalsSection())
       + section('automation','zap','Automation','What the daemon does by itself while it runs.', automationSection())
       + section('daemon','server-process',HOST(D)==='Linux'?'Daemon':'Daemon & tray','', daemonSection())
       + section('updates','cloud-download','Updates','', updatesSection());
@@ -871,6 +889,7 @@ function settingsHtml() {
     else if(t.dataset.act==='platformSet') send({op:'platformSet', repo:t.dataset.repo||null, value:t.value});
     else if(t.dataset.act==='boardSet'||t.dataset.act==='baseSet'){ delete ui.results['set:'+t.dataset.slug]; send({op:t.dataset.act, key:'set:'+t.dataset.slug, slug:t.dataset.slug, value:t.value.trim()}); }
     else if(t.dataset.act==='reviewFor') send({op:'reviewFor', owner:t.dataset.owner, value:t.value});
+    else if(t.dataset.act==='editorSet') send({op:'editorSet', name:t.dataset.name, on:t.checked});
     else if(t.dataset.act==='autoSet') send({op:'autoSet', name:t.dataset.name, on:t.checked});
     else if(t.dataset.act==='trayLogon') send({op:'trayLogon', on:t.checked});
     else if(t.dataset.act==='updAuto') send({op:'updConfig', flag:'--auto', value:t.checked?'on':'off'});
@@ -899,7 +918,7 @@ function settingsHtml() {
     const n=e.target.closest('[data-to]'); if(n){ document.getElementById(n.dataset.to).scrollIntoView({behavior:'smooth'}); return; }
     const b=e.target.closest('[data-act]'); if(!b||b.disabled) return;
     const a=b.dataset.act, k=b.dataset.k;
-    if(a==='role'||a==='autoSet'||a==='trayLogon'||a==='updAuto'||a==='updChannel'||a==='updLive'||a==='customAddRepo'||a==='customAddPlatform'||a==='customDisable'||a==='platformSet'||a==='boardSet'||a==='baseSet'||a==='reviewFor'||a==='loginPlace') return;   // handled on change
+    if(a==='role'||a==='autoSet'||a==='editorSet'||a==='trayLogon'||a==='updAuto'||a==='updChannel'||a==='updLive'||a==='customAddRepo'||a==='customAddPlatform'||a==='customDisable'||a==='platformSet'||a==='boardSet'||a==='baseSet'||a==='reviewFor'||a==='loginPlace') return;   // handled on change
     if(a==='toggle'){ ui.open[k]=!ui.open[k]; render(); }
     else if(a==='kind'){ const f=ui.forms[k]; const v=b.dataset.v; const slug=k.slice(5); const r=D.repos.find(x=>x.slug===slug)||{};
       f.issueSource = v==='none'?null:(v==='repo'?{kind:'repo',repo:(f.repo||r.github_detected||''),labels:[],assignee:''}:{kind:'project'});
@@ -953,7 +972,7 @@ function settingsHtml() {
   });
 
   // nav highlight follows scroll
-  function spy(){ const ids=['repos','identities','guardrails','custom','accounts','defaults','migrate','platforms','peers','github','automation','daemon','updates']; let cur=ids[0];
+  function spy(){ const ids=['repos','identities','guardrails','custom','accounts','defaults','migrate','platforms','peers','github','terminals','automation','daemon','updates']; let cur=ids[0];
     for(const id of ids){ const s=document.getElementById(id); if(s && s.getBoundingClientRect().top<120) cur=id; }
     document.querySelectorAll('nav a').forEach(a=>a.classList.toggle('on', a.dataset.to===cur)); }
   window.addEventListener('scroll', spy, {passive:true});
@@ -972,6 +991,7 @@ function settingsHtml() {
       render();
       if(first||m.error){ const i=document.getElementById('loginCode:'+m.key); if(i) i.focus(); }
     }
+    else if(m.type==='editor'){ if(D){ D.editor=m.editor; render(); } }
     else if(m.type==='setup'){ ui.setupPct=m.pct; render(); }
     else if(m.type==='log'){ (ui.logs[m.key]=ui.logs[m.key]||[]).push(m.line); if(ui.logs[m.key].length>200) ui.logs[m.key].shift();
       render(); }

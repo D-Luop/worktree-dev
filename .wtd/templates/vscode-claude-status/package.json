@@ -367,6 +367,11 @@
           "default": true,
           "description": "Give each session a plain shell terminal in its worktree, in VS Code's bottom panel."
         },
+        "claudeStatus.sharedShell": {
+          "type": "boolean",
+          "default": true,
+          "description": "Share one shell between worktrees: it changes folder when you select another one. A shell that is running something stays with its worktree, and another is opened. Off: each worktree has its own."
+        },
         "claudeStatus.shellLog": {
           "type": "boolean",
           "default": true,
