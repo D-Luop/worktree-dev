@@ -1,15 +1,7 @@
 // The branch a worktree is compared with. wtd finds it the same way (changes.rs, worktree_base). No vscode here.
-const cp = require('child_process');
-const wsl = require('./wslpath.js');
+const { many, git } = require('./gitrun.js');
 
 const FILE = '.claude-base';
-
-function git(wt, args) {
-  return new Promise((resolve) => {
-    const g = wsl.gitCommand(wt, args);
-    cp.execFile(g.cmd, g.args, { maxBuffer: 16 * 1024 * 1024, timeout: 20000, windowsHide: true, encoding: 'utf8' }, (e, so) => resolve(e ? null : so));
-  });
-}
 
 const plain = (r) => String(r || '').trim().replace(/^["']|["']$/g, '').replace(/^refs\/(remotes|heads)\//, '').replace(/^origin\//, '');
 
@@ -36,23 +28,28 @@ function startedFrom(reflog, branch) {
 
 // → { ref, why }: `origin/qa`, and where that comes from ('file' | 'pr' | 'start' | 'repo' | 'default');
 // ref is '' when sitting on trunk. configured: the repo's setting.
-async function find(wt, branch, configured) {
-  const [refs, files, head, own, sym] = await Promise.all([
-    git(wt, ['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes/origin']),
-    // read by git, so it works where VS Code won't let us into \\wsl.localhost
-    git(wt, ['grep', '--no-index', '--no-color', '-e', '', '--', FILE, '.claude-ticket.md']),
-    git(wt, ['log', '-g', '--max-count=500', '--format=%gs', 'HEAD', '--']),
-    git(wt, ['log', '-g', '--max-count=500', '--format=%gs', 'refs/heads/' + branch, '--']),
-    git(wt, ['symbolic-ref', '-q', 'refs/remotes/origin/HEAD']),
-  ]);
+const reflog = (ref) => ['log', '-g', '--max-count=500', '--format=%gs', ref, '--'];
+// what to ask git; the answers go to `pick`
+const ASK = [
+  ['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes/origin'],
+  // read by git, so it works where VS Code won't let us into \\wsl.localhost
+  ['grep', '--no-index', '--no-color', '-e', '.', '--', FILE, '.claude-ticket.md'],
+  reflog('HEAD'),
+  ['symbolic-ref', '-q', 'refs/remotes/origin/HEAD'],
+];
+const find = async (wt, branch, configured) => pick(wt, branch, configured, await many(wt, ASK));
+async function pick(wt, branch, configured, [refs, files, head, sym]) {
   const have = new Set((refs || '').split('\n'));
   const ref = (b) => (!b || b === branch ? '' : have.has('refs/remotes/origin/' + b) ? 'origin/' + b : have.has('refs/heads/' + b) ? b : '');
   const f = parseFiles(files, branch);
-  const tries = [['file', f.own], ['pr', f.pr]].concat(startedFrom(head, branch).concat(startedFrom(own, branch)).map((b) => ['start', b]), [['repo', configured], ['default', plain(sym)]]);
-  for (const [why, b] of tries) { const r = ref(b); if (r) return { ref: r, why }; }
+  const first = (why, names) => { for (const b of names) { const r = ref(b); if (r) return { ref: r, why }; } return null; };
+  const known = first('file', [f.own]) || first('pr', [f.pr]) || first('start', startedFrom(head, branch))
+    || first('start', startedFrom(await git(wt, reflog('refs/heads/' + branch)), branch))   // rarely needed: one more trip
+    || first('repo', [configured]) || first('default', [plain(sym)]);
+  if (known) return known;
   if (sym && plain(sym) === branch) return { ref: 'origin/' + branch, why: 'default' };
   for (const b of ['main', 'master']) if (ref(b)) return { ref: ref(b), why: 'default' };
   return { ref: '', why: 'default' };
 }
 
-module.exports = { FILE, find, parseFiles, startedFrom };
+module.exports = { FILE, ASK, find, pick, parseFiles, startedFrom };

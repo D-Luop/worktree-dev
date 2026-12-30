@@ -1,7 +1,6 @@
 // Which files of a diff are generated: marked linguist-generated in .gitattributes, or with a generator's
 // marker in their first lines (as in .wtd/hooks/generated-filter.sh). No vscode here.
-const cp = require('child_process');
-const wsl = require('./wslpath.js');
+const { exec } = require('./gitrun.js');
 
 const MARK = /Code generated .* DO NOT EDIT|@generated|AUTO-GENERATED|COPIED VERBATIM/;
 const HEAD_LINES = 5;
@@ -9,14 +8,7 @@ const MAX_READ = 400;        // files looked into per diff, and what git may pri
 const MAX_BYTES = 64 * 1024 * 1024;
 const cache = new Map();     // worktree + path → verdict; it doesn't change while you work
 
-function pipe(wt, args, input) {
-  return new Promise((resolve) => {
-    const g = wsl.gitCommand(wt, args);
-    const c = cp.execFile(g.cmd, g.args, { maxBuffer: MAX_BYTES, timeout: 30000, windowsHide: true, encoding: 'buffer' }, (e, so) => resolve(so || Buffer.alloc(0)));
-    c.stdin.on('error', () => {});
-    c.stdin.end(input);
-  });
-}
+const pipe = async (wt, args, input) => (await exec(wt, args, { input, maxBuffer: MAX_BYTES, timeout: 30000 })).out || Buffer.alloc(0);
 
 // the marker as far as the patch itself shows the top of the file → true | false | null (not shown)
 function inPatch(patch) {
