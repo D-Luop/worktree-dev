@@ -432,14 +432,28 @@
   }
   const dirOf = (p) => { const i = p.lastIndexOf('/'); return i >= 0 ? p.slice(0, i) : ''; };
   const baseOf = (p) => p.slice(p.lastIndexOf('/') + 1);
-  // tree order: root files first, then folders A→Z, files A→Z within each
-  function navFiles() {
-    return visibleFiles().slice().sort((a, b) => {
-      const da = dirOf(a.path), db = dirOf(b.path);
-      if (da !== db) return !da ? -1 : !db ? 1 : da.localeCompare(db);
-      return baseOf(a.path).localeCompare(baseOf(b.path));
-    });
+  // folders before files at every level, A→Z; a folder holding only one folder shares its row
+  function buildTree() {
+    const mk = (path) => ({ path, dirs: new Map(), files: [] }), root = mk('');
+    for (const f of visibleFiles()) {
+      let n = root;
+      for (const part of f.path.split('/').slice(0, -1)) {
+        if (!n.dirs.has(part)) n.dirs.set(part, mk(n.path ? n.path + '/' + part : part));
+        n = n.dirs.get(part);
+      }
+      n.files.push(f);
+    }
+    const done = (n) => {
+      const dirs = [...n.dirs].sort((a, b) => a[0].localeCompare(b[0])).map(([label, d]) => {
+        while (!d.files.length && d.dirs.size === 1) { const [k, only] = [...d.dirs][0]; label += '/' + k; d = only; }
+        return Object.assign(done(d), { label, path: d.path });
+      });
+      return { dirs, files: n.files.sort((a, b) => baseOf(a.path).localeCompare(baseOf(b.path))) };
+    };
+    return done(root);
   }
+  // the files in the order the tree shows them
+  function navFiles() { const all = (n) => n.dirs.flatMap(all).concat(n.files); return all(buildTree()); }
   function letter(f) { return f.untracked ? 'U' : ({ added: 'A', deleted: 'D', renamed: 'R' })[f.status] || 'M'; }
   function bar(a, d) {
     const n = a + d; if (!n) return '';
@@ -487,17 +501,21 @@
       treeEl.innerHTML = '<div class="msg">' + (diff.files.length ? 'All files are hidden by the current filter.' : sel === WORKING ? 'Working tree clean.' : 'This commit has no file changes.') + '</div>';
       return;
     }
-    let h = '', cur = null;
-    for (const f of nav) {
-      const d = dirOf(f.path);
-      if (d && d !== cur) h += '<div class="row dir' + (folded[d] ? ' folded' : '') + '" data-dir="' + esc(d) + '" title="' + esc(d) + '">'
-        + '<span class="codicon codicon-chevron-down chev"></span><span class="nm">' + esc(d) + '</span></div>';
-      cur = d;
-      if (d && folded[d]) continue;
+    let h = '';
+    const draw = (n, depth) => {
+      for (const d of n.dirs) {
+        h += '<div class="row dir' + (folded[d.path] ? ' folded' : '') + '" style="--i:' + depth + '" data-dir="' + esc(d.path) + '" title="' + esc(d.path) + '">'
+          + '<span class="codicon codicon-chevron-down chev"></span><span class="nm">' + esc(d.label) + '</span></div>';
+        if (!folded[d.path]) draw(d, depth + 1);
+      }
+      n.files.forEach((f) => drawFile(f, depth));
+    };
+    const drawFile = (f, depth) => {
       const L = letter(f);
-      h += '<div class="row' + (f.path === file ? ' sel' : '') + '" style="--i:' + (d ? 1 : 0) + '" data-path="' + esc(f.path) + '" title="' + esc(f.path + (f.from ? '\nrenamed from ' + f.from : '')) + '">'
+      h += '<div class="row' + (f.path === file ? ' sel' : '') + '" style="--i:' + depth + '" data-path="' + esc(f.path) + '" title="' + esc(f.path + (f.from ? '\nrenamed from ' + f.from : '')) + '">'
         + '<span class="st st-' + L + '">' + L + '</span><span class="nm">' + esc(baseOf(f.path)) + '</span>' + counts(f) + '</div>';
-    }
+    };
+    draw(buildTree(), 0);
     treeEl.innerHTML = h;
   }
   function renderSide() { pickFile(); renderMeta(); renderTree(); renderTabs(); }
@@ -516,7 +534,7 @@
     if (!p) return;
     // re-rendering the row under a double-click detaches it, and the dblclick then never reaches treeEl
     if (p === file && tab === 'diff' && treeEl.querySelector('.row.sel')) return;
-    const d = dirOf(p); if (folded[d]) { folded[d] = false; }
+    for (let d = dirOf(p); d; d = dirOf(d)) folded[d] = false;   // open every folder above it
     file = p; fileBySel[sel] = p;
     renderTree();
     const r = treeEl.querySelector('.row.sel'); if (r && r.scrollIntoView) r.scrollIntoView({ block: 'nearest' });

@@ -37,4 +37,26 @@ function badge(row) {
     tip: (row.unreachable ? 'Not connected to ' : 'Runs on ') + row.peer + (m ? ' (WSL ' + m[1] + ')' : '') };
 }
 
-module.exports = { split, tabName, shell, noFiles, badge };
+// Usage limits here and on the peers, one entry per login: `places` says where it is signed in, `ids`
+// under which account names. A peer's signed-out accounts are left out.
+// `there`: [{ peer, text, accounts }]
+function mergeAccounts(here, hereText, there) {
+  const out = [], byLogin = new Map();
+  const add = (a, peer, text) => {
+    const provider = a.provider || 'claude', key = !a.nologin && a.email ? provider + ' ' + a.email : '';
+    const got = key && byLogin.get(key);
+    if (!got) {
+      const row = Object.assign({}, a, { provider, places: [text], ids: [{ peer, name: a.name }] });
+      out.push(row); if (key) byLogin.set(key, row);
+      return;
+    }
+    got.ids.push({ peer, name: a.name });
+    if (!got.places.includes(text)) got.places.push(text);
+    if ((a.ts || 0) > (got.ts || 0)) Object.assign(got, { five_hour: a.five_hour, seven_day: a.seven_day, ts: a.ts });
+  };
+  for (const a of here) add(a, '', hereText);
+  for (const t of there) for (const a of t.accounts) if (!a.nologin) add(a, t.peer, t.text);
+  return out;
+}
+
+module.exports = { mergeAccounts, split, tabName, shell, noFiles, badge };

@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
+use wtd_core::model::Snapshot;
 use wtd_core::protocol::{method, PROTOCOL_VERSION};
 
 use crate::{paths, sys};
@@ -305,6 +306,20 @@ impl Wire {
                 Ok(Line::Bad(t)) => bail!("that isn't WorkTreeDev answering: {t}"),
                 Ok(Line::End) | Err(RecvTimeoutError::Disconnected) => bail!("{}", self.why()),
                 Err(RecvTimeoutError::Timeout) => bail!("no answer within {}s", timeout.as_secs()),
+            }
+        }
+    }
+
+    /// Its state as it stands: the first thing a new subscriber is sent.
+    pub fn snapshot(&mut self, timeout: Duration) -> Result<Snapshot> {
+        self.request(method::SUBSCRIBE, json!({}), timeout)?;
+        let end = Instant::now() + timeout;
+        loop {
+            match self.lines.recv_timeout(end.saturating_duration_since(Instant::now())) {
+                Ok(Line::Json(v)) if v["event"] == "snapshot" => return Ok(serde_json::from_value(v["snapshot"].clone())?),
+                Ok(Line::Json(_)) => {}
+                Err(RecvTimeoutError::Timeout) => bail!("no answer within {}s", timeout.as_secs()),
+                _ => bail!("{}", self.why()),
             }
         }
     }

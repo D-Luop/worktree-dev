@@ -24,4 +24,12 @@ assert.match(p.noFiles(Object.assign({ unreachable: true }, win)), /isn’t conn
 assert.strictEqual(p.badge({ platform: 'linux' }), null);
 assert.strictEqual(p.badge(win).text, 'Windows');
 assert.match(p.badge(Object.assign({ unreachable: true }, wsl)).tip, /Not connected/);
+{
+  const { mergeAccounts } = require('./peers.js');
+  const a = (name, email, used, ts, x) => Object.assign({ name, email, ts, five_hour: { used }, seven_day: null, nologin: false, provider: 'claude' }, x);
+  const m = mergeAccounts([a('default', 'w@x', 79, 10), a('work', '', 0, 0, { nologin: true })], 'Windows',
+    [{ peer: 'u', text: 'WSL', accounts: [a('default', 'me@y', 3, 9), a('work', 'w@x', 80, 20), a('old', '', 0, 0, { nologin: true })] }]);
+  require('assert').deepStrictEqual(m.map((r) => [r.email, r.five_hour.used, r.nologin, r.places, r.ids.map((i) => i.peer + ':' + i.name)]), [
+    ['w@x', 80, false, ['Windows', 'WSL'], [':default', 'u:work']], ['', 0, true, ['Windows'], [':work']], ['me@y', 3, false, ['WSL'], ['u:default']]]);
+}
 console.log('peers: ok');
