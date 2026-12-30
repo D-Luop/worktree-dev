@@ -46,6 +46,11 @@
         "category": "WorkTreeDev"
       },
       {
+        "command": "claudeStatus.restartAll",
+        "title": "Restart All Daemons and Reload Window",
+        "category": "WorkTreeDev"
+      },
+      {
         "command": "claudeStatus.openAssistant",
         "title": "Open Assistant",
         "category": "WorkTreeDev",

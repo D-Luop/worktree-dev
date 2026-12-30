@@ -133,4 +133,15 @@ function untrackedFromPorcelain(wt, text) {
   return (text || '').split('\0').filter((e) => e.startsWith('?? ')).map((e) => untrackedEntry(wt, e.slice(3))).filter(Boolean);
 }
 
-module.exports = { TEST_RE, parsePatch, untrackedEntry, untrackedFromPorcelain, unquoteC };
+// the same from a patch git made for them elsewhere; one it left out was too big
+function untrackedFromPatch(text, patch) {
+  const got = new Map(parsePatch(patch).files.map((f) => [f.path, f]));
+  return (text || '').split('\0').filter((e) => e.startsWith('?? ')).map((e) => e.slice(3)).map((file) => {
+    const f = got.get(file);
+    if (f) return Object.assign(f, { status: 'untracked', untracked: true });
+    return { path: file, from: '', status: 'untracked', adds: 0, dels: 0, binary: false, untracked: true, tooBig: true,
+      ext: (/\.([A-Za-z0-9_+-]+)$/.exec(file) || [, ''])[1].toLowerCase(), test: TEST_RE.test(file), patch: '', truncated: 0 };
+  });
+}
+
+module.exports = { TEST_RE, UNTRACKED_MAX_BYTES, untrackedFromPatch, parsePatch, untrackedEntry, untrackedFromPorcelain, unquoteC };

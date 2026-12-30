@@ -1,5 +1,5 @@
 //! `wtd peer ls | detect | add <name> [-- command…] | rm <name> | test <name> | retry [<name>] |
-//! run <name> -- <wtd command…>`. A table for a person, JSON otherwise (the Settings page).
+//! restart <name> | run <name> -- <wtd command…>`. A table for a person, JSON otherwise (the Settings page).
 
 use std::io::{IsTerminal, Read, Write};
 use std::path::Path;
@@ -16,7 +16,7 @@ use crate::client::Client;
 use crate::settings::{load_config, out, update_config};
 use crate::{paths, platforms, sys};
 
-const USAGE: &str = "usage: wtd peer ls | detect | add <name> [-- <command…>] | rm <name> | test <name> | retry [<name>] | run <name> -- <wtd command…>";
+const USAGE: &str = "usage: wtd peer ls | detect | add <name> [-- <command…>] | rm <name> | test <name> | retry [<name>] | restart <name> | run <name> -- <wtd command…>";
 /// Finding installs may boot a distro.
 const LOOK_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -60,9 +60,40 @@ pub fn main(args: &[String]) -> Result<i32> {
         }
         ["retry"] => { retry(None); Ok(0) }
         ["retry", name] => { retry(Some(name)); Ok(0) }
+        ["restart", name] => {
+            restart(&dev, &super::find(&dev, name)?)?;
+            println!("restarted the daemon on {name}");
+            Ok(0)
+        }
         ["run", name] if !command.is_empty() => super::remote::run_through(&dev, &super::find(&dev, name)?, &command, None),
         _ => bail!("{USAGE}"),
     }
+}
+
+/// Its own `daemon restart`, run from here, would miss the login PATH its sessions need. So end it the way
+/// a restart does, and have the bridge start it again, which resumes the sessions it hosted.
+fn restart(dev: &Path, peer: &Peer) -> Result<()> {
+    if peer.command.last().map(String::as_str) != Some("--start") {
+        bail!("{} can't be started from here (its command doesn't end in `bridge --start`); restart it on its side", peer.name);
+    }
+    let pid = |h: &Value| h["pid"].as_u64();
+    let mut w = Wire::open(peer)?;
+    let was = pid(&w.hello("cli", dev)?);
+    w.request(method::SHUTDOWN, json!({ "force": true, "restart": true }), LOOK_TIMEOUT)?;
+    drop(w);
+    let end = Instant::now() + LOOK_TIMEOUT;
+    loop {
+        std::thread::sleep(Duration::from_millis(500)); // it goes 200 ms after answering
+        let r = Wire::open(peer).and_then(|mut w| w.hello("cli", dev));
+        match r {
+            Ok(h) if was.is_none() || pid(&h) != was => break,
+            Err(e) if Instant::now() > end => return Err(e.context("it stopped but didn't come back")),
+            Ok(_) if Instant::now() > end => bail!("it didn't stop"),
+            _ => {}
+        }
+    }
+    retry(Some(&peer.name));
+    Ok(())
 }
 
 fn list(dev: &Path, human: bool) -> Result<i32> {

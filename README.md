@@ -363,7 +363,7 @@ On Windows: `wtd help`. Each command below also works as a bare name through its
 | `wtd changes <slug>/<name> [working\|<sha>]` | A worktree's commits, or one diff, as JSON (files → hunks → numbered lines). |
 | `wtd new [<slug>] [--in terminal\|zed]` | New Session in the console: pick a repo, name the branch, and the session starts there (or the worktree opens in Zed). |
 | `wtd open <slug>/<name> [--in vscode\|zed\|terminal]` · `wtd frontend [vscode\|zed\|terminal]` | Show a session in VS Code, Zed or a terminal (`wtd tui` in a Windows Terminal tab when available) · show or set the default. Zed opens the worktree with a `WorkTreeDev: session` task in `.zed/tasks.json`; press `alt-shift-w` to run it — `wtd tui` on that worktree, with its session and diffs — in Zed's terminal (Zed has no run-on-open). |
-| `wtd peer ls\|detect\|add\|rm\|test\|retry` | Another WorkTreeDev on this machine, managed from here (above). `wtd bridge` is the pipe it is reached through. |
+| `wtd peer ls\|detect\|add\|rm\|test\|retry\|restart` | Another WorkTreeDev on this machine, managed from here (above). `wtd bridge` is the pipe it is reached through. |
 | `wtd daemon start\|stop\|status` · `wtd tray` · `wtd ls` | Daemon control, tray icon, and a fleet listing. |
 
 **In-session skills:**

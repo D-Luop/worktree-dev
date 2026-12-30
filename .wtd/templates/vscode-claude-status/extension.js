@@ -697,9 +697,9 @@ class DevSummaryProvider {
   }
 
   // a worktree's previews, read from disk: its own .claude/previews (wherever the worktree lives) + staged mockups
-  _scanPreviews(slug, name) {
+  _scanPreviews(slug, name, listed) {
     const key = this._key(slug, name);
-    const out = pvs.scan(this._wtPath(slug, name), path.join(WTD, 'state', 'previews', slug, name));
+    const out = pvs.scan(this._wtPath(slug, name), path.join(WTD, 'state', 'previews', slug, name), listed);
     if (out.length) this._preview[key] = out; else delete this._preview[key];
     return out;
   }
@@ -1530,6 +1530,30 @@ class DevSummaryProvider {
     vscode.window.showWarningMessage('Restart to update?', { modal: true,
       detail: hosted + ' agent session' + (hosted === 1 ? ' is' : 's are') + ' running in the daemon and will restart. Any turn in progress is interrupted; sessions reopen by themselves and keep their conversations.' }, 'Restart and update')
       .then((c) => { if (c) go(); });
+  }
+
+  // Every daemon (the connected installs', then this one) and this window. Their sessions are resumed.
+  async restartAll() {
+    if (!daemonInstalled() || this._restartingAll) return;
+    const peers = this.daemon.running ? (await wtdJson(['peer', 'ls', '--json']).catch(() => [])).filter((p) => p.state === 'connected').map((p) => p.name) : [];
+    const n = [...this.daemon.wts.values()].filter((w) => w.hosted).length;
+    const where = peers.length ? 'the daemons here and on ' + peers.join(', ') : 'the daemon here';
+    const go = await vscode.window.showWarningMessage('Restart ' + where + ', and reload this window?', { modal: true,
+      detail: n ? n + ' agent session' + (n === 1 ? '' : 's') + ' will restart. Any turn in progress is interrupted; sessions reopen by themselves and keep their conversations.' : 'No agent sessions are running in them.' }, 'Restart and reload');
+    if (!go) return;
+    this._restartingAll = true;
+    const failed = [];
+    const step = (what, args) => new Promise((res) => cp.execFile(wtdExe(), args, { timeout: 120000, windowsHide: true }, (e, so, se) => {
+      if (e) failed.push(what + ': ' + ((se || '').trim().split('\n').pop() || e.message));
+      res();
+    }));
+    await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Restarting ' + where + '…' }, async () => {
+      await Promise.all(peers.map((p) => step(p, ['peer', 'restart', p])));
+      await step('here', ['daemon', 'restart']);
+    });
+    this._restartingAll = false;
+    if (failed.length && !(await vscode.window.showErrorMessage('Not everything restarted. ' + failed.join(' · '), 'Reload anyway'))) return;
+    vscode.commands.executeCommand('workbench.action.reloadWindow');
   }
 
   // Start/Stop toggle (panel button, palette commands). The daemon never auto-starts.
@@ -2654,6 +2678,7 @@ function activate(context) {
     media: vscode.Uri.joinPath(context.extensionUri, 'media'),
     toggleDaemon: (want) => dev.toggleDaemon(want),
     restartToUpdate: () => dev.restartToUpdate(),
+    restartAll: () => dev.restartAll(),
   });
   dev._openSettings = () => settings.open();
   dev.costs = new Costs({
@@ -2675,6 +2700,7 @@ function activate(context) {
   reg('claudeStatus.startDaemon', () => dev.toggleDaemon(true));
   reg('claudeStatus.stopDaemon', () => dev.toggleDaemon(false));
   reg('claudeStatus.toggleDaemon', () => dev.toggleDaemon());
+  reg('claudeStatus.restartAll', () => dev.restartAll());
   reg('claudeStatus.newSession', () => dev.newAgent());
   reg('claudeStatus.openSettings', () => dev._openSettings());
   reg('claudeStatus.openAssistant', () => dev.openOrFocusAssistant());

@@ -478,8 +478,10 @@
     if (e.target.closest('#msgTog')) { msgOpen = !msgOpen; renderMeta(); }
   });
 
+  const failed = () => '<div class="msg">Couldn’t load this: ' + esc(diff.error) + '<button data-act="retry">Try again</button></div>';
   function renderTree() {
     if (!diff || diff.sel !== sel) { treeEl.innerHTML = ''; return; }
+    if (diff.error) { treeEl.innerHTML = failed(); return; }
     const nav = navFiles();
     if (!nav.length) {
       treeEl.innerHTML = '<div class="msg">' + (diff.files.length ? 'All files are hidden by the current filter.' : sel === WORKING ? 'Working tree clean.' : 'This commit has no file changes.') + '</div>';
@@ -500,6 +502,7 @@
   }
   function renderSide() { pickFile(); renderMeta(); renderTree(); renderTabs(); }
   treeEl.addEventListener('click', (e) => {
+    if (e.target.closest('[data-act=retry]')) { busy(true); vs.postMessage({ cmd: 'select', sel }); return; }
     const dr = e.target.closest('.row.dir'); if (dr) { const d = dr.dataset.dir; folded[d] = !folded[d]; renderTree(); return; }
     const r = e.target.closest('.row[data-path]'); if (r) showFile(r.dataset.path);
   });
@@ -631,6 +634,7 @@
     const old = $('fb'), same = keepScroll && old && old.dataset.path === file;
     const y = same ? old.scrollTop : 0, x = same ? old.scrollLeft : 0;
     const f = currentFile();
+    if (diff.error) { dvEl.innerHTML = ''; return; }
     if (!f) {
       dvEl.innerHTML = '<div class="msg">' + (diff.files.length ? 'No file selected.' : sel === WORKING ? 'Working tree clean.' : 'This commit has no file changes.') + '</div>';
       return;
@@ -814,12 +818,12 @@
       const valid = (s) => (s === WORKING ? m.changes > 0 : m.commits.some((c) => c.sha === s));
       if (!valid(sel)) { sel = m.changes ? WORKING : (m.commits[0] && m.commits[0].sha) || WORKING; }
       renderList(); renderTabs();
-      if (!diff || diff.sel !== sel || newTarget) { busy(true); vs.postMessage({ cmd: 'select', sel }); }
+      if (!diff || diff.sel !== sel || diff.error || newTarget) { busy(true); vs.postMessage({ cmd: 'select', sel }); }
     }
     else if (m.type === 'diff') {
       if (m.sel !== sel) return;   // a stale answer for a row we've moved off
       const same = diff && diff.sel === m.sel;
-      const sig = JSON.stringify([m.files, m.meta, m.omitted]);
+      const sig = JSON.stringify([m.files, m.meta, m.omitted, m.error]);
       if (same && sig === diffSig) { busy(false); return; }
       diffSig = sig;
       diff = m; busy(false); renderSide(); renderDiff(same);

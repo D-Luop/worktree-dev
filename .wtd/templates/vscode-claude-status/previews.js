@@ -3,16 +3,19 @@
 // mockups staged by the `preview` command. No vscode here, so check-markdown.js can run it.
 const fs = require('fs');
 const path = require('path');
+const { there } = require('./wslpath.js');
 
 const planFile = (wt) => path.join(wt, '.claude', 'plans', 'active-plan.md');
 const previewDir = (wt) => path.join(wt, '.claude', 'previews');
 
 // [{ id: 'md:notes', label, kind: 'md'|'html', file, staged? }] by label. A staged 'plan' is an older
 // version's HTML copy of the plan. A mockup in the worktree wins over a staged one of the same name.
-function scan(wt, stagedDir) {
+// `names`: what .claude/previews holds, when it can't be read from here.
+function scan(wt, stagedDir, names) {
   const out = new Map();
-  const add = (dir, re, staged) => {
-    let es; try { es = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+  const add = (dir, re, staged, listed) => {
+    let es = listed && listed.map((name) => ({ name, isFile: () => true }));
+    if (!es) try { es = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
     for (const e of es) {
       const m = re.exec(e.name);
       if (!m || !e.isFile() || e.name.startsWith('.') || (staged && m[1] === 'plan')) continue;
@@ -20,7 +23,7 @@ function scan(wt, stagedDir) {
       if (!out.has(id)) out.set(id, { id, label: m[1], kind, file: path.join(dir, e.name), staged });
     }
   };
-  add(previewDir(wt), /^(.+)\.(md|html)$/i, false);
+  add(previewDir(wt), /^(.+)\.(md|html)$/i, false, names);
   if (stagedDir) add(stagedDir, /^(.+)\.(html)$/i, true);
   return [...out.values()].sort((a, b) => a.label.localeCompare(b.label) || (a.kind < b.kind ? 1 : -1));
 }
@@ -45,15 +48,23 @@ function hide(wt, file) {
 
 const BOX = /^(\s*(?:>\s?)*\s*(?:[-*+]|\d{1,9}[.)])\s+\[)[ xX](\](?:\s|$))/;
 
+// `text` with the checkbox on a 0-based line ticked or cleared; null unless that line still is
+// what `rendered` had there
+function ticked(text, rendered, line, checked) {
+  const L = text.split('\n'), was = String(rendered).split('\n')[line];
+  if (!Number.isInteger(line) || was === undefined || L[line] !== was || !BOX.test(was)) return null;
+  L[line] = was.replace(BOX, '$1' + (checked ? 'x' : ' ') + '$2');
+  return L.join('\n');
+}
+
 // Tick or clear the checkbox on a 0-based line. False, and nothing written, unless that line is still
 // what `rendered` (the text the page was made from) had there. The rest of the file stays byte for byte.
 function setTask(file, rendered, line, checked) {
   const buf = fs.readFileSync(file), text = buf.toString('utf8');
   if (!Buffer.from(text, 'utf8').equals(buf)) return false;
-  const L = text.split('\n'), was = String(rendered).split('\n')[line];
-  if (!Number.isInteger(line) || was === undefined || L[line] !== was || !BOX.test(was)) return false;
-  L[line] = was.replace(BOX, '$1' + (checked ? 'x' : ' ') + '$2');
-  fs.writeFileSync(file, L.join('\n'));
+  const out = ticked(text, rendered, line, checked);
+  if (out === null) return false;
+  fs.writeFileSync(file, out);
   return true;
 }
 
@@ -63,9 +74,9 @@ function resolveFile(wt, doc, ref) {
   for (const base of [wt, path.dirname(doc)]) {
     const fp = path.resolve(base, ref), rel = path.relative(wt, fp);
     if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) continue;
-    if (fs.existsSync(fp)) return fp;
+    if (there(fp)) return fp;
   }
   return null;
 }
 
-module.exports = { planFile, scan, hide, setTask, resolveFile };
+module.exports = { planFile, scan, hide, stamp, ticked, setTask, resolveFile };

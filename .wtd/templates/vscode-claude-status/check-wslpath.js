@@ -24,4 +24,9 @@ const { home } = require('./wslpath.js');
 assert.strictEqual(home('Ubuntu', 'me'), '\\\\wsl.localhost\\Ubuntu\\home\\me');
 assert.strictEqual(home('Ubuntu', 'root'), '\\\\wsl.localhost\\Ubuntu\\root');
 assert.strictEqual(home('Ubuntu', undefined), '\\\\wsl.localhost\\Ubuntu\\home');
+const { parseDocs } = require('./wslfiles.js'), gp = require('./gitparse.js');
+assert.deepStrictEqual(parseDocs('1798650929.97 30 .claude/plans/active-plan.md\0001.5 2 .claude/previews/a b.md\0'),
+  { '.claude/plans/active-plan.md': { mtimeMs: 1798650929970, size: 30 }, '.claude/previews/a b.md': { mtimeMs: 1500, size: 2 } });
+const fresh = gp.untrackedFromPatch(' M x\0?? new.txt\0?? big.bin\0', 'diff --git a/new.txt b/new.txt\nnew file mode 100644\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+hi\n');
+assert.deepStrictEqual(fresh.map((f) => [f.path, f.status, f.adds, !!f.tooBig]), [['new.txt', 'untracked', 1, false], ['big.bin', 'untracked', 0, true]]);
 console.log('wslpath: ok');

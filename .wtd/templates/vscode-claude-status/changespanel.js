@@ -18,6 +18,7 @@ const path = require('path');
 const gp = require('./gitparse.js');
 const { baseRef, revUri } = require('./gitview.js');
 const wsl = require('./wslpath.js');
+const wslFiles = require('./wslfiles.js');
 const pvs = require('./previews.js');
 const peers = require('./peers.js');
 const { render } = require('./markdown.js');
@@ -35,6 +36,18 @@ function git(wt, args) {
     cp.execFile(g.cmd, g.args, { maxBuffer: 64 * 1024 * 1024, timeout: 20000, windowsHide: true, encoding: 'utf8' },
       (e, so) => resolve(e ? null : so));
   });
+}
+// The same for a diff, where a failure must not look like "no changes". A call into WSL can stall for
+// 20 s and more, so it gets longer, and a second try. → { out } or { error }
+async function gitDiff(wt, args) {
+  const once = () => new Promise((resolve) => {
+    const g = wsl.gitCommand(wt, args);
+    cp.execFile(g.cmd, g.args, { maxBuffer: 128 * 1024 * 1024, timeout: 60000, windowsHide: true, encoding: 'utf8' },
+      (e, so, se) => resolve(!e ? { out: so } : { error: e.killed && e.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? 'git took too long to answer'
+        : e.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? 'the diff is too large to show' : (se || '').trim().split('\n').pop() || e.message }));
+  });
+  const r = await once();
+  return r.error && wsl.fromUnc(wt) ? once() : r;
 }
 
 // A staged preview as an iframe srcdoc. srcdoc inherits the panel's nonce-only script-src, so the preview's
@@ -90,7 +103,7 @@ class ChangesPanel {
     this.panel = view;
     this._stopPoll();
     let tick = 0;   // every third time for a WSL worktree: each read crosses into the distro
-    this._pvTimer = setInterval(() => { if (tick++ % 3 === 0 || !this.target || !wsl.fromUnc(this.target.wt)) this._pollPreviews(); }, PREVIEW_POLL_MS);
+    this._pvTimer = setInterval(() => { if (tick++ % 3 === 0 || !this.target || !wsl.fromUnc(this.target.wt)) this._pollPreviews().catch(() => {}); }, PREVIEW_POLL_MS);
     if (this.target) this.refresh(true);
   }
   // make sure the view is showing in the right sidebar, leaving the focus in the session
@@ -133,23 +146,11 @@ class ChangesPanel {
       this._post({ type: 'clear', text: 'Its folder can’t be found: ' + wt });
       return;
     }
-    this._offerWslFiles(wt);
-    this.target = { slug, name, wt }; this.sel = null; this._shown = null;
+    this.target = { slug, name, wt, docs: wsl.blocked(wt) ? {} : null }; this.sel = null; this._shown = null;   // docs: read through wsl.exe
     this._apAll = false; this._apAuto = [];
     this._pvIds = ''; this._pvId = null; this._pvSent = ''; this._pvText = null;
     this._watchTarget();
     this.refresh(true);
-  }
-  // commits and changes come from git inside the distro; the plan, previews and new files' contents don't
-  async _offerWslFiles(wt) {
-    const host = wsl.blocked(wt);
-    if (!host || this._offeredWsl) return;
-    this._offeredWsl = true;
-    const c = await vscode.window.showInformationMessage('VS Code blocks extensions from reading files in WSL, so the plan, previews and new files of WSL worktrees can’t be shown. Allow ' + host + '?', 'Allow');
-    if (c !== 'Allow') return;
-    const cfg = vscode.workspace.getConfiguration('security');
-    await cfg.update('allowedUNCHosts', [...new Set((cfg.get('allowedUNCHosts') || []).concat(host))], vscode.ConfigurationTarget.Global);
-    vscode.window.showInformationMessage('Allowed. Close every VS Code window and open it again for this to take effect.');
   }
   // a worktree vanished (archived / removed) — drop it if it's the one shown
   forget(slug, name) {
@@ -234,7 +235,20 @@ class ChangesPanel {
   _unwatch() { if (this._watch) { try { this._watch.close(); } catch {} this._watch = null; } }
 
   // ---- the plan and previews ----
-  _previews() { const t = this.target; return t ? this.dev._scanPreviews(t.slug, t.name) : []; }
+  _previews() {
+    const t = this.target; if (!t) return [];
+    const dir = '.claude/previews/';
+    return this.dev._scanPreviews(t.slug, t.name, t.docs && Object.keys(t.docs).filter((f) => f.startsWith(dir)).map((f) => f.slice(dir.length)));
+  }
+  // → an error to show, else null
+  async _readDocs(t) {
+    if (!t.docs) return null;
+    try { t.docs = await wslFiles.docs(t.wt); t.docsError = null; } catch (e) { t.docsError = e.message; }
+    return t.docsError;
+  }
+  // whether a document lives in the distro (a staged mockup doesn't)
+  _inWsl(t, d) { return !!t.docs && !!t.docs[d.rel]; }
+  async _readDoc(t, d) { return this._inWsl(t, d) ? wslFiles.read(t.wt, d.rel) : fs.readFileSync(d.file, 'utf8'); }
   // the document behind a tab: { kind, file, rel }
   _doc(id) {
     const t = this.target; if (!t || !id) return null;
@@ -253,21 +267,23 @@ class ChangesPanel {
     this._post({ type: 'previews', target: { slug: t.slug, name: t.name }, items });
     if (changed && this.dev._postRoster) this.dev._postRoster();   // the row's 🖼
   }
-  _sendPreview(id, force) {
+  async _sendPreview(id, force) {
     const t = this.target, d = this._doc(id); if (!d) return;
     const m = { type: 'preview', target: { slug: t.slug, name: t.name }, id, kind: d.kind, file: d.rel };
     let raw = null;
     try {
-      const st = fs.statSync(d.file);
+      const st = t.docs && (id === 'plan' || this._inWsl(t, d)) ? t.docs[d.rel] : fs.statSync(d.file);
+      if (!st) throw t.docsError ? new Error(t.docsError) : Object.assign(new Error('missing'), { code: 'ENOENT' });
       m.sig = [id, st.mtimeMs, st.size].join(':');
       if (!force && m.sig === this._pvSent) return;
       if (d.kind === 'md' && st.size > MAX_MD) m.note = 'Too large to show here. Open the file instead.';
-      else raw = fs.readFileSync(d.file, 'utf8');
+      else raw = await this._readDoc(t, d);
+      if (t !== this.target || (this._pvId && this._pvId !== id)) return;
     } catch (e) {
       if (id !== 'plan') return;   // a preview that just went away: its tab goes on the next poll
       m.sig = id + (e.code === 'ENOENT' ? ':none' : ':' + e.code);
       if (!force && m.sig === this._pvSent) return;
-      if (e.code === 'ENOENT') m.missing = true; else m.note = wsl.blocked(d.file) ? 'VS Code isn’t allowed to read files in WSL yet (setting: security.allowedUNCHosts).' : 'Could not read ' + d.rel + ' (' + e.code + ')';
+      if (e.code === 'ENOENT') m.missing = true; else m.note = 'Could not read ' + d.rel + ' (' + (e.code || e.message) + ')';
     }
     this._pvSent = m.sig;
     this._pvText = d.kind === 'md' ? raw : null;
@@ -275,27 +291,44 @@ class ChangesPanel {
     this._post(m);
   }
   // live-refresh: a new/removed tab, or the shown document changed
-  _pollPreviews() {
-    if (!this.panel || !this.panel.visible || !this.target) return;
+  async _pollPreviews() {
+    const t = this.target;
+    if (!this.panel || !this.panel.visible || !t || this._polling === t) return;
+    this._polling = t;
+    try { if (await this._readDocs(t) || t !== this.target) return; } finally { if (this._polling === t) this._polling = null; }
     this._postPreviews();
-    if (this._pvId) this._sendPreview(this._pvId);
+    if (this._pvId) await this._sendPreview(this._pvId);
   }
-  _setTask(m) {
-    const d = this._doc('plan'); if (!d) return;
+  async _setTask(m) {
+    const t = this.target, d = this._doc('plan'); if (!d) return;
     let ok = false;
     if (this._pvId === 'plan' && m.sig === this._pvSent && this._pvText != null) {
-      try { ok = pvs.setTask(d.file, this._pvText, m.line, !!m.checked); }
+      try {
+        if (this._inWsl(t, d)) {
+          const next = pvs.ticked(await wslFiles.read(t.wt, d.rel), this._pvText, m.line, !!m.checked);
+          ok = next !== null;
+          if (ok) await wslFiles.write(t.wt, d.rel, next);
+          await this._readDocs(t);
+        } else ok = pvs.setTask(d.file, this._pvText, m.line, !!m.checked);
+      }
       catch (e) { vscode.window.showErrorMessage('Could not update the plan: ' + e.message); }
       if (!ok) vscode.window.setStatusBarMessage('$(info) The plan changed in the meantime: reloaded, nothing written', 5000);
     }
-    this._sendPreview('plan', true);
+    if (t === this.target) await this._sendPreview('plan', true);
   }
-  _hidePreview(id) {
+  async _hidePreview(id) {
     const t = this.target, p = this._previews().find((x) => x.id === id); if (!p) return;
-    const to = pvs.hide(t.wt, p.file);
+    const d = this._doc(id);
+    let to;
+    if (this._inWsl(t, d)) {
+      const ext = path.extname(p.file);
+      to = path.join(t.wt, await wslFiles.hide(t.wt, d.rel, path.basename(p.file, ext), pvs.stamp(), ext));
+      await this._readDocs(t);
+      if (t !== this.target) return;
+    } else to = pvs.hide(t.wt, p.file);
     // a mockup kept in .claude/previews and staged as well: both go, or the tab would stay
     const again = this._previews().find((x) => x.id === id);
-    if (again) pvs.hide(t.wt, again.file);
+    if (again && !t.docs) pvs.hide(t.wt, again.file);
     vscode.window.setStatusBarMessage('$(eye-closed) Moved to ' + path.relative(t.wt, to), 5000);
     if (this._pvId === id) this._pvId = null;
     this._postPreviews();
@@ -343,6 +376,7 @@ class ChangesPanel {
     const sel = this.sel; this.sel = null;   // a pending explicit selection (terminal SHA link)
     this._post({ type: 'tests', hide: this._hideTests() });
     this._post({ type: 'list', target: { slug: t.slug, name: t.name }, branch, base, upstream, fallback, commits, changes, sel });
+    if (newTarget && t.docs) { await this._readDocs(t); if (t !== this.target) return; }
     this._postPreviews(true);
     if (newTarget) this._postApprovals();
     // live working-tree edits: re-send the shown diff even though the list didn't change
@@ -353,22 +387,27 @@ class ChangesPanel {
     const t = this.target; if (!t) return;
     this._shown = sel;
     if (sel === WORKING) {
-      const out = await git(t.wt, ['diff', '--no-color', '--find-renames', 'HEAD']);
+      const r = await gitDiff(t.wt, ['diff', '--no-color', '--find-renames', 'HEAD']);
       if (t !== this.target) return;
-      const { files, omitted } = gp.parsePatch(out || '');
+      if (r.error) { this._post({ type: 'diff', sel, files: [], omitted: 0, error: r.error }); return; }
+      const { files, omitted } = gp.parsePatch(r.out);
       const status = this._status != null ? this._status : (await git(t.wt, ['status', '--porcelain=v1', '-z', '--untracked-files=all'])) || '';
-      const all = files.concat(gp.untrackedFromPorcelain(t.wt, status)).sort((a, b) => a.path.localeCompare(b.path));
+      const fresh = t.docs
+        ? gp.untrackedFromPatch(status, await wslFiles.newFiles(t.wt, status.split('\0').filter((e) => e.startsWith('?? ')).map((e) => e.slice(3)), gp.UNTRACKED_MAX_BYTES).catch(() => ''))
+        : gp.untrackedFromPorcelain(t.wt, status);
+      if (t !== this.target) return;
+      const all = files.concat(fresh).sort((a, b) => a.path.localeCompare(b.path));
       this._post({ type: 'diff', sel, files: all, omitted });
       return;
     }
-    const [meta, out] = await Promise.all([
+    const [meta, r] = await Promise.all([
       git(t.wt, ['show', '--no-patch', '--date=format:%Y-%m-%d %H:%M', '--format=%H%x1f%h%x1f%an%x1f%ad%x1f%ar%x1f%s%x1f%b', sel]),
-      git(t.wt, ['diff-tree', '-p', '--no-color', '--no-commit-id', '--find-renames', '--root', '-m', '--first-parent', sel]),
+      gitDiff(t.wt, ['diff-tree', '-p', '--no-color', '--no-commit-id', '--find-renames', '--root', '--diff-merges=first-parent', sel]),
     ]);
     if (t !== this.target) return;
     const p = (meta || '').replace(/\s+$/, '').split('\x1f');
-    const { files, omitted } = gp.parsePatch(out || '');
-    this._post({ type: 'diff', sel, files, omitted,
+    const { files, omitted } = gp.parsePatch(r.out || '');
+    this._post({ type: 'diff', sel, files, omitted, error: r.error,
       meta: { sha: p[0], short: p[1], author: p[2], date: p[3], when: p[4], subject: p[5] || '', body: (p[6] || '').trim() } });
   }
 
@@ -381,17 +420,17 @@ class ChangesPanel {
         this.testsToggled(); if (t) { if (!this._watch) this._watchTarget(); this.refresh(true); } break;
       case 'refresh': this.refresh(true); break;
       case 'select': if (t) await this._loadDiff(m.sel); break;
-      case 'preview': this._pvId = m.id || null; if (this._pvId) this._sendPreview(this._pvId, m.sig == null || m.sig !== this._pvSent); break;
-      case 'task': this._setTask(m); break;
+      case 'preview': this._pvId = m.id || null; if (this._pvId) await this._sendPreview(this._pvId, m.sig == null || m.sig !== this._pvSent); break;
+      case 'task': await this._setTask(m); break;
       case 'startTask': if (t && m.title) this.dev.startPlanItem(t.slug, t.name, String(m.title).replace(/[\x00-\x1f\x7f\s]+/g, ' ').trim().slice(0, 300)); break;
       case 'copyDoc': {
         const d = this._doc(m.id); if (!d) break;
-        await vscode.env.clipboard.writeText(fs.readFileSync(d.file, 'utf8'));
+        await vscode.env.clipboard.writeText(await this._readDoc(t, d));
         vscode.window.setStatusBarMessage('$(copy) Copied ' + d.rel, 2000);
         break;
       }
-      case 'hideDoc': this._hidePreview(m.id); break;
-      case 'openDoc': { const d = this._doc(m.id); if (d && fs.existsSync(d.file)) await this._open(fileUri(d.file), d.rel, d.file); break; }
+      case 'hideDoc': await this._hidePreview(m.id); break;
+      case 'openDoc': { const d = this._doc(m.id); if (d && wsl.there(d.file)) await this._open(fileUri(d.file), d.rel, d.file); break; }
       case 'openRef': {
         const d = this._doc(m.id); if (!d || !m.file) break;
         const fp = pvs.resolveFile(t.wt, d.file, String(m.file));
@@ -436,7 +475,7 @@ class ChangesPanel {
   async _openFile(sel, f) {
     const wt = this.target.wt, fp = path.join(wt, f.path);
     let uri = null;
-    if (f.status !== 'deleted' && fs.existsSync(fp)) uri = fileUri(fp);
+    if (f.status !== 'deleted' && wsl.there(fp)) uri = fileUri(fp);
     else if (f.status === 'deleted') uri = revUri(wt, f.path, sel === WORKING ? 'HEAD' : sel + '^');
     else if (sel !== WORKING) uri = revUri(wt, f.path, sel);
     if (!uri) { vscode.window.setStatusBarMessage('$(info) ' + f.path + ' is no longer on disk', 4000); return; }

@@ -250,7 +250,7 @@ class GitView {
       let files = this._files.get(n.sha);
       if (!files) {
         files = parseNameStatus(await gitText(t.wt, ['diff-tree', '-r', '-z', '--no-commit-id', '--name-status',
-          '--find-renames', '--root', '-m', '--first-parent', n.sha]));
+          '--find-renames', '--root', '--diff-merges=first-parent', n.sha]));
         this._files.set(n.sha, files);
       }
       const shown = this._filter(files);
