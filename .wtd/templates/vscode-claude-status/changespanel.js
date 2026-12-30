@@ -20,6 +20,7 @@ const { revUri } = require('./gitview.js');
 const bases = require('./base.js');
 const generated = require('./generated.js');
 const { makeCommentFinder } = require('./comments.js');
+const { makeSyntax } = require('./syntax.js');
 const wsl = require('./wslpath.js');
 const wslFiles = require('./wslfiles.js');
 const pvs = require('./previews.js');
@@ -103,6 +104,7 @@ class ChangesPanel {
     w.onDidReceiveMessage((m) => this._onMsg(m).catch((e) => vscode.window.showErrorMessage('Changes: ' + e.message)));
     w.html = html.split('__NONCE__').join(nonce).split('__CSP__').join(w.cspSource)
       .replace('__FILE_ICON__', () => '(' + makeFileIcon + ')()')
+      .replace('__SYNTAX__', () => '(' + makeSyntax + ')()')
       .replace('__COMMENTS__', () => '(' + makeCommentFinder + ')()')
       .replace('__CODICON_HREF__', w.asWebviewUri(vscode.Uri.joinPath(media, 'codicon.css')).toString());
     view.onDidDispose(() => { if (this.panel === view) { this.panel = null; this._stopPoll(); } });
