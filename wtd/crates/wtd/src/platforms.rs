@@ -120,6 +120,9 @@ pub(crate) fn output_within(mut cmd: Command, timeout: Duration) -> Result<(bool
     Ok((status.success(), reader.join().unwrap_or_default()))
 }
 
+/// One name per `command -v`: dash (Ubuntu's `sh`) ignores all but the first.
+const PROBE: &str = "echo \"user=$(id -un)\"; for t in git claude codex; do command -v \"$t\"; done";
+
 fn wsl_exe() -> Command {
     Command::new("wsl.exe")
 }
@@ -138,7 +141,7 @@ pub fn list_distros() -> Vec<String> {
 
 fn probe_distro(distro: &str) -> PlatformInfo {
     let mut c = wsl_exe();
-    c.args(["-d", distro, "--", "sh", "-lc", "echo \"user=$(id -un)\"; command -v git claude codex"]);
+    c.args(crate::wsl_backend::exec_args(distro, None, &["bash", "-lc", PROBE])); // the shell sessions start in
     let mut info = PlatformInfo {
         id: Platform::Wsl(distro.to_string()).to_string(),
         kind: "wsl",
@@ -148,7 +151,7 @@ fn probe_distro(distro: &str) -> PlatformInfo {
         ok: false,
         hints: vec![],
     };
-    // `command -v` exits non-zero when any tool is missing, so the exit code says nothing here
+    // the exit code is the last tool's, so it says nothing here
     match output_within(c, PROBE_TIMEOUT) {
         Ok((_, out)) => {
             let (user, tools) = parse_probe(&decode_wsl_output(&out));
@@ -391,6 +394,26 @@ mod tests {
         let mut b = if bom { vec![0xFF, 0xFE] } else { vec![] };
         b.extend(s.encode_utf16().flat_map(u16::to_le_bytes));
         b
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_probe_finds_every_tool_in_any_shell() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("wtd-probe-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        for t in ["git", "claude", "codex"] {
+            std::fs::write(d.join(t), "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(d.join(t), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path = format!("{}:{}", d.display(), std::env::var("PATH").unwrap());
+        for sh in ["sh", "bash"] {
+            let o = Command::new(sh).args(["-c", PROBE]).env("PATH", &path).output().unwrap();
+            let (user, t) = parse_probe(&String::from_utf8_lossy(&o.stdout));
+            assert!(user.is_some());
+            assert_eq!(t, Tools { git: true, claude: true, codex: true }, "{sh}");
+        }
+        std::fs::remove_dir_all(&d).ok();
     }
 
     #[test]
