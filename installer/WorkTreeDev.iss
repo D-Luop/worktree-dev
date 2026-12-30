@@ -164,7 +164,7 @@ begin
     'Main: commands on your PATH, status hooks in every Claude session, tray icon at logon, automatic updates. ' +
     'It replaces another worktree-dev set up on this account.' + #13#10#13#10 +
     'Side by side: everything stays in its own folder, with its own VS Code extension. Your Claude settings, ' +
-    'commands and any other worktree-dev are left alone. Update it by running a newer Setup.' + Found,
+    'commands and any other worktree-dev are left alone. Update it from its Settings, or by running a newer Setup.' + Found,
     True, False);
   ModePage.Add('Main install (recommended)');
   ModePage.Add('Side by side');
