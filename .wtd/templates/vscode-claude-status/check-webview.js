@@ -57,4 +57,13 @@ catch (e) { failures++; console.error('resources check failed: ' + e.message); }
 try { checkScripts('changes', fs.readFileSync(path.join(HERE, 'changes.html'), 'utf8')); }
 catch (e) { failures++; console.error('changes check failed: ' + e.message); }
 
+// 5. The file icons, run from their source as the page does
+try {
+  const { makeFileIcon } = require(path.join(HERE, 'fileicons.js'));
+  const icon = new vm.Script('(' + makeFileIcon + ')()').runInNewContext({ String, Map });
+  const other = icon('no-idea.xyz');
+  for (const n of ['a.go', 'a.gen.ts', 'x.proto', 'X.PNG', 'Dockerfile', '.gitignore']) if (!/^<svg/.test(icon(n)) || icon(n) === other) throw new Error('no icon for ' + n);
+  if (!/^<svg/.test(other)) throw new Error('no icon for other files');
+} catch (e) { failures++; console.error('file icon check failed: ' + e.message); }
+
 process.exit(failures ? 1 : 0);

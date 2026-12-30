@@ -282,7 +282,7 @@ restart. Documents under `docs/` are git-ignored in this repo.
 | Name | Default | Does |
 |---|---|---|
 | `done-on-merge` | on | Marks a worktree done when its branch's PR is merged. Not if it is working, on hold, or has uncommitted changes or commits the PR doesn't have. Each PR counts once, so `agent wip` afterwards sticks. Needs `gh`. |
-| `resume-after-limit` | **off** | Continues a Claude session a usage limit stopped, a minute or two after the reset. It uses your quota while you may be away. The row says when ("resumes 10:21pm"). Skipped if you typed in the session, it is waiting for an answer, or the account is still at its limit. |
+| `resume-after-limit` | **off** | Continues a Claude session a usage limit stopped, a minute or two after the reset. It uses your quota while you may be away. The row says when ("resumes 10:21pm"). Skipped if you typed in the session, it is waiting for an answer, or the account is still at its limit. To choose per Claude account, tick them in Settings or add `--account <name>`. |
 | `daily-log` | on | Keeps the daily log. |
 | `daily-log-summaries` | **off** | Has Claude (Haiku) sum up each finished day. One repo owner at a time, and only through the login set for that owner (`wtd account review-for`); owners without one are skipped. |
 

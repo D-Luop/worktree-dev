@@ -130,7 +130,7 @@ Fleet & daemon
   wtd platforms [--refresh]          where worktrees can run: windows + WSL distros and their tools (JSON)
   wtd config platform [--repo <slug>] [windows|wsl:<distro>|--clear]
                                      the default platform for new worktrees (global, or one repo's)
-  wtd automation [ls] | set <name> on|off
+  wtd automation [ls] | set <name> on|off [--account <name>]
                                      what wtd does by itself: done on merge, resume after a limit, …
   wtd open <slug/name> [--in vscode|zed|terminal]
                                      show a worktree's session (default: `wtd frontend`)

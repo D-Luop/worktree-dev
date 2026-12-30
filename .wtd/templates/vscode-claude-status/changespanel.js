@@ -22,6 +22,7 @@ const wslFiles = require('./wslfiles.js');
 const pvs = require('./previews.js');
 const peers = require('./peers.js');
 const { render } = require('./markdown.js');
+const { makeFileIcon } = require('./fileicons.js');
 
 const WORKING = '~working';
 const MAX_COMMITS = 200;
@@ -97,6 +98,7 @@ class ChangesPanel {
     const html = fs.readFileSync(path.join(this.context.extensionUri.fsPath, 'changes.html'), 'utf8');
     w.onDidReceiveMessage((m) => this._onMsg(m).catch((e) => vscode.window.showErrorMessage('Changes: ' + e.message)));
     w.html = html.split('__NONCE__').join(nonce).split('__CSP__').join(w.cspSource)
+      .replace('__FILE_ICON__', () => '(' + makeFileIcon + ')()')
       .replace('__CODICON_HREF__', w.asWebviewUri(vscode.Uri.joinPath(media, 'codicon.css')).toString());
     view.onDidDispose(() => { if (this.panel === view) { this.panel = null; this._stopPoll(); } });
     view.onDidChangeVisibility(() => { if (view.visible && this._stale) this.refresh(); });

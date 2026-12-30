@@ -162,9 +162,13 @@ fn untouched(inner: &Inner, id: &str, a: &Armed) -> bool {
     h.typing.count() == a.typed && !h.typing.drafting() && !inner.auto.asking.contains(id) && !h.pty.menu_open()
 }
 
+fn account_of(w: &Worktree) -> &str {
+    w.account.as_deref().unwrap_or("default")
+}
+
 /// When this worktree's session will be continued; 0 = it won't.
 pub(super) fn planned(inner: &Inner, w: &Worktree) -> i64 {
-    if w.status != Status::Limited || !inner.auto.switches.resume_after_limit {
+    if w.status != Status::Limited || !inner.auto.switches.resumes(account_of(w)) {
         return 0;
     }
     inner.auto.armed.get(&w.id).filter(|a| a.resets_at > 0 && untouched(inner, &w.id, a)).map_or(0, |a| due(&w.id, a))
@@ -238,10 +242,10 @@ fn step(d: &Arc<Daemon>, id: &str) {
     let mut inner = d.lock();
     let Some(a) = inner.auto.armed.get(id).cloned() else { return };
     let Some(w) = inner.worktrees.get(id).cloned().filter(|w| w.status == Status::Limited) else { return };
-    let account = w.account.as_deref().unwrap_or("default");
+    let account = account_of(&w);
     let next = next(id, &a, inner.accounts.iter().find(|u| u.name == account), now());
     let next = match next {
-        Next::Send if !inner.auto.switches.resume_after_limit || !untouched(&inner, id, &a) => Next::Drop,
+        Next::Send if !inner.auto.switches.resumes(account) || !untouched(&inner, id, &a) => Next::Drop,
         n => n,
     };
     match next {

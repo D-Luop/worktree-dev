@@ -114,6 +114,8 @@
   #tree .row .nm { overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; }
   #tree .row .n { font-family: var(--mono); font-size: 11px; flex: none; }
   .st { font-family: var(--mono); font-size: 11px; font-weight: 700; width: 14px; text-align: center; flex: none; }
+  .fi { width: 20px; flex: none; display: inline-flex; justify-content: center; }
+  .fi svg { display: block; max-width: 20px; }
   .st-M { color: var(--mod-fg); } .st-A { color: var(--add-fg); } .st-U { color: var(--unt-fg); } .st-D { color: var(--del-fg); } .st-R { color: var(--ren-fg); }
 
   #sash { flex: none; height: 4px; cursor: row-resize; background: var(--divider); position: relative; z-index: 6; }
@@ -433,6 +435,7 @@
   const dirOf = (p) => { const i = p.lastIndexOf('/'); return i >= 0 ? p.slice(0, i) : ''; };
   const baseOf = (p) => p.slice(p.lastIndexOf('/') + 1);
   // folders before files at every level, A→Z; a folder holding only one folder shares its row
+  const fileIcon = __FILE_ICON__;
   function buildTree() {
     const mk = (path) => ({ path, dirs: new Map(), files: [] }), root = mk('');
     for (const f of visibleFiles()) {
@@ -513,7 +516,7 @@
     const drawFile = (f, depth) => {
       const L = letter(f);
       h += '<div class="row' + (f.path === file ? ' sel' : '') + '" style="--i:' + depth + '" data-path="' + esc(f.path) + '" title="' + esc(f.path + (f.from ? '\nrenamed from ' + f.from : '')) + '">'
-        + '<span class="st st-' + L + '">' + L + '</span><span class="nm">' + esc(baseOf(f.path)) + '</span>' + counts(f) + '</div>';
+        + '<span class="st st-' + L + '">' + L + '</span><span class="fi">' + fileIcon(baseOf(f.path)) + '</span><span class="nm">' + esc(baseOf(f.path)) + '</span>' + counts(f) + '</div>';
     };
     draw(buildTree(), 0);
     treeEl.innerHTML = h;
@@ -659,7 +662,7 @@
     }
     const nav = navFiles(), i = nav.indexOf(f), L = letter(f), d = dirOf(f.path);
     dvEl.innerHTML = '<div class="fh" title="' + esc(f.path + (f.from ? '\nrenamed from ' + f.from : '')) + '">'
-      + '<span class="st st-' + L + '">' + L + '</span><span class="name">' + esc(baseOf(f.path)) + '</span>'
+      + '<span class="st st-' + L + '">' + L + '</span><span class="fi">' + fileIcon(baseOf(f.path)) + '</span><span class="name">' + esc(baseOf(f.path)) + '</span>'
       + '<span class="dir">&lrm;' + esc(d) + (f.from ? ' ← ' + esc(f.from) : '') + '&lrm;</span>'
       + '<span class="stat"><span class="plus">+' + f.adds + '</span><span class="minus">−' + f.dels + '</span>' + bar(f.adds, f.dels) + '</span>'
       + '<span class="nav"><button class="icon" data-act="prev" title="Previous file (K)"' + (i <= 0 ? ' disabled' : '') + '><span class="codicon codicon-chevron-left"></span></button>'
