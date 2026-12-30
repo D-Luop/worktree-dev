@@ -128,12 +128,28 @@ class ChangesPanel {
     const wt = this.dev._wtPath(slug, name);
     const why = peers.noFiles(this.dev._row(slug, name));
     if (why) { this.target = null; this._unwatch(); this._post({ type: 'clear', text: why }); return; }   // not the last one's changes
-    if (!fs.existsSync(path.join(wt, '.git'))) return;
+    if (!wsl.there(path.join(wt, '.git'))) {
+      this.target = null; this._unwatch();
+      this._post({ type: 'clear', text: 'Its folder can’t be found: ' + wt });
+      return;
+    }
+    this._offerWslFiles(wt);
     this.target = { slug, name, wt }; this.sel = null; this._shown = null;
     this._apAll = false; this._apAuto = [];
     this._pvIds = ''; this._pvId = null; this._pvSent = ''; this._pvText = null;
     this._watchTarget();
     this.refresh(true);
+  }
+  // commits and changes come from git inside the distro; the plan, previews and new files' contents don't
+  async _offerWslFiles(wt) {
+    const host = wsl.blocked(wt);
+    if (!host || this._offeredWsl) return;
+    this._offeredWsl = true;
+    const c = await vscode.window.showInformationMessage('VS Code blocks extensions from reading files in WSL, so the plan, previews and new files of WSL worktrees can’t be shown. Allow ' + host + '?', 'Allow');
+    if (c !== 'Allow') return;
+    const cfg = vscode.workspace.getConfiguration('security');
+    await cfg.update('allowedUNCHosts', [...new Set((cfg.get('allowedUNCHosts') || []).concat(host))], vscode.ConfigurationTarget.Global);
+    vscode.window.showInformationMessage('Allowed. Close every VS Code window and open it again for this to take effect.');
   }
   // a worktree vanished (archived / removed) — drop it if it's the one shown
   forget(slug, name) {
@@ -251,7 +267,7 @@ class ChangesPanel {
       if (id !== 'plan') return;   // a preview that just went away: its tab goes on the next poll
       m.sig = id + (e.code === 'ENOENT' ? ':none' : ':' + e.code);
       if (!force && m.sig === this._pvSent) return;
-      if (e.code === 'ENOENT') m.missing = true; else m.note = 'Could not read ' + d.rel + ' (' + e.code + ')';
+      if (e.code === 'ENOENT') m.missing = true; else m.note = wsl.blocked(d.file) ? 'VS Code isn’t allowed to read files in WSL yet (setting: security.allowedUNCHosts).' : 'Could not read ' + d.rel + ' (' + e.code + ')';
     }
     this._pvSent = m.sig;
     this._pvText = d.kind === 'md' ? raw : null;
@@ -300,7 +316,7 @@ class ChangesPanel {
 
   async _loadList() {
     const t = this.target; if (!t) return;
-    if (!fs.existsSync(t.wt)) { this.forget(t.slug, t.name); return; }   // archived / removed
+    if (!wsl.there(t.wt)) { this.forget(t.slug, t.name); return; }   // archived / removed
     const gen = ++this._gen, newTarget = this._listed !== t;
     this._listed = t;
     const branch = ((await git(t.wt, ['rev-parse', '--abbrev-ref', 'HEAD'])) || 'HEAD').trim();

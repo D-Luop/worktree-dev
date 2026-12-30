@@ -49,7 +49,8 @@ pub mod setup;
 pub mod statusfile;
 pub mod term;
 pub mod ticket;
-pub mod tools;
+pub mod tokens;
+mod tools;
 pub mod top;
 #[cfg_attr(unix, path = "tray_unix.rs")]
 pub mod tray;
@@ -110,7 +111,7 @@ Worktrees & sessions (also on PATH as plain `agent`, `archive`, … via ~/.local
   wtd custom ls|effective|new|disable|apply|proposals …
                                      presets: skills/agents/commands/rules/tools/CLAUDE.md/AGENTS.md/hooks
                                      per platform and repo (.wtd/custom)
-  wtd tokens                         token usage across sessions
+  wtd tokens [--all] [--json]        tokens and estimated cost per worktree (--all: removed ones too)
   wtd ship                           package the toolkit for another machine
   wtd update [--check] [--channel stable|beta] [--apply-now [--yes]]
                                      check for / download / apply a new release (installed builds)
@@ -230,7 +231,7 @@ fn dispatch(cmd: &str, rest: &[String]) -> Result<i32> {
         "docs" => docs::main(rest),
         "daylog" => daylog::main(rest),
         "automation" => automation::main(rest),
-        "tokens" => tools::tokens_main(rest),
+        "tokens" => tokens::main(rest),
         "ship" => tools::ship_main(rest),
         "update" => updater::cli::main(rest),
         "version" | "--version" | "-V" => program::version_main(rest),

@@ -13,6 +13,7 @@ const { ResourcesPanel } = require('./resources.js'); // per-session CPU / memor
 const { Boards } = require('./boards.js');   // roster sections from GitHub projects
 const peers = require('./peers.js');
 const { SharedShells } = require('./sharedshell.js');
+const { Costs } = require('./costs.js');            // token cost per worktree
 const termlog = require('./termlog.js');   // the session shell, recorded for `wtd term`
 const wsl = require('./wslpath.js');   // WSL worktrees: git and shells through wsl.exe
 
@@ -1557,7 +1558,18 @@ class DevSummaryProvider {
 
   // sample resources only while the sidebar or the Resources tab is on screen
   _syncMetrics() {
-    if (this.daemon) this.daemon.watchMetrics(!!((this.view && this.view.visible) || (this.resources && this.resources.visible())));
+    const shown = !!((this.view && this.view.visible) || (this.resources && this.resources.visible()));
+    if (this.daemon) this.daemon.watchMetrics(shown);
+    clearInterval(this._costTimer); this._costTimer = null;
+    if (!shown || !this.costs) return;
+    this._postCosts();
+    this.costs.refresh();
+    this._costTimer = setInterval(() => this.costs.refresh(), 60000);   // asks only once its numbers are old
+  }
+  _postCosts() {
+    if (!this.costs) return;
+    if (this.resources) this.resources.update();
+    if (this.view && this.view.visible) this.view.webview.postMessage({ type: 'costs', rows: (this.costs.rows || []).filter((r) => !r.removed) });
   }
 
   _postMonitor() {
@@ -1705,6 +1717,7 @@ class DevSummaryProvider {
   #mon{cursor:pointer;border-radius:4px;} #mon:hover{background:var(--vscode-list-hoverBackground);}
   .topline{margin:2px 2px 1px;color:var(--vscode-descriptionForeground);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
   .row .res{flex:none;font-size:10.5px;color:var(--vscode-descriptionForeground);font-variant-numeric:tabular-nums;white-space:nowrap;}
+  .row .cost{flex:none;font-size:10.5px;color:var(--vscode-descriptionForeground);font-variant-numeric:tabular-nums;white-space:nowrap;}
   .row .res.hot{color:var(--vscode-editorWarning-foreground,#d2a000);}
 </style></head><body>
 <div id="lim"><div class="none">waiting for usage…</div></div>
@@ -1778,7 +1791,8 @@ class DevSummaryProvider {
     const el=document.getElementById('lim');
     if(!accts || !accts.length){ el.innerHTML='<div class="none">'+(daemon.installed&&!daemon.running?'usage paused — daemon stopped':'waiting for usage…')+'</div>'; return; }
     el.innerHTML = accts.map(a=>{
-      const label = (a.provider==='codex'?'Codex · ':'') + (a.email || a.name);
+      const same = a.email && accts.some(b=>b!==a && b.provider===a.provider && b.email===a.email);   // one login, two accounts
+      const label = (a.provider==='codex'?'Codex · ':'') + (a.email ? a.email+(same?' ('+a.name+')':'') : a.name);
       const head = '<div class="acct" title="'+esc(label)+'">'+esc(label)+'</div>';
       if(a.nologin) return '<div class="acctblk">'+head+'<div class="none">not logged in</div></div>';
       const f=a.five_hour||{}, s=a.seven_day||{};
@@ -1863,7 +1877,7 @@ class DevSummaryProvider {
       +(lim?'<span class="badge" style="color:'+s[3]+'" title="'+esc(lim)+'">'+esc(lim.replace(/^limit · /,''))+'</span>':'')
       +msgp
       +(w.preview?'<i class="codicon codicon-file-media pv" title="Previews: open them in the Changes panel"></i>':'')
-      +'<span class="res" data-r="'+esc(w.id||'')+'"></span>'
+      +'<span class="res" data-r="'+esc(w.id||'')+'"></span><span class="cost" data-c="'+esc(w.id||'')+'"></span>'
       +(w.since?'<span class="git" title="On hold since '+esc(new Date(w.since*1000).toLocaleString())+'">'+(ago(w.since)>86400?Math.floor(ago(w.since)/86400)+'d':agoTxt(ago(w.since)))+'</span>':'')
       +'<span class="git">'+git+'</span>'
       +'<span class="acts">'+msgp
@@ -1926,7 +1940,7 @@ class DevSummaryProvider {
     el.querySelectorAll('.wt').forEach(x=>x.onclick=()=>vsc.postMessage({cmd:'open',slug:x.dataset.slug,name:x.dataset.name,glyph:x.dataset.glyph}));
     on('.arch','archive'); on('.del','delete'); on('.term','terminate'); on('.unr','markunread'); on('.acc','switchAccount'); on('.tkt','ticket'); on('.pv','preview'); on('.hold','hold'); on('.dis','dismissLost');
     el.querySelectorAll('.msgp').forEach(x=>x.onclick=(ev)=>{ ev.stopPropagation(); vsc.postMessage({cmd:'reviewMessages', worktree:x.closest('.wt').dataset.id}); });
-    renderRes(); syncSpin(el);
+    renderRes(); renderCosts(); syncSpin(el);
   }
 
   // re-rendered spinners restart at 0°; offset each onto a shared clock so the rotation never jumps
@@ -1971,6 +1985,20 @@ class DevSummaryProvider {
       c.addEventListener('dragleave',()=>c.classList.remove('drop'));
       c.addEventListener('drop',e=>{ e.preventDefault(); c.classList.remove('drop'); const w=ros.find(r=>r.id===e.dataTransfer.getData(DT_WT));
         if(w && w.section===c.dataset.section) vsc.postMessage({cmd:'column',slug:w.slug,name:w.name,column:c.dataset.column}); });
+    });
+  }
+
+  let costs={};
+  function renderCosts(){
+    const usd=x=>'$'+(x<10?x.toFixed(2):Math.round(x).toLocaleString('en-US'));
+    const n=x=>x>=1e9?(x/1e9).toFixed(1)+'B':x>=1e6?(x/1e6).toFixed(1)+'M':x>=1e3?Math.round(x/1e3)+'K':String(x);
+    document.querySelectorAll('.cost[data-c]').forEach(el=>{
+      const c=costs[el.dataset.c];
+      if(!c || !c.replies){ el.textContent=''; el.removeAttribute('title'); return; }
+      el.textContent=usd(c.cost);
+      el.title='Tokens at API list prices (a Claude subscription is not billed per token)\\ntotal '+usd(c.cost)+' · today '+usd(c.today)+' · 7 days '+usd(c.week)
+        +(c.subagents?'\\nof which subagents '+usd(c.subagents):'')
+        +'\\n'+n(c.output)+' output · '+n(c.input+c.cache_write)+' new input · '+n(c.cache_read)+' re-read from cache';
     });
   }
 
@@ -2090,6 +2118,7 @@ class DevSummaryProvider {
     else if(m.type==='limits'){ accts=m.accounts||[]; renderLim(); }
     else if(m.type==='roster'){ ros=(m.rows||[]).map(asMerged); asstState=m.assistant||{}; termState=m.terminal||{}; multiAcct=!!m.multiAccount;
       groupsData=m.groups||null; sections=m.sections||null; canEditGroups=!!m.canEditGroups; renderRoster(); }
+    else if(m.type==='costs'){ costs=Object.fromEntries((m.rows||[]).map(r=>[r.id,r])); renderCosts(); }
     else if(m.type==='monitor'){ mon=m.m; renderMonitor(); renderRes(); }
     else if(m.type==='daemon'){ daemon={installed:!!m.installed, running:!!m.running, busy:!!m.busy}; renderRoster(); renderLim(); renderMonitor(); }
   });
@@ -2404,14 +2433,13 @@ async function newSessionWizard(dev) {
         const where = src.kind === 'project' ? 'Project #' + src.number + (src.offer && src.offer.length ? ' · ' + src.offer.join(', ') : '') : 'Issues · ' + (src.repo || '');
         const items = dev.boards.pickable(r.items || [], dev._daemonRows().rows);
         const colors = pi.areaColors(items.map((i) => i.title));
-        const row = (i) => ({
+        const row = (i, status) => ({
           iconPath: pickIcon(i.kind === 'draft' ? 'note' : i.mine ? 'mine' : 'issue', colors.get(pi.area(i.title)) || 'gray'),
           label: (i.number ? '#' + i.number + ' ' : '') + i.title,
-          description: [i.status, ...(i.labels || []).map(pi.label), i.mine || !(i.assignees || []).length ? '' : '→ ' + i.assignees.join(', ')].filter(Boolean).join(' · '),
+          description: [status ? '' : i.status, ...(i.labels || []).map(pi.label), i.mine || !(i.assignees || []).length ? '' : '→ ' + i.assignees.join(', ')].filter(Boolean).join(' · '),
           item: i,
         });
-        const section = (name, l) => (l.length ? [{ label: name + ' (' + l.length + ')', kind: vscode.QuickPickItemKind.Separator }, ...l.map(row)] : []);
-        const list = [...section('Assigned to you', items.filter((i) => i.mine)), ...section(where, items.filter((i) => !i.mine))];
+        const list = ns.byStatus(items, r.columns, where).flatMap((s) => [{ label: s.name + ' (' + s.items.length + ')', kind: vscode.QuickPickItemKind.Separator }, ...s.items.map((i) => row(i, s.status))]);
         return [...base, ...(list.length ? list : [{ label: where + ' (0)', kind: vscode.QuickPickItemKind.Separator }])];
       }, (e) => [...base, { label: '', kind: vscode.QuickPickItemKind.Separator }, { label: '$(warning) Couldn’t load issues', detail: e.message, settings: true }]);
       const it = await wizardPick({ title: T, step: 3, total: 4, placeholder: 'What will this session work on? (type to search issues, or paste a link)', items: loaded,
@@ -2628,7 +2656,13 @@ function activate(context) {
     restartToUpdate: () => dev.restartToUpdate(),
   });
   dev._openSettings = () => settings.open();
+  dev.costs = new Costs({
+    json: wtdJson, changed: () => dev._postCosts(),
+    peers: () => [...new Set([...dev.daemon.wts.values()].filter((w) => w.peer && !w.unreachable).map((w) => w.peer))],
+  });
+  context.subscriptions.push({ dispose: () => clearInterval(dev._costTimer) });
   dev.resources = new ResourcesPanel({
+    costs: () => dev.costs,
     vscode, media: vscode.Uri.joinPath(context.extensionUri, 'media'),
     daemon: () => dev.daemon, onVisibility: () => dev._syncMetrics(),
   });

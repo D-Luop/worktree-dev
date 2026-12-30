@@ -61,6 +61,11 @@ pub fn fetch_all(home: &Path, last: &mut HashMap<String, Account>, now: i64) -> 
                 .unwrap_or_default();
             let token = read_json(&a.dir.join(".credentials.json"))
                 .and_then(|j| j.pointer("/claudeAiOauth/accessToken").and_then(Value::as_str).map(String::from));
+            if token.as_deref() == Some("") {
+                // signed out: the email and limits still on disk are the last login's
+                last.remove(&a.name);
+                return Account { name: a.name, nologin: true, provider: "claude".into(), ..Default::default() };
+            }
             if let Some(tok) = token {
                 if let Some((five, seven)) = fetch(&tok) {
                     let acct = Account { name: a.name.clone(), email, five_hour: Some(five), seven_day: Some(seven), ts: now, nologin: false, provider: "claude".into() };

@@ -169,6 +169,10 @@ instead of pasting it (`wtd term`). The log holds commands and output as shown, 
 of git, and keeps only the recent part. To turn it off, set `claudeStatus.shellLog` to `false`. A WSL worktree's
 shell opened from Windows isn't recorded.
 
+**Each worktree shows what it cost.** The figure on its row is its Claude tokens, subagents included, at API list
+prices; a Claude subscription isn't billed per token. The Resources page breaks it down by day, model and kind of
+token, and `wtd tokens` prints it. A worktree on another connected install needs this version there too.
+
 **Archiving or deleting a worktree releases it first.** Its session and shell terminals close, along
 with any editors or diffs open on its files, so nothing holds the folder (on Windows, an open handle
 blocks the move or delete). This also happens when the archive or delete comes from a terminal or
