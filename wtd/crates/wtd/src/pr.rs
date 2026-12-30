@@ -37,7 +37,9 @@ impl Here {
         if branch.is_empty() {
             bail!("no branch is checked out here");
         }
-        let base = repos::base(dev, slug).unwrap_or_else(|| gitx::default_branch(&repo.path));
+        let base = crate::changes::worktree_base(dev, slug, Path::new(&root))
+            .filter(|b| gitx::ref_exists(Path::new(&root), &format!("refs/remotes/origin/{b}"))) // a PR can't go into a branch only we have
+            .or_else(|| repos::base(dev, slug)).unwrap_or_else(|| gitx::default_branch(&repo.path));
         if base == branch {
             bail!("'{branch}' is the branch PRs go into");
         }

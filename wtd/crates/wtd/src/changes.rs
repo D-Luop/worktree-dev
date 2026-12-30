@@ -78,8 +78,56 @@ fn git(wt: &Path, args: &[&str]) -> Option<String> {
     gitx::out(&a).ok()
 }
 
+/// The file that says which branch a worktree is compared with, when what we'd find isn't right.
+pub const BASE_FILE: &str = ".claude-base";
+
+/// The branch a worktree's work goes into, without `origin/`: what its `.claude-base` says, else its linked
+/// PR's base, else the branch it was started from or last reset to, else the repo's setting. None: the
+/// repo's default. The panel finds it the same way (base.js).
+pub fn worktree_base(dev: &Path, slug: &str, wt: &Path) -> Option<String> {
+    let read = |f: &str| std::fs::read_to_string(wt.join(f)).unwrap_or_default();
+    let named = |s: &str| plain(s.trim().trim_matches(['"', '\'']));
+    // git can't read it from here (another system's worktree): what's written down still counts
+    let Some(branch) = git(wt, &["rev-parse", "--abbrev-ref", "HEAD"]).filter(|b| !b.is_empty()) else {
+        return Some(named(&read(BASE_FILE))).filter(|b| !b.is_empty()).or_else(|| crate::repos::base(dev, slug));
+    };
+    let there = |b: &String| *b != branch && !b.is_empty() && ["refs/remotes/origin/", "refs/heads/"].iter().any(|p| git(wt, &["rev-parse", "--verify", "--quiet", &format!("{p}{b}^{{commit}}")]).is_some_and(|s| !s.is_empty()));
+    Some(named(&read(BASE_FILE))).filter(&there)
+        .or_else(|| pr_base(&read(crate::ticket::FILE), &branch).filter(&there))
+        .or_else(|| {
+            // the worktree's own log first: the branch's leaves out a reset that didn't change its commit
+            let log = |r: &str| git(wt, &["log", "-g", "--max-count=500", "--format=%gs", r, "--"]).unwrap_or_default();
+            started_from(&log("HEAD"), &branch).into_iter().chain(started_from(&log(&format!("refs/heads/{branch}")), &branch)).find(&there)
+        })
+        .or_else(|| crate::repos::base(dev, slug))
+}
+
+/// The same as a ref to compare with (`origin/qa`).
+pub fn worktree_base_ref(dev: &Path, slug: &str, wt: &Path) -> Option<String> {
+    let b = worktree_base(dev, slug, wt)?;
+    ["origin/", ""].iter().map(|p| format!("{p}{b}")).find(|r| git(wt, &["rev-parse", "--verify", "--quiet", &format!("{r}^{{commit}}")]).is_some_and(|s| !s.is_empty()))
+}
+
+fn plain(r: &str) -> String {
+    let r = r.strip_prefix("refs/remotes/").or_else(|| r.strip_prefix("refs/heads/")).unwrap_or(r);
+    r.strip_prefix("origin/").unwrap_or(r).to_string()
+}
+
+/// "- OPEN · `head` → `base` · by @x": the line `wtd ticket sync` writes for a PR.
+fn pr_base(ticket: &str, branch: &str) -> Option<String> {
+    let head = format!("`{branch}` → `");
+    ticket.lines().filter(|l| l.starts_with("- ")).find_map(|l| Some(l.split_once(&head)?.1.split_once('`')?.0.to_string()))
+}
+
+/// The branches a branch was set to, newest first, from a reflog: its own, or HEAD's since it was checked out.
+fn started_from(reflog: &str, branch: &str) -> Vec<String> {
+    let here = format!(" to {branch}");
+    reflog.lines().take_while(|l| !(l.starts_with("checkout: moving from ") && l.ends_with(&here))).filter_map(|l| l.strip_prefix("branch: Created from ").or_else(|| l.strip_prefix("reset: moving to ")))
+        .map(plain).filter(|r| r != "HEAD" && !r.contains(['~', '^', '@'])).collect()
+}
+
 /// origin/HEAD, else the usual trunk names (local-only repos); "" when sitting on trunk.
-pub fn base_ref(wt: &Path, branch: &str) -> String {
+fn default_base(wt: &Path, branch: &str) -> String {
     if let Some(s) = git(wt, &["symbolic-ref", "-q", "refs/remotes/origin/HEAD"]).filter(|s| !s.is_empty()) {
         return s.trim_start_matches("refs/remotes/").to_string();
     }
@@ -102,9 +150,9 @@ fn log(wt: &Path, extra: &[&str]) -> Vec<Commit> {
     }).collect()
 }
 
-pub fn summary(wt: &Path) -> Summary {
+pub fn summary(dev: &Path, slug: &str, wt: &Path) -> Summary {
     let branch = git(wt, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_else(|| "HEAD".into());
-    let base = base_ref(wt, &branch);
+    let base = worktree_base_ref(dev, slug, wt).unwrap_or_else(|| default_base(wt, &branch));
     let mut commits = if base.is_empty() { vec![] } else { log(wt, &[&format!("--max-count={MAX_COMMITS}"), &format!("{base}..HEAD")]) };
     let fallback = commits.is_empty();
     if fallback {
@@ -237,7 +285,7 @@ pub fn main(args: &[String]) -> Result<i32> {
     let id = args.first().ok_or_else(|| anyhow::anyhow!("usage: wtd changes <slug>/<name> [working | <sha>]"))?;
     let wt = paths::worktree_root(&dev, id);
     match args.get(1).map(String::as_str) {
-        None => settings::out(json!(summary(&wt))),
+        None => settings::out(json!(summary(&dev, id.split('/').next().unwrap_or(""), &wt))),
         Some("working") => settings::out(json!(working(&wt))),
         Some(sha) => settings::out(json!(commit(&wt, sha))),
     }
@@ -269,6 +317,39 @@ new file mode 100644
 +one
 +two
 ";
+
+    #[test]
+    fn finds_what_a_branch_is_based_on() {
+        assert_eq!(started_from("commit: x\nreset: moving to origin/v1-overhaul\nreset: moving to HEAD~1\nreset: moving to HEAD\nbranch: Created from refs/remotes/origin/qa\n", "x"), ["v1-overhaul", "qa"]);
+        assert_eq!(started_from("reset: moving to origin/a\ncheckout: moving from y to x\nreset: moving to origin/b\n", "x"), ["a"]);
+        assert_eq!(pr_base("text `feat/x` → `no`\n- OPEN · `feat/x` → `v1` · by @a\n", "feat/x").as_deref(), Some("v1"));
+        assert_eq!(pr_base("- OPEN · `feat/y` → `v1` · by @a\n", "feat/x"), None);
+
+        let t = std::env::temp_dir().join(format!("wtd-base-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        let (up, wt) = (t.join("up"), t.join("wt"));
+        std::fs::create_dir_all(&up).unwrap();
+        let g = |d: &Path, a: &[&str]| assert!(std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t"]).arg("-C").arg(d).args(a).output().unwrap().status.success(), "{a:?}");
+        g(&up, &["init", "-q", "-b", "main"]);
+        g(&up, &["commit", "-q", "--allow-empty", "-m", "a"]);
+        g(&up, &["branch", "qa"]);
+        g(&up, &["branch", "v1"]);
+        g(&t, &["clone", "-q", up.to_str().unwrap(), wt.to_str().unwrap()]);
+        g(&wt, &["checkout", "-q", "--no-track", "-b", "feat/x", "origin/qa"]);
+        let base = || worktree_base_ref(&t, "app", &wt);
+        assert_eq!(base().as_deref(), Some("origin/qa"));
+        g(&wt, &["reset", "-q", "--hard", "origin/v1"]);
+        assert_eq!(base().as_deref(), Some("origin/v1"), "moved to another branch");
+        std::fs::write(wt.join(BASE_FILE), "origin/main\n").unwrap();
+        assert_eq!(base().as_deref(), Some("origin/main"));
+        std::fs::write(wt.join(BASE_FILE), "gone\n").unwrap();
+        assert_eq!(base().as_deref(), Some("origin/v1"), "a branch that isn't there is no base");
+        let bare = t.join("no-git");
+        std::fs::create_dir_all(&bare).unwrap();
+        std::fs::write(bare.join(BASE_FILE), "v1\n").unwrap();
+        assert_eq!(worktree_base(&t, "app", &bare).as_deref(), Some("v1"), "git can't read it");
+        std::fs::remove_dir_all(&t).ok();
+    }
 
     #[test]
     fn parses_files_hunks_and_numbers() {

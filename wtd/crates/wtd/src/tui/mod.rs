@@ -296,7 +296,7 @@ impl App {
             return;
         }
         let wt = PathBuf::from(&w.path);
-        self.changes = Some(ChangesView { id: w.id.clone(), summary: changes::summary(&wt), wt, sel: 0, files: vec![], shown: None, scroll: (0, 0), focus_diff: false, loaded: Instant::now() });
+        self.changes = Some(ChangesView { id: w.id.clone(), summary: changes::summary(&self.dev, &w.slug, &wt), wt, sel: 0, files: vec![], shown: None, scroll: (0, 0), focus_diff: false, loaded: Instant::now() });
         self.view = View::Changes;
         self.reload_changes(true);
     }
@@ -307,7 +307,7 @@ impl App {
             return;
         }
         if !force {
-            c.summary = changes::summary(&c.wt);
+            c.summary = changes::summary(&self.dev, c.id.split('/').next().unwrap_or(""), &c.wt);
             c.sel = c.sel.min(c.summary.commits.len());
         }
         if force || c.sel == 0 || c.shown != Some(c.sel) {

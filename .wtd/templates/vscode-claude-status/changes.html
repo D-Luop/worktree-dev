@@ -101,6 +101,9 @@
   #meta .info { color: var(--dim); flex: none; display: inline-flex; gap: 6px; }
   #meta .tog { background: none; border: 0; padding: 0; color: var(--link); cursor: pointer; font: inherit; flex: none; }
   #meta .tog:hover { text-decoration: underline; }
+  #meta .info .tog { font-size: inherit; }
+  .sec .tog { background: none; border: 0; padding: 0; color: var(--link); cursor: pointer; font: inherit; text-transform: none; letter-spacing: 0; }
+  .sec .tog:hover { text-decoration: underline; }
   #meta .more { margin-top: 4px; }
   #meta .more .s2 { font-weight: 600; white-space: pre-wrap; word-break: break-word; }
   #meta .more .b { white-space: pre-wrap; word-break: break-word; opacity: .85; margin: 4px 0; }
@@ -200,6 +203,9 @@
   td.ln { width: 1%; min-width: 34px; padding: 0 8px !important; text-align: right; color: var(--gutter); user-select: none; font-size: .92em; opacity: .9; }
   td.mk { width: 14px; user-select: none; color: var(--dim); text-align: center; }
   td.c { white-space: pre; padding-right: 16px !important; }
+  .wrap table.d { width: 100%; }
+  .wrap table.split { table-layout: fixed; } .wrap table.split col.n { width: 46px; }
+  .wrap td.c { white-space: pre-wrap; overflow-wrap: anywhere; }
   tr.add td.c, tr.add td.mk { background: var(--add-line); } tr.add td.ln { background: var(--add-line); }
   tr.del td.c, tr.del td.mk { background: var(--del-line); } tr.del td.ln { background: var(--del-line); }
   tr.add td.mk { color: var(--add-fg); } tr.del td.mk { color: var(--del-fg); }
@@ -280,8 +286,8 @@
   const vs = acquireVsCodeApi();
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-  const WORKING = '~working';
-  const st = Object.assign({ topH: 0, mode: 'unified', fs: 11, tabs: {} }, vs.getState() || {});
+  const WORKING = '~working', BRANCH = '~branch';
+  const st = Object.assign({ topH: 0, mode: 'unified', fs: 11, tabs: {}, wrap: false, hideGen: true, hideCmt: false }, vs.getState() || {});
   const save = () => vs.setState(st);
   // code font size: persisted, 8–20px
   function setFont(px) {
@@ -336,7 +342,9 @@
   document.addEventListener('wheel', (e) => { if (!e.ctrlKey) return; e.preventDefault(); setFont(st.fs + (e.deltaY < 0 ? 1 : -1)); }, { passive: false });
   $('bMode').addEventListener('click', () => { st.mode = st.mode === 'split' ? 'unified' : 'split'; save(); syncButtons(); renderDiff(true); });
   $('filter').addEventListener('input', (e) => { filterText = e.target.value.trim().toLowerCase(); renderSide(); renderDiff(true); });
+  function flip(k) { st[k] = !st[k]; save(); syncButtons(); if (k === 'hideGen') renderSide(); renderDiff(true); }
   function syncButtons() {
+    paneEl.classList.toggle('wrap', st.wrap);
     $('bMode').classList.toggle('on', st.mode === 'split');
     $('bMode').title = st.mode === 'split' ? 'Showing side-by-side · click for inline' : 'Showing inline · click for side-by-side';
   }
@@ -349,7 +357,12 @@
     { icon: 'text-size', label: 'Reset code size', key: 'Ctrl 0', run: () => setFont(11) },
     '-',
     { icon: hideTests ? 'beaker' : 'beaker-stop', label: hideTests ? 'Show test files' : 'Hide test files', run: () => vs.postMessage({ cmd: 'toggleTests' }) },
-    { icon: 'diff-multiple', label: 'Open all in the diff editor', run: () => vs.postMessage({ cmd: 'openAll', sel }), off: !diff || !diff.files.length },
+    { icon: 'gear', label: st.hideGen ? 'Show generated files' : 'Hide generated files', run: () => flip('hideGen') },
+    { icon: 'comment', label: st.hideCmt ? 'Show comments' : 'Hide comments', run: () => flip('hideCmt') },
+    { icon: 'word-wrap', label: st.wrap ? 'Don’t wrap long lines' : 'Wrap long lines', run: () => flip('wrap') },
+    '-',
+    { icon: 'git-branch', label: 'Compare with another branch…', run: () => vs.postMessage({ cmd: 'base' }), off: !list },
+    { icon: 'diff-multiple', label: 'Open all in the diff editor', run: () => vs.postMessage({ cmd: 'openAll', sel, files: visibleFiles().map(plainFile) }), off: !visibleFiles().length },
     '-',
     { icon: 'refresh', label: 'Refresh', run: () => vs.postMessage({ cmd: 'refresh' }) },
     { icon: 'list-selection', label: 'Show another worktree…', run: () => vs.postMessage({ cmd: 'pick' }) },
@@ -402,7 +415,11 @@
     if (list.changes) h += '<div class="sec">Working tree</div><div class="row working' + (sel === WORKING ? ' sel' : '') + '" data-sel="' + WORKING + '">'
       + '<span class="codicon codicon-circle-filled" style="font-size:10px"></span><span class="subj">Uncommitted changes</span>'
       + '<span class="count" title="' + list.changes + ' changed file' + (list.changes === 1 ? '' : 's') + '">' + list.changes + '</span></div>';
-    h += '<div class="sec">' + (list.fallback ? esc(list.base ? 'No commits ahead of ' + list.base + ' · recent history' : 'Recent history') : 'Commits') + '</div>';
+    const WHY = { file: 'chosen for this worktree', pr: 'its PR goes into it', start: 'it was started from it', repo: 'set for this repo', default: 'the repo’s default' };
+    const base = list.base ? '<button class="tog" data-act="base" title="' + esc('Compared with ' + list.base + ': ' + (WHY[list.baseWhy] || '') + '. Click to change.') + '">' + esc(list.base) + '</button>' : '';
+    h += '<div class="sec">' + (list.fallback ? (base ? 'No commits ahead of ' + base + ' · recent history' : 'Recent history') : 'Commits' + (base ? ' not in ' + base : '')) + '</div>';
+    if (hasBranch()) h += '<div class="row' + (sel === BRANCH ? ' sel' : '') + '" data-sel="' + BRANCH + '" title="' + esc('Everything committed on this branch in one diff, as its PR into ' + list.base + ' would show it') + '">'
+      + '<span class="codicon codicon-git-pull-request" style="font-size:13px"></span><span class="subj">Whole branch</span><span class="count">' + list.commits.length + '</span></div>';
     list.commits.forEach((c, i) => {
       const pushed = !up || i >= up.ahead;
       h += '<div class="row' + (sel === c.sha ? ' sel' : '') + '" data-sel="' + c.sha + '" title="' + esc(c.subject + '\n' + c.author + ' · ' + c.date) + '">'
@@ -412,7 +429,8 @@
     if (!list.changes && !list.commits.length) h += '<div class="row note">No changes</div>';
     listEl.innerHTML = h;
   }
-  listEl.addEventListener('click', (e) => { const r = e.target.closest('.row[data-sel]'); if (r) select(r.dataset.sel); });
+  const hasBranch = () => !!list && !!list.base && !list.fallback;
+  listEl.addEventListener('click', (e) => { if (e.target.closest('[data-act=base]')) { vs.postMessage({ cmd: 'base' }); return; } const r = e.target.closest('.row[data-sel]'); if (r) select(r.dataset.sel); });
   listEl.addEventListener('keydown', (e) => {
     const rows = [...listEl.querySelectorAll('.row[data-sel]')]; if (!rows.length) return;
     const i = rows.findIndex((r) => r.dataset.sel === sel);
@@ -430,12 +448,12 @@
   // ---------- files of the selection ----------
   function visibleFiles() {
     if (!diff || diff.sel !== sel) return [];
-    return diff.files.filter((f) => (!hideTests || !f.test) && (!filterText || f.path.toLowerCase().includes(filterText)));
+    return diff.files.filter((f) => (!hideTests || !f.test) && (!st.hideGen || !f.gen) && (!filterText || f.path.toLowerCase().includes(filterText)));
   }
   const dirOf = (p) => { const i = p.lastIndexOf('/'); return i >= 0 ? p.slice(0, i) : ''; };
   const baseOf = (p) => p.slice(p.lastIndexOf('/') + 1);
   // folders before files at every level, A→Z; a folder holding only one folder shares its row
-  const fileIcon = __FILE_ICON__;
+  const fileIcon = __FILE_ICON__, comments = __COMMENTS__;
   function buildTree() {
     const mk = (path) => ({ path, dirs: new Map(), files: [] }), root = mk('');
     for (const f of visibleFiles()) {
@@ -477,12 +495,13 @@
     if (!diff || diff.sel !== sel) { metaEl.innerHTML = ''; return; }
     const files = visibleFiles(), m = diff.meta;
     const A = files.reduce((s, f) => s + f.adds, 0), D = files.reduce((s, f) => s + f.dels, 0);
-    const hidden = diff.files.length - files.length;
+    const gen = st.hideGen ? diff.files.filter((f) => f.gen).length : 0, hidden = diff.files.length - files.length - gen;
     const info = (m ? '<span>· ' + esc(m.author) + '</span>' : '') + '<span>· ' + files.length + ' file' + (files.length === 1 ? '' : 's') + '</span>'
       + '<span class="plus">+' + A + '</span><span class="minus">−' + D + '</span>'
+      + (gen ? '<span>· ' + gen + ' generated hidden</span><button class="tog" id="genTog">show</button>' : '')
       + (hidden ? '<span title="' + (hideTests ? 'test files' + (filterText ? ' and the filter' : '') : 'the filter') + '">· ' + hidden + ' hidden</span>' : '')
       + (diff.omitted ? '<span>· ' + diff.omitted + ' more not listed</span>' : '');
-    let h = '<div class="line"><span class="s" title="' + esc(m ? m.subject : '') + '">' + esc(m ? m.subject : 'Uncommitted changes') + '</span>'
+    let h = '<div class="line"><span class="s" title="' + esc(m ? m.subject : '') + '">' + esc(m ? m.subject : sel === BRANCH ? 'Whole branch vs ' + diff.base : 'Uncommitted changes') + '</span>'
       + '<span class="info">' + info + '</span>'
       + (m ? '<button class="tog" id="msgTog">' + (msgOpen ? 'message ▾' : 'message ▸') + '</button>' : '') + '</div>';
     if (m && msgOpen) h += '<div class="more"><div class="s2">' + esc(m.subject) + '</div>' + (m.body ? '<div class="b">' + esc(m.body) + '</div>' : '')
@@ -492,6 +511,7 @@
   }
   metaEl.addEventListener('click', (e) => {
     const cp = e.target.closest('[data-copy]'); if (cp) { vs.postMessage({ cmd: 'copy', text: cp.dataset.copy }); return; }
+    if (e.target.closest('#genTog')) { flip('hideGen'); return; }
     if (e.target.closest('#msgTog')) { msgOpen = !msgOpen; renderMeta(); }
   });
 
@@ -501,7 +521,7 @@
     if (diff.error) { treeEl.innerHTML = failed(); return; }
     const nav = navFiles();
     if (!nav.length) {
-      treeEl.innerHTML = '<div class="msg">' + (diff.files.length ? 'All files are hidden by the current filter.' : sel === WORKING ? 'Working tree clean.' : 'This commit has no file changes.') + '</div>';
+      treeEl.innerHTML = '<div class="msg">' + (diff.files.length ? (st.hideGen && diff.files.every((f) => f.gen) ? 'Only generated files changed.' : 'All files are hidden by the current filter.') : sel === WORKING ? 'Working tree clean.' : 'This commit has no file changes.') + '</div>';
       return;
     }
     let h = '';
@@ -556,7 +576,8 @@
     if (k === 'j' || k === 'n') { e.preventDefault(); step(1); }
     else if (k === 'k' || k === 'p') { e.preventDefault(); step(-1); }
   });
-  function post(cmd, f) { if (f) vs.postMessage({ cmd, sel, file: { path: f.path, from: f.from, status: f.status, untracked: !!f.untracked } }); }
+  const plainFile = (f) => ({ path: f.path, from: f.from, status: f.status, untracked: !!f.untracked });
+  function post(cmd, f) { if (f) vs.postMessage({ cmd, sel, file: plainFile(f) }); }
 
   // ---------- diff ----------
   // word-level highlight of a changed line pair: LCS over tokens (bounded), else common prefix/suffix
@@ -591,7 +612,7 @@
     let o = 0, n = 0;
     for (let i = 0; i < lines.length; i++) {
       const l = lines[i];
-      if (l.startsWith('@@')) { const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/.exec(l); if (m) { o = +m[1]; n = +m[2]; } rows.push({ t: 'hunk', html: esc(l) }); continue; }
+      if (l.startsWith('@@')) { const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/.exec(l); if (m) { o = +m[1]; n = +m[2]; } rows.push({ t: 'hunk', text: '', html: esc(l) }); continue; }
       if (l.startsWith('\\')) { rows.push({ t: 'eof', html: esc(l.slice(2)) }); continue; }
       if (l[0] === '-' || l[0] === '+') {
         // gather the -block then the +block and pair them for word highlights
@@ -602,12 +623,12 @@
         const dh = dels.map(esc), ah = adds.map(esc);
         const pairs = Math.min(dels.length, adds.length);
         if (pairs && dels.length + adds.length <= 400) for (let k = 0; k < pairs; k++) [dh[k], ah[k]] = wordDiff(dels[k], adds[k]);
-        dels.forEach((_, k) => rows.push({ t: 'del', o: o++, html: dh[k], pair: k < adds.length ? k : -1 }));
-        adds.forEach((_, k) => rows.push({ t: 'add', n: n++, html: ah[k], pair: k < dels.length ? k : -1 }));
+        dels.forEach((_, k) => rows.push({ t: 'del', o: o++, text: dels[k], html: dh[k], pair: k < adds.length ? k : -1 }));
+        adds.forEach((_, k) => rows.push({ t: 'add', n: n++, text: adds[k], html: ah[k], pair: k < dels.length ? k : -1 }));
         continue;
       }
       if (l === '' && i === lines.length - 1) continue;
-      rows.push({ t: 'ctx', o: o++, n: n++, html: esc(l.slice(1)) });
+      rows.push({ t: 'ctx', o: o++, n: n++, text: l.slice(1), html: esc(l.slice(1)) });
     }
     return rows;
   }
@@ -622,7 +643,7 @@
     return h + '</tbody></table>';
   }
   function splitTable(rows) {
-    let h = '<table class="d split"><tbody>';
+    let h = '<table class="d split"><colgroup><col class="n"><col><col class="n"><col></colgroup><tbody>';
     const cell = (side, r) => r ? '<td class="ln ' + side + ' ' + r.t + '">' + (side === 'l' ? r.o : r.n) + '</td><td class="c ' + r.t + '">' + r.html + '</td>'
       : '<td class="ln ' + side + ' empty"></td><td class="c empty"></td>';
     for (let i = 0; i < rows.length; i++) {
@@ -643,7 +664,8 @@
     if (f.tooBig) return '<div class="msg"><span class="codicon codicon-warning"></span>Too large to show inline<button data-act="native">Open diff</button></div>';
     if (f.unreadable) return '<div class="msg">Could not read file</div>';
     if (!f.patch) return '<div class="msg">' + (f.status === 'renamed' ? 'Renamed without changes' : 'No content changes (mode only)') + '</div>';
-    const rows = parseRows(f.patch);
+    const all = parseRows(f.patch), rows = st.hideCmt ? comments.strip(f.path, all) : all;
+    if (!rows.length && all.length) return '<div class="msg">Only comments changed<button data-act="cmt">Show them</button></div>';
     return (st.mode === 'split' ? splitTable(rows) : unifiedTable(rows))
       + (f.truncated ? '<div class="msg">' + f.truncated + ' more lines not shown<button data-act="native">Open full diff</button></div>' : '');
   }
@@ -668,6 +690,8 @@
       + '<span class="nav"><button class="icon" data-act="prev" title="Previous file (K)"' + (i <= 0 ? ' disabled' : '') + '><span class="codicon codicon-chevron-left"></span></button>'
       + '<span class="pos">' + (i + 1) + '/' + nav.length + '</span>'
       + '<button class="icon" data-act="next" title="Next file (J)"' + (i >= nav.length - 1 ? ' disabled' : '') + '><span class="codicon codicon-chevron-right"></span></button></span>'
+      + '<button class="icon' + (st.hideCmt ? '' : ' on') + '" data-act="cmt" title="' + (st.hideCmt ? 'Comments are hidden · click to show them' : 'Showing comments · click to hide lines that are only a comment') + '"' + (comments.known(f.path) ? '' : ' disabled') + '><span class="codicon codicon-comment"></span></button>'
+      + '<button class="icon' + (st.wrap ? ' on' : '') + '" data-act="wrap" title="' + (st.wrap ? 'Wrapping long lines · click to scroll them instead' : 'Wrap long lines') + '"><span class="codicon codicon-word-wrap"></span></button>'
       + '<button class="icon" data-act="native" title="Open in the diff editor"><span class="codicon codicon-diff"></span></button>'
       + (f.status === 'deleted' ? '<button class="tgl" data-act="open" title="Open the version before it was deleted (read-only)">Open old version</button>'
         : '<button class="tgl" data-act="open" title="Open file (a file no longer on disk opens this commit\'s version, read-only)">Open file</button>')
@@ -677,7 +701,8 @@
   dvEl.addEventListener('click', (e) => {
     const act = e.target.closest('[data-act]'); if (!act) return;
     const a = act.dataset.act;
-    if (a === 'prev' || a === 'next') step(a === 'next' ? 1 : -1);
+    if (a === 'cmt' || a === 'wrap') flip(a === 'cmt' ? 'hideCmt' : 'wrap');
+    else if (a === 'prev' || a === 'next') step(a === 'next' ? 1 : -1);
     else post(a === 'open' ? 'openFile' : 'openNative', currentFile());
   });
 
@@ -836,7 +861,7 @@
       }
       else if (m.sel) sel = m.sel;
       // selection vanished (commit amended away, working tree cleaned) → nearest sensible row
-      const valid = (s) => (s === WORKING ? m.changes > 0 : m.commits.some((c) => c.sha === s));
+      const valid = (s) => (s === WORKING ? m.changes > 0 : s === BRANCH ? hasBranch() : m.commits.some((c) => c.sha === s));
       if (!valid(sel)) { sel = m.changes ? WORKING : (m.commits[0] && m.commits[0].sha) || WORKING; }
       renderList(); renderTabs();
       if (!diff || diff.sel !== sel || diff.error || newTarget) { busy(true); vs.postMessage({ cmd: 'select', sel }); }
@@ -844,7 +869,7 @@
     else if (m.type === 'diff') {
       if (m.sel !== sel) return;   // a stale answer for a row we've moved off
       const same = diff && diff.sel === m.sel;
-      const sig = JSON.stringify([m.files, m.meta, m.omitted, m.error]);
+      const sig = JSON.stringify([m.files, m.meta, m.omitted, m.error, m.base]);
       if (same && sig === diffSig) { busy(false); return; }
       diffSig = sig;
       diff = m; busy(false); renderSide(); renderDiff(same);

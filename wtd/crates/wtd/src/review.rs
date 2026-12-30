@@ -459,12 +459,12 @@ pub fn main(args: &[String]) -> Result<i32> {
         Host::Local => {
             let bare = gitx::require_repo(&dev, &slug)?;
             let _ = gitx::ok(&["-C", &s(&bare), "fetch", "--quiet", "origin"]);
-            (crate::repos::base(&dev, &slug).unwrap_or_else(|| gitx::default_branch(&bare)), gitx::has_origin(&bare))
+            (crate::changes::worktree_base(&dev, &slug, &wt).unwrap_or_else(|| gitx::default_branch(&bare)), gitx::has_origin(&bare))
         }
         // the distro's clone always has the origin it was cloned from
         Host::Wsl { distro, .. } => {
             host.git(&wt, &["fetch", "--quiet", "origin"]);
-            let br = match crate::repos::base(&dev, &slug) {
+            let br = match crate::changes::worktree_base(&dev, &slug, &wt) {
                 Some(b) => b,
                 None => wsl_backend::repo::default_branch(&wsl_backend::repo::Sh::Wsl(distro.clone()), &wsl_backend::git_dir(&dev, distro, &slug)?),
             };
@@ -474,10 +474,7 @@ pub fn main(args: &[String]) -> Result<i32> {
     // local-only repos (New local repo, no remote yet) diff against their local default branch
     let default_ref = if has_origin { format!("origin/{default_br}") } else { default_br.clone() };
     let base_ref = base_override.unwrap_or_else(|| {
-        if let Some(b) = std::fs::read_to_string(wt.join(".claude-base")).ok().map(|b| b.trim().to_string()).filter(|b| !b.is_empty()) {
-            return b; // this worktree's own base
-        }
-        if vs_default {
+        if vs_default || std::fs::read_to_string(wt.join(crate::changes::BASE_FILE)).is_ok_and(|b| !b.trim().is_empty()) {
             return default_ref.clone();
         }
         let up = host.git(&wt, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]);
