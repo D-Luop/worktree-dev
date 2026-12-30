@@ -160,8 +160,10 @@ worktree, rendered and refreshed as they change:
 If you close the sidebar, it comes back the next time you focus a session. To turn it off, set
 `claudeStatus.changesPanel` to `false`.
 
-**Each session also gets a shell.** A plain terminal opened in the worktree sits in VS Code's bottom
-panel, under the chat. Switching sessions brings that session's shell along with it. To turn it off, set `claudeStatus.sessionShell` to `false`.
+**Each session also gets a shell.** A plain terminal in the worktree sits in VS Code's bottom panel, under
+the chat. Worktrees share one: it changes folder when you switch sessions. A shell that is running something
+stays with its worktree, and another opens. For a separate shell per worktree, or none, see Settings →
+Terminals (`claudeStatus.sharedShell`, `claudeStatus.sessionShell`).
 What you run there is recorded in the worktree's `.claude/term.log`, so you can tell the agent "look at that error"
 instead of pasting it (`wtd term`). The log holds commands and output as shown, stays on this machine and out
 of git, and keeps only the recent part. To turn it off, set `claudeStatus.shellLog` to `false`. A WSL worktree's

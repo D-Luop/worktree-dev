@@ -69,14 +69,14 @@ async function record(file, command, chunks, ended, flushMs = FLUSH_MS) {
   flush();
 }
 
-// `fileFor(terminal)` → where that terminal's commands go, or null for one we don't record.
+// `fileFor(terminal, command)` → where that terminal's commands go, or null for one we don't record.
 function watch(vscode, fileFor) {
   if (typeof vscode.window.onDidStartTerminalShellExecution !== 'function') return { dispose() {} };   // VS Code before 1.93
   const waiting = new Map();   // execution → resolve(exit code)
   const subs = [
     vscode.window.onDidStartTerminalShellExecution((e) => {
-      const file = fileFor(e.terminal);
       const command = (e.execution.commandLine && e.execution.commandLine.value) || '';
+      const file = fileFor(e.terminal, command);
       if (!file || !command.trim()) return;
       const ended = new Promise((r) => waiting.set(e.execution, r));
       record(file, command, e.execution.read(), ended).then(() => waiting.delete(e.execution));
