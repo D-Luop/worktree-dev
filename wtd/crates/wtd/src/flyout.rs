@@ -564,6 +564,8 @@ fn layout_list(f: &mut Fly, t: &Theme) -> (Vec<Op>, Vec<Hit>, f32) {
     // header
     let mut y = 8.0;
     txt(&mut ops, PAD, y, right, y + 20.0, "WorkTreeDev", Font::Title, t.text, DT_LEFT);
+    let tw = text_width(f, Font::Title, "WorkTreeDev");
+    txt(&mut ops, PAD + tw + 6.0, y, right, y + 20.0, crate::program::VERSION, Font::Small, t.muted, DT_LEFT);
     let (state, sc) = if d.view.running { ("Running", Rgb(0x6c, 0xcb, 0x5f)) } else { ("Stopped", Rgb(0x8a, 0x8a, 0x8a)) };
     let sw = text_width(f, Font::Small, state);
     txt(&mut ops, right - sw, y, right, y + 20.0, state, Font::Small, t.muted, DT_RIGHT);

@@ -12,6 +12,7 @@
 pub mod bridge;
 pub mod cli;
 pub mod remote;
+pub mod update;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;

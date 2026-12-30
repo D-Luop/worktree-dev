@@ -8,7 +8,7 @@ use crate::client::Client;
 use wtd_core::protocol::method;
 
 const USAGE: &str = "usage: wtd update [--check] [--channel stable|beta] [--apply-now [--yes]]
-       wtd update setup                   side by side: download the newer Setup and start it
+       wtd update setup                   side by side: update connected WSL installs, then download the newer Setup and start it
        wtd update status                  what's available / staged, as JSON
        wtd update config [--auto on|off] [--channel stable|beta] [--live never|ask|auto]";
 
@@ -44,8 +44,11 @@ fn setup() -> Result<i32> {
     let Some(l) = side_layout() else { bail!("only a side-by-side install made by Setup updates this way") };
     let m = super::check_side(&l, Settings::load().channel)?;
     let v = m.version();
+    let dev = crate::paths::dev_root()?;
+    // the other side first: Setup closes what this runs in
+    let peers = crate::peer::update::update_all(&dev, &m, &|name| println!("peer {name}"));
     if !super::is_newer(&v, running_version()) {
-        println!("{}", json!({ "up_to_date": running_version() }));
+        println!("{}", json!({ "up_to_date": running_version(), "peers": peers }));
         return Ok(0);
     }
     let last = std::cell::Cell::new(0);
@@ -56,10 +59,10 @@ fn setup() -> Result<i32> {
         }
     })?;
     let mut c = std::process::Command::new(&exe);
-    c.arg("/MODE=side").arg(format!("/DEVROOT={}", crate::paths::dev_root()?.display()));
+    c.arg("/MODE=side").arg(format!("/DEVROOT={}", dev.display()));
     c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()); // Settings waits for our output to close
     crate::sys::spawn_detached(&mut c).with_context(|| format!("starting {}", exe.display()))?;
-    println!("{}", json!({ "started": v }));
+    println!("{}", json!({ "started": v, "peers": peers }));
     Ok(0)
 }
 

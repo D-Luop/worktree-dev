@@ -57,7 +57,9 @@ commands are in `~/wtd-next/.wtd/commands`. To remove it, run `wtd/target/releas
 adding `--keep-data` to keep its repos and worktrees.
 
 On Windows, choose *Side by side* in Setup; the default is a main install, which replaces another worktree-dev.
-It doesn't update itself: Settings → Updates finds a newer Setup and opens it.
+It doesn't update itself: Settings → Updates finds a newer Setup and opens it. That first brings the side-by-side
+installs you connected in WSL to the same version and restarts their daemons, which interrupts their sessions and
+then resumes them. `wtd peer update <name>` does just that part.
 
 The command names are the same on both: `agent`, `archive`, `review`, `ask`, `account`, `ref`, and
 so on. On Windows each one is a `wtd.exe` subcommand (`wtd agent …`), with `~/.local/bin` shims so
@@ -363,7 +365,7 @@ On Windows: `wtd help`. Each command below also works as a bare name through its
 | `wtd changes <slug>/<name> [working\|<sha>]` | A worktree's commits, or one diff, as JSON (files → hunks → numbered lines). |
 | `wtd new [<slug>] [--in terminal\|zed]` | New Session in the console: pick a repo, name the branch, and the session starts there (or the worktree opens in Zed). |
 | `wtd open <slug>/<name> [--in vscode\|zed\|terminal]` · `wtd frontend [vscode\|zed\|terminal]` | Show a session in VS Code, Zed or a terminal (`wtd tui` in a Windows Terminal tab when available) · show or set the default. Zed opens the worktree with a `WorkTreeDev: session` task in `.zed/tasks.json`; press `alt-shift-w` to run it — `wtd tui` on that worktree, with its session and diffs — in Zed's terminal (Zed has no run-on-open). |
-| `wtd peer ls\|detect\|add\|rm\|test\|retry\|restart\|accounts` | Another WorkTreeDev on this machine, managed from here (above). `wtd bridge` is the pipe it is reached through. |
+| `wtd peer ls\|detect\|add\|rm\|test\|retry\|restart\|update\|accounts` | Another WorkTreeDev on this machine, managed from here (above). `wtd bridge` is the pipe it is reached through. |
 | `wtd daemon start\|stop\|status` · `wtd tray` · `wtd ls` | Daemon control, tray icon, and a fleet listing. |
 
 **In-session skills:**

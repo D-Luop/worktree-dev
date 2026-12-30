@@ -260,7 +260,7 @@ pub(crate) mod tests {
     }
 
     fn manifest(v: &str, url: String, sha: String, size: u64) -> Manifest {
-        Manifest { version: v.into(), channel: "stable".into(), published: String::new(), payload: Asset { url, sha256: sha, size }, setup: None, min_daemon_protocol: 1, notes_url: None }
+        Manifest { version: v.into(), channel: "stable".into(), published: String::new(), payload: Asset { url, sha256: sha, size }, setup: None, linux: None, min_daemon_protocol: 1, notes_url: None }
     }
 
     /// One-file HTTP server honouring `Range`. The first `fail_first` requests send half the body

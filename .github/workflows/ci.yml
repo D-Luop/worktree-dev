@@ -28,6 +28,16 @@ jobs:
       - name: check-webview
         run: node .wtd/templates/vscode-claude-status/check-webview.js
 
+      # what a release hands to WSL installs: pack it, install it, run it
+      - name: Linux payload
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --locked --manifest-path wtd/Cargo.toml -p wtd --bin wtd
+          ./installer/pack-linux.sh 0.0.1-ci.1 wtd/target/debug dist
+          mkdir payload && tar -xzf dist/worktree-dev-0.0.1-ci.1-linux-x64.tar.gz -C payload
+          payload/bin/wtd setup --isolated next --dev-root "$RUNNER_TEMP/side" --from "$PWD/payload" --yes
+          "$RUNNER_TEMP/side/.wtd/commands/wtd" version
+
   installer:
     runs-on: windows-latest
     defaults:

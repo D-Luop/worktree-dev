@@ -1,5 +1,5 @@
 # Pushing tag vX.Y.Z (or vX.Y.Z-beta.N) publishes the release in docs' distribution contract:
-#   WorkTreeDev-Setup-X.Y.Z.exe, worktree-dev-X.Y.Z-windows-x64.zip, latest.json / latest-beta.json
+#   WorkTreeDev-Setup-X.Y.Z.exe, worktree-dev-X.Y.Z-windows-x64.zip, worktree-dev-X.Y.Z-linux-x64.tar.gz, latest.json / latest-beta.json
 # The exes and Setup are signed with Azure Trusted Signing when its secrets are set (README-windows.md).
 name: release
 
@@ -14,7 +14,34 @@ concurrency:
   group: release-${{ github.ref }}
 
 jobs:
+  linux:
+    runs-on: ubuntu-22.04   # its glibc is the oldest the build runs on
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version from tag
+        shell: pwsh
+        run: ./installer/set-crate-version.ps1 -Version ('${{ github.ref_name }}' -replace '^v', '')
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: wtd
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: cargo build
+        env:
+          WTD_COMMIT: ${{ github.sha }}
+        run: cargo build --release --locked --manifest-path wtd/Cargo.toml -p wtd --bin wtd
+      - name: Pack
+        run: v='${{ github.ref_name }}'; ./installer/pack-linux.sh "${v#v}" wtd/target/release dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
   release:
+    needs: linux
     runs-on: windows-latest
     defaults:
       run:
@@ -94,9 +121,14 @@ jobs:
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux
+          path: dist
+
       - name: Zip payload + manifest
         # after signing: latest.json carries the signed Setup's sha256
-        run: ./installer/write-manifest.ps1 -Version $env:VERSION -Payload dist/payload -Setup "dist/WorkTreeDev-Setup-$env:VERSION.exe" -OutDir dist -Repo $env:GITHUB_REPOSITORY
+        run: ./installer/write-manifest.ps1 -Version $env:VERSION -Payload dist/payload -Setup "dist/WorkTreeDev-Setup-$env:VERSION.exe" -Linux "dist/worktree-dev-$env:VERSION-linux-x64.tar.gz" -OutDir dist -Repo $env:GITHUB_REPOSITORY
 
       - name: Publish release
         env:
@@ -104,7 +136,7 @@ jobs:
         run: |
           $tag = '${{ github.ref_name }}'
           $manifest = if ($env:PRERELEASE -eq 'true') { 'latest-beta.json' } else { 'latest.json' }
-          $assets = @("dist/WorkTreeDev-Setup-$env:VERSION.exe", "dist/worktree-dev-$env:VERSION-windows-x64.zip", "dist/$manifest")
+          $assets = @("dist/WorkTreeDev-Setup-$env:VERSION.exe", "dist/worktree-dev-$env:VERSION-windows-x64.zip", "dist/worktree-dev-$env:VERSION-linux-x64.tar.gz", "dist/$manifest")
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag @assets --clobber

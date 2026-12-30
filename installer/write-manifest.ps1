@@ -5,6 +5,7 @@ param(
     [Parameter(Mandatory)][string]$Payload,
     [Parameter(Mandatory)][string]$Setup,
     [Parameter(Mandatory)][string]$OutDir,
+    [string]$Linux,   # pack-linux.sh's .tar.gz
     [string]$Repo = 'D-Luop/worktree-dev'
 )
 $ErrorActionPreference = 'Stop'
@@ -34,6 +35,13 @@ $manifest = [ordered]@{
     }
     min_daemon_protocol = 1
     notes_url           = "https://github.com/$Repo/releases/tag/v$Version"
+}
+if ($Linux) {
+    $manifest.linux = [ordered]@{
+        url    = "$base/$(Split-Path $Linux -Leaf)"
+        sha256 = (Get-FileHash $Linux -Algorithm SHA256).Hash.ToLower()
+        size   = (Get-Item $Linux).Length
+    }
 }
 $name = if ($prerelease) { 'latest-beta.json' } else { 'latest.json' }
 $json = $manifest | ConvertTo-Json -Depth 4
