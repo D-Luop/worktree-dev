@@ -59,4 +59,12 @@ function mergeAccounts(here, hereText, there) {
   return out;
 }
 
-module.exports = { mergeAccounts, split, tabName, shell, noFiles, badge };
+// Where a session can run, each distro once: a connected WorkTreeDev inside a distro stands for it, and
+// keeps our own way in as `direct`, for a repo that isn't set up over there.
+function onePerDistro(list) {
+  const inside = new Set(list.filter((p) => p.kind === 'peer' && p.ok).map((p) => p.platform));
+  return list.filter((p) => !(p.kind === 'wsl' && inside.has(p.id)))
+    .map((p) => (p.kind === 'peer' && p.ok ? Object.assign({}, p, { direct: list.find((d) => d.kind === 'wsl' && d.id === p.platform) || null }) : p));
+}
+
+module.exports = { onePerDistro, mergeAccounts, split, tabName, shell, noFiles, badge };

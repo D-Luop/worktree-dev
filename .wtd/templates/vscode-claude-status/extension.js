@@ -2461,9 +2461,10 @@ async function newSessionWizard(dev) {
         if (!p) return; if (p === BACK) continue;
         st.platform = p.id; st.peer = null;
         if (p.kind === 'peer') {
-          const there = await onPeer(p.peer, st);
+          const there = await onPeer(p, st);
           if (!there) return; if (there === BACK) continue;
-          st.peer = p.peer; st.account = there.account;
+          if (there.direct) st.platform = there.direct;
+          else { st.peer = p.peer; st.account = there.account; }
         }
       }
       st.step = st.plan || st.item ? 4 : 3; continue;
@@ -2545,19 +2546,23 @@ async function pickPlatform(repo, platformsP, cfgP) {
     list = (list || []).filter((p) => p.kind === 'peer' || (p.kind === 'wsl' && p.distro === repo.wsl));
     if (!list.some((p) => p.kind === 'peer')) return { id: 'wsl:' + repo.wsl };
   }
+  list = peers.onePerDistro(list || []);
   const want = (repo && repo.platform) || (cfg && cfg.default_platform) || (IS_WIN ? 'windows' : 'linux');
-  if (!list || list.length < 2) return { id: null };   // `agent` resolves the default itself
+  if (list.length === 1 && list[0].kind === 'peer' && list[0].ok) return list[0];
+  if (list.length < 2) return { id: null };   // `agent` resolves the default itself
+  const wanted = (p) => p.id === want || !!(p.direct && p.direct.id === want);
+  const distro = (p) => (p.direct ? p.direct.distro : '');
   const source = repo && repo.wsl ? 'where ' + repo.slug + ' is cloned' : repo && repo.platform ? 'default for ' + repo.slug : cfg && cfg.default_platform && cfg.default_platform !== 'windows' ? 'global default' : '';
   for (;;) {
     const items = list.map((p) => ({
-      iconPath: p.kind === 'peer' ? pickIcon('remote', p.ok ? 'purple' : 'gray') : p.kind === 'windows' ? pickIcon('windows', p.ok ? 'blue' : 'gray') : pickIcon('terminal', p.ok ? 'orange' : 'gray'),
-      label: (p.kind === 'peer' ? p.peer : p.kind === 'wsl' ? p.distro : p.kind === 'linux' ? 'Linux' : 'Windows') + (p.ok ? '' : ' $(circle-slash)'),
-      description: [p.id === want && source ? source : '', p.kind === 'peer' ? 'the other WorkTreeDev' : '', p.default_user ? 'as ' + p.default_user : '',
+      iconPath: p.kind === 'peer' && !distro(p) ? pickIcon('remote', p.ok ? 'purple' : 'gray') : p.kind === 'windows' ? pickIcon('windows', p.ok ? 'blue' : 'gray') : pickIcon('terminal', p.ok ? 'orange' : 'gray'),
+      label: (p.kind === 'peer' ? distro(p) || p.peer : p.kind === 'wsl' ? p.distro : p.kind === 'linux' ? 'Linux' : 'Windows') + (p.ok ? '' : ' $(circle-slash)'),
+      description: [wanted(p) && source ? source : '', distro(p) ? 'on ' + p.peer : p.kind === 'peer' ? 'the other WorkTreeDev' : '', p.default_user ? 'as ' + p.default_user : '',
         ['git', 'claude', 'codex'].filter((t) => p.kind !== 'peer' && p.tools && p.tools[t]).join(' · ')].filter(Boolean).join(' · '),
       detail: p.ok ? undefined : (p.hints || []).join(' · ') || 'not available',
       p,
     }));
-    const it = await wizardPick({ title: 'New Session', step: 2, total: 4, placeholder: 'Run it on which platform?', items, active: (i) => i.p.id === want });
+    const it = await wizardPick({ title: 'New Session', step: 2, total: 4, placeholder: 'Run it on which platform?', items, active: (i) => wanted(i.p) });
     if (!it || it === BACK) return it;
     if (it.p.ok) return it.p;
     if (it.p.kind === 'peer') wtdRun(['peer', 'retry', it.p.peer]);
@@ -2565,13 +2570,15 @@ async function pickPlatform(repo, platformsP, cfgP) {
   }
 }
 
-// A session on a peer uses the repos and logins over there. → { account } | BACK | undefined
-async function onPeer(peer, st) {
+// A session on a peer uses the repos and logins over there. → { account } | { direct: platform id } | BACK | undefined
+async function onPeer(p, st) {
+  const peer = p.peer;
   const ask = (...a) => wtdJson(['peer', 'run', peer, '--'].concat(a));
   let repos, accts;
   try { [repos, accts] = await Promise.all([ask('repo', 'ls', '--json'), ask('account', 'ls', '--json')]); }
   catch (e) { vscode.window.showWarningMessage(e.message); return BACK; }
   if (!repos.some((r) => r.slug === st.repo.slug)) {
+    if (p.direct && p.direct.ok) return { direct: p.direct.id };
     vscode.window.showWarningMessage(st.repo.slug + ' isn’t set up on ' + peer + ' yet. Add it there (Settings → Repositories), then try again.');
     return BACK;
   }

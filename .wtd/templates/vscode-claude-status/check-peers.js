@@ -32,4 +32,14 @@ assert.match(p.badge(Object.assign({ unreachable: true }, wsl)).tip, /Not connec
   require('assert').deepStrictEqual(m.map((r) => [r.email, r.five_hour.used, r.nologin, r.places, r.ids.map((i) => i.peer + ':' + i.name)]), [
     ['w@x', 80, false, ['Windows', 'WSL'], [':default', 'u:work']], ['', 0, true, ['Windows'], [':work']], ['me@y', 3, false, ['WSL'], ['u:default']]]);
 }
+{
+  const win = { id: 'windows', kind: 'windows', ok: true }, ub = { id: 'wsl:Ubuntu', kind: 'wsl', distro: 'Ubuntu', ok: false }, deb = { id: 'wsl:Debian', kind: 'wsl', distro: 'Debian', ok: true };
+  const peer = { id: 'peer:ubuntu-next', kind: 'peer', peer: 'ubuntu-next', platform: 'wsl:Ubuntu', ok: true };
+  const l = p.onePerDistro([win, ub, deb, peer]);
+  assert.deepStrictEqual(l.map((x) => x.id), ['windows', 'wsl:Debian', 'peer:ubuntu-next']);
+  assert.strictEqual(l[2].direct, ub);
+  // not connected: the distro itself stays on offer
+  assert.deepStrictEqual(p.onePerDistro([win, ub, Object.assign({}, peer, { ok: false })]).map((x) => x.id), ['windows', 'wsl:Ubuntu', 'peer:ubuntu-next']);
+  assert.strictEqual(p.onePerDistro([win, Object.assign({}, peer, { platform: 'linux' })])[1].direct, null);
+}
 console.log('peers: ok');
