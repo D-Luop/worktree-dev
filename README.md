@@ -149,7 +149,7 @@ Project source names a "started" column, the card moves there.
 its commits and diff:
 
 - Uncommitted changes come first, then the branch's commits; pick any one to see its diff.
-- Diffs show inline or side-by-side, with word-level highlights, line numbers and collapsible files.
+- Diffs show inline or side-by-side, with syntax colors, word-level highlights, line numbers and collapsible files.
 - It updates live as the agent edits files, and follows whichever session you focus.
 - Commit SHAs printed in a session's terminal open that commit here.
 - **Whole branch** shows everything the branch changes in one diff, as its PR would.

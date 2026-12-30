@@ -5,6 +5,7 @@
 // Links to files are <a data-file data-line> and checkboxes <input data-line>; the panel acts on both.
 // Line numbers are 0-based indexes into md.split('\n').
 
+const syntax = require('./syntax.js').makeSyntax();
 const MAX_DEPTH = 24;
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
@@ -122,7 +123,7 @@ function blocks(L, o, depth) {
       i++;
       const lang = m[2].trim().split(/\s+/)[0].toLowerCase();
       if (lang === 'mermaid') h += '<div class="md-note">Diagrams aren\'t drawn here · mermaid source</div>';
-      h += '<pre><code>' + (lang === 'diff' || lang === 'patch' ? body.map(diffLine).join('\n') : esc(body.join('\n'))) + '</code></pre>';
+      h += '<pre><code>' + (lang === 'diff' || lang === 'patch' ? body.map(diffLine).join('\n') : (lang && syntax.code(lang, body.join('\n'))) || esc(body.join('\n'))) + '</code></pre>';
     } else if ((m = HEAD.exec(s))) { h += '<h' + m[1].length + '>' + inline(m[2] || '') + '</h' + m[1].length + '>'; i++; }
     else if (RULE.test(s)) { h += '<hr>'; i++; }
     else if (isTable(L, i)) {

@@ -11,7 +11,7 @@ has('# A *b*\n\ntext\nmore', '<h1>A <em>b</em></h1>', '<p>text\nmore</p>');
 has('- a\n  - b\n    - c\n- d', '<ul><li><span class="ld">a</span><ul><li><span class="ld">b</span><ul>', '</ul></li><li><span class="ld">d</span></li></ul>');
 has('1. a\n   - b\n\n2. c', '<ol><li><span class="ld">a</span><ul>', '</ul></li><li><span class="ld">c</span></li></ol>');
 has('3. x', '<ol start="3">');
-has('- a\n\n  second\n\n  ```sh\n  ls\n    -l\n  ```\n- b', '<p>second</p>', '<pre><code>ls\n  -l</code></pre></li><li>');
+has('- a\n\n  second\n\n  ```sh\n  ls\n    -l\n  ```\n- b', '<p>second</p>', '<pre><code>ls\n  <span class="hl-t">-l</span></code></pre></li><li>');
 has('- wraps\n  onto here\nand here', '<span class="ld">wraps\nonto here\nand here</span>');
 has('| a | b |\n|---|:-:|\n| `x\\|y` | **z** |\n| only |', '<th>a</th><th class="center">b</th>', '<code>x|y</code>', '<strong>z</strong>', '<td>only</td><td class="center"></td>');
 has('> q\n> - [ ] t\n\nafter', '<blockquote><p>q</p><ul><li class="task">', '</blockquote><p>after</p>');

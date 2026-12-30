@@ -198,6 +198,14 @@
   #md .none { color: var(--dim); display: flex; flex-direction: column; align-items: center; text-align: center; gap: 8px; padding: 40px 20px; }
   #md .none .codicon { font-size: 28px !important; opacity: .5; }
 
+  /* syntax.js; a webview isn't told the theme's own code colors, so these are VS Code's default dark and light ones */
+  .hl-k { color: #569cd6; } .hl-b { color: #569cd6; } .hl-t { color: #4ec9b0; } .hl-f { color: #dcdcaa; } .hl-p { color: #9cdcfe; }
+  .hl-s { color: #ce9178; } .hl-n { color: #b5cea8; } .hl-c { color: #6a9955; }
+  .vscode-light .hl-k, .vscode-light .hl-b, .vscode-high-contrast-light .hl-k, .vscode-high-contrast-light .hl-b { color: #0000ff; }
+  .vscode-light .hl-t, .vscode-high-contrast-light .hl-t { color: #267f99; } .vscode-light .hl-f, .vscode-high-contrast-light .hl-f { color: #795e26; }
+  .vscode-light .hl-p, .vscode-high-contrast-light .hl-p { color: #001080; } .vscode-light .hl-s, .vscode-high-contrast-light .hl-s { color: #a31515; }
+  .vscode-light .hl-n, .vscode-high-contrast-light .hl-n { color: #098658; } .vscode-light .hl-c, .vscode-high-contrast-light .hl-c { color: #008000; }
+
   table.d { border-collapse: collapse; min-width: 100%; table-layout: auto; }
   table.d td { padding: 0; vertical-align: top; }
   td.ln { width: 1%; min-width: 34px; padding: 0 8px !important; text-align: right; color: var(--gutter); user-select: none; font-size: .92em; opacity: .9; }
@@ -453,7 +461,7 @@
   const dirOf = (p) => { const i = p.lastIndexOf('/'); return i >= 0 ? p.slice(0, i) : ''; };
   const baseOf = (p) => p.slice(p.lastIndexOf('/') + 1);
   // folders before files at every level, A→Z; a folder holding only one folder shares its row
-  const fileIcon = __FILE_ICON__, comments = __COMMENTS__;
+  const fileIcon = __FILE_ICON__, comments = __COMMENTS__, syntax = __SYNTAX__;
   function buildTree() {
     const mk = (path) => ({ path, dirs: new Map(), files: [] }), root = mk('');
     for (const f of visibleFiles()) {
@@ -664,7 +672,7 @@
     if (f.tooBig) return '<div class="msg"><span class="codicon codicon-warning"></span>Too large to show inline<button data-act="native">Open diff</button></div>';
     if (f.unreadable) return '<div class="msg">Could not read file</div>';
     if (!f.patch) return '<div class="msg">' + (f.status === 'renamed' ? 'Renamed without changes' : 'No content changes (mode only)') + '</div>';
-    const all = parseRows(f.patch), rows = st.hideCmt ? comments.strip(f.path, all) : all;
+    const all = syntax.rows(f.path, parseRows(f.patch)), rows = st.hideCmt ? comments.strip(f.path, all) : all;
     if (!rows.length && all.length) return '<div class="msg">Only comments changed<button data-act="cmt">Show them</button></div>';
     return (st.mode === 'split' ? splitTable(rows) : unifiedTable(rows))
       + (f.truncated ? '<div class="msg">' + f.truncated + ' more lines not shown<button data-act="native">Open full diff</button></div>' : '');
