@@ -207,10 +207,14 @@ pub struct Cache {
 }
 
 pub const CACHE_TTL: Duration = Duration::from_secs(60);
+/// A distro that didn't answer may be back in seconds (WSL stalls under load).
+const FAILED_TTL: Duration = Duration::from_secs(5);
 
 impl Cache {
     pub fn fresh(&self) -> Option<Value> {
-        self.at.filter(|t| t.elapsed() < CACHE_TTL).map(|_| self.value.clone())
+        let failed = self.value.as_array().is_some_and(|l| l.iter().any(|p| p["kind"] == "wsl" && p.get("default_user").is_none()));
+        let ttl = if failed { FAILED_TTL } else { CACHE_TTL };
+        self.at.filter(|t| t.elapsed() < ttl).map(|_| self.value.clone())
     }
 
     pub fn store(&mut self, v: Value) {
@@ -544,5 +548,11 @@ mod tests {
         assert_eq!(c.fresh(), Some(json!([1])));
         c.at = Some(Instant::now() - CACHE_TTL - Duration::from_secs(1));
         assert!(c.fresh().is_none());
+        // a distro that didn't answer is asked again soon
+        for (probe, kept) in [(json!([{ "kind": "wsl", "default_user": "me" }]), true), (json!([{ "kind": "wsl", "ok": false }]), false)] {
+            c.store(probe);
+            c.at = Some(Instant::now() - FAILED_TTL - Duration::from_secs(1));
+            assert_eq!(c.fresh().is_some(), kept);
+        }
     }
 }
