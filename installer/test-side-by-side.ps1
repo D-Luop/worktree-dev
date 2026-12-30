@@ -1,6 +1,7 @@
 # Installs Setup beside a stand-in for another worktree-dev and checks that nothing of the other one
 # changes, on install or uninstall. It writes to the user profile: for a throwaway machine (ci.yml).
-param([Parameter(Mandatory)][string]$Setup)
+# With -Next, a newer Setup, it also updates to that one the way Settings does.
+param([Parameter(Mandatory)][string]$Setup, [string]$Next, [string]$NextVersion)
 $ErrorActionPreference = 'Stop'
 if (-not $env:CI) { throw 'this overwrites files in your user profile; it only runs in CI' }
 
@@ -55,6 +56,25 @@ Run $wtd 'daemon', 'start'
 Check ($LASTEXITCODE -eq 0) 'its daemon runs'
 Check ([IO.Directory]::GetFiles('\\.\pipe\') -contains '\\.\pipe\wtd-next') 'on its own pipe'
 Check ((State) -eq $before) 'running it leaves the other install alone'
+
+if ($Next) {
+    $sha = (Get-FileHash $Next -Algorithm SHA256).Hash.ToLower()
+    $url = ([Uri]$Next).AbsoluteUri
+    $manifest = @{ version = $NextVersion; payload = @{ url = $url; sha256 = $sha }; setup = @{ url = $url; sha256 = $sha } } | ConvertTo-Json
+    [IO.File]::WriteAllText("$work\latest.json", $manifest)
+    $env:WTD_UPDATE_URL = ([Uri]"$work\latest.json").AbsoluteUri
+    $env:WTD_PROGRAM_DIR = $prog
+    $was = (& $wtd daemon status | Out-String)
+    & $wtd update setup | Tee-Object -Variable said | Out-Host
+    Check ($LASTEXITCODE -eq 0) 'it updates itself without a window'
+    Check (($said | Select-Object -Last 1 | ConvertFrom-Json).updated -eq $NextVersion) 'and says to what'
+    Check ((& $wtd version | Out-String | ConvertFrom-Json).version -eq $NextVersion) 'the new version is in place'
+    $now = (& $wtd daemon status | Out-String)
+    Check ($LASTEXITCODE -eq 0 -and $now -ne $was) 'its daemon was restarted'
+    Write-Host "$was -> $now"
+    Check ((State) -eq $before) 'updating leaves the other install alone'
+    Remove-Item Env:\WTD_UPDATE_URL, Env:\WTD_PROGRAM_DIR
+}
 
 # the uninstaller copies itself to TEMP and returns early, so wait for its result
 Start-Process "$prog\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'

@@ -68,7 +68,7 @@ you want:
 | Status hooks | in every Claude session | only in sessions it starts |
 | VS Code extension | `claude-status` | its own, only in windows on its dev root |
 | Tray at logon | yes | no (turn it on in Settings) |
-| Updates | by itself | run a newer Setup |
+| Updates | by itself | one click in Settings, no window |
 | Another worktree-dev here | replaced | left alone |
 
 Codex is the exception: starting a Codex session in either kind points the hooks and `wtd` MCP server in that

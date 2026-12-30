@@ -61,6 +61,7 @@ class SettingsPanel {
     const css = this.panel.webview.asWebviewUri(vscode.Uri.joinPath(this.d.media, 'codicon.css')).toString();
     this.panel.webview.html = settingsHtml().replace('__CODICON_HREF__', css);
     this.panel.webview.onDidReceiveMessage((m) => this._onMsg(m).catch((e) => this.d.log('settings: ' + (e && e.stack || e))));
+    this.panel.onDidChangeViewState((e) => { if (e.webviewPanel.visible) this.reload(); });   // it may have been in the background for hours
     this.panel.onDidDispose(() => { this.panel = null; this.signIns.dispose(); });
     this._closeSub = vscode.window.onDidCloseTerminal((t) => {   // a login terminal finished → re-read accounts / GitHub
       if (this._logins.has(t)) { this._logins.delete(t); setTimeout(() => this.reload(), 500); }
@@ -288,11 +289,20 @@ class SettingsPanel {
       // --- updates ---
       case 'updConfig': return run(['update', 'config', m.flag, m.value]);
       case 'updCheck': return run(['update']);
-      case 'updSetup': return run(['update', 'setup'], (line) => {
-        const p = /^peer ([\w-]+)$/.exec(line);
-        if (p) this.post({ type: 'setup', text: 'Updating ' + p[1] + '…' });
-        else if (/^\d+%$/.test(line)) this.post({ type: 'setup', text: 'Downloading Setup — ' + line });
-      });
+      case 'updSetup': {
+        const n = [...((this.d.daemon && this.d.daemon.wts) || new Map()).values()].filter((w) => w.hosted).length;
+        if (n && !(await vscode.window.showWarningMessage('Update WorkTreeDev?', { modal: true,
+          detail: n + ' agent session' + (n === 1 ? '' : 's') + ' will restart. Any turn in progress is interrupted; sessions reopen by themselves and keep their conversations.' }, 'Update'))) return done(false, { cancelled: true });
+        const r = await run(['update', 'setup'], (line) => {
+          const p = /^peer ([\w-]+)$/.exec(line);
+          if (p) this.post({ type: 'setup', text: 'Updating ' + p[1] + '…' });
+          else if (/^\d+%$/.test(line)) this.post({ type: 'setup', text: 'Downloading — ' + line });
+          else if (line === 'installing') this.post({ type: 'setup', text: 'Installing…' });
+        });
+        if (r && r.updated && await vscode.window.showInformationMessage('WorkTreeDev is now ' + r.updated + '. Reload this window to use its new panel.', 'Reload window')) vscode.commands.executeCommand('workbench.action.reloadWindow');
+        return;
+      }
+      case 'reloadWindow': vscode.commands.executeCommand('workbench.action.reloadWindow'); return;
       case 'updApply': this.d.restartToUpdate(); return;
       case 'restartAll': this.d.restartAll(); return;
     }
@@ -853,7 +863,7 @@ function settingsHtml() {
   // ---------- Updates ----------
   function updResult(r){
     const l=(r.peers||[]).map(p=>p.ok?esc(p.name)+' is now on '+esc(p.to)+'.':esc(p.name)+' wasn’t updated: '+esc(p.error));
-    if(r.started) l.push('Setup for '+esc(r.started)+' is open. Follow it, then press Restart all &amp; reload.');
+    if(r.updated) l.push('This side is now on '+esc(r.updated)+'. <button class="secondary" data-act="reloadWindow">Reload window</button>');
     return l.length?{ok:(r.peers||[]).every(p=>p.ok), html:l.join('<br>')}:null;
   }
   function updatesSection(){
@@ -865,15 +875,15 @@ function settingsHtml() {
     const channels=opt=>'<div class="row"><label class="k">Channel</label><div class="v"><select data-act="updChannel">'+opt((u.settings||{}).channel,[['stable','Stable'],['beta','Beta (prereleases)']])+'</select></div></div>';
     const opt=(cur,list)=>list.map(([k,l])=>'<option value="'+k+'"'+(cur===k?' selected':'')+'>'+l+'</option>').join('');
     if(u.mode==='side'){
-      const b=busy('upd'), n=u.hosted_sessions||0;
+      const b=busy('upd');
       // connected side-by-side installs in WSL: updated along with this one
       const wsl=(D.peers||[]).filter(p=>p.state==='connected'&&p.version&&/\\/\\.wtd\\/bin\\/wtd$/.test((p.command||[]).slice(-3)[0]||'')), behind=wsl.filter(p=>p.version!==(u.latest||u.version));
       return '<div class="card"><div class="hd"><div class="ico">'+ico('cloud-download')+'</div><div class="main"><div class="name">WorkTreeDev '+v+'<span class="chip">side by side</span></div>'
         + '<div class="sub">'+(b?(ui.setupPct?esc(ui.setupPct):'Checking…'):u.error?'Last check failed: '+esc(u.error):u.latest?esc(u.latest)+' is available':behind.length?esc(behind.map(p=>p.name+' is on '+p.version).join(', ')):u.last_check?'Up to date · checked '+new Date(u.last_check*1000).toLocaleString():'Not checked yet')+'</div></div><div class="acts">'
-        + (u.latest||behind.length?'<button class="primary" data-act="updSetup"'+(b?' disabled':'')+'>'+ico(b?'loading':'cloud-download',b?'spin':'')+'Update…</button>':'')
+        + (u.latest||behind.length?'<button class="primary" data-act="updSetup"'+(b?' disabled':'')+'>'+ico(b?'loading':'cloud-download',b?'spin':'')+'Update</button>':'')
         + '<button class="secondary" data-act="updCheck"'+(b?' disabled':'')+'>'+ico('refresh')+'Check now</button>'+restartAllBtn()+'</div></div><div class="body">'
         + (ui.results.upd?'<div class="note '+(ui.results.upd.ok?'ok':'err')+'">'+ico(ui.results.upd.ok?'pass':'error')+'<div>'+ui.results.upd.html+'</div></div>':'')
-        + '<div class="help" style="margin:0 0 10px">'+(wsl.length?'Update brings '+esc(wsl.map(p=>p.name).join(', '))+' to the same version first, restarting its daemon: sessions there are interrupted, then resumed. Then it':'Update')+' downloads the new Setup and opens it, with this install’s choices filled in.'+(n?' '+n+' live session'+(n===1?'':'s')+' in the daemon will be interrupted.':'')+'</div>'
+        + '<div class="help" style="margin:0 0 10px">'+(wsl.length?'Updates this side and '+esc(wsl.map(p=>p.name).join(', ')):'Updates')+' in the background, then restarts the daemon'+(wsl.length?'s':'')+'. Live sessions are interrupted, then resumed.'+'</div>'
         + channels(opt)+'</div></div>';
     }
     const s=u.settings||{}, p=u.progress, pct=p&&p.total?Math.floor(p.done*100/p.total):null;
@@ -1018,6 +1028,7 @@ function settingsHtml() {
     else if((a==='updCheck'&&D.update&&D.update.mode==='side')||a==='updSetup'){ ui.busy.upd=true; ui.setupPct=''; delete ui.results.upd; render(); send({op:a, key:'upd'}); }
     else if(a==='updCheck') send({op:'updCheck'});
     else if(a==='updApply') send({op:'updApply'});
+    else if(a==='reloadWindow') send({op:'reloadWindow'});
     else if(a==='restartAll') send({op:'restartAll'});
     else if(a==='reposDirPick') send({op:'reposDirPick'});
     else if(a==='reposDirPickWsl') send({op:'reposDirPickWsl'});
@@ -1064,7 +1075,7 @@ function settingsHtml() {
       render(); }
     else if(m.type==='done'){
       const k=m.key;
-      if(k==='upd'){ ui.busy.upd=false; ui.results.upd=!m.ok?{ok:false,html:esc(m.error)}:updResult(m.result||{}); }
+      if(k==='upd'){ ui.busy.upd=false; ui.results.upd=m.cancelled?null:!m.ok?{ok:false,html:esc(m.error)}:updResult(m.result||{}); }
       else if(m.op==='repoAdd'){ ui.busy[k]=false; ui.results[k]=m.ok?{ok:true,html:'Added. Start a session on it from New Session.'}:(m.cancelled?null:{ok:false,html:esc(m.error)}); if(m.ok){ ui.forms['repo:+']={}; } }
       else if(m.op==='repoFetch'){ ui.busy[k]=false; if(m.ok) setTimeout(()=>{ delete ui.logs[k]; render(); }, 4000); else (ui.logs[k]=ui.logs[k]||[]).push('✗ '+m.error); }
       else if(m.op==='repoSetGithub'){

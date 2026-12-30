@@ -56,20 +56,23 @@ jobs:
         with:
           node-version: '20'
 
-      - name: cargo build
-        run: cargo build --locked --manifest-path wtd/Cargo.toml
-
-      - name: Build Setup
+      # two versions, to update from one to the other
+      - name: Build Setups
         run: |
-          ./installer/assemble-payload.ps1 -Version 0.0.1-ci.1 -Out dist/payload -BinDir wtd/target/debug
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) {
             choco install innosetup -y --no-progress
             if ($LASTEXITCODE -ne 0) { throw "choco install innosetup failed" }
           }
-          & $iscc /Q "/DAppVersion=0.0.1-ci.1" "/DPayloadDir=$PWD\dist\payload" "/O$PWD\dist" installer\WorkTreeDev.iss
-          if ($LASTEXITCODE -ne 0) { throw "iscc failed ($LASTEXITCODE)" }
+          foreach ($v in '0.0.1-ci.1', '0.0.1-ci.2') {
+            ./installer/set-crate-version.ps1 -Version $v
+            cargo build --locked --manifest-path wtd/Cargo.toml
+            if ($LASTEXITCODE -ne 0) { throw "cargo build failed ($LASTEXITCODE)" }
+            ./installer/assemble-payload.ps1 -Version $v -Out dist/payload-$v -BinDir wtd/target/debug
+            & $iscc /Q "/DAppVersion=$v" "/DPayloadDir=$PWD\dist\payload-$v" "/O$PWD\dist" installer\WorkTreeDev.iss
+            if ($LASTEXITCODE -ne 0) { throw "iscc failed ($LASTEXITCODE)" }
+          }
 
       - name: Side-by-side install
         timeout-minutes: 10
-        run: ./installer/test-side-by-side.ps1 -Setup "$PWD\dist\WorkTreeDev-Setup-0.0.1-ci.1.exe"
+        run: ./installer/test-side-by-side.ps1 -Setup "$PWD\dist\WorkTreeDev-Setup-0.0.1-ci.1.exe" -Next "$PWD\dist\WorkTreeDev-Setup-0.0.1-ci.2.exe" -NextVersion 0.0.1-ci.2

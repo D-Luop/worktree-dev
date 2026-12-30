@@ -62,9 +62,9 @@ commands are in `~/wtd-next/.wtd/commands`. To remove it, run `wtd/target/releas
 adding `--keep-data` to keep its repos and worktrees.
 
 On Windows, choose *Side by side* in Setup; the default is a main install, which replaces another worktree-dev.
-It doesn't update itself: Settings → Updates finds a newer Setup and opens it. That first brings the side-by-side
-installs you connected in WSL to the same version and restarts their daemons, which interrupts their sessions and
-then resumes them. `wtd peer update <name>` does just that part.
+It doesn't update itself: click *Update* in Settings → Updates (or run `wtd update setup`). That brings the
+side-by-side installs you connected in WSL to the newest version, then this one, in the background, and restarts
+the daemons. Live sessions are interrupted, then resumed. `wtd peer update <name>` does just the WSL part.
 
 The command names are the same on both: `agent`, `archive`, `review`, `ask`, `account`, `ref`, and
 so on. On Windows each one is a `wtd.exe` subcommand (`wtd agent …`), with `~/.local/bin` shims so
