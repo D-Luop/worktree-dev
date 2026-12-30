@@ -459,10 +459,20 @@ fn manifest_urls(channel: Channel) -> Result<Vec<String>> {
 
 fn beta_manifest_url() -> Result<Option<String>> {
     let body = fetch::get_text(RELEASES_API)?;
-    let releases: Value = serde_json::from_str(&body).context("parsing the GitHub releases list")?;
-    Ok(releases.as_array().into_iter().flatten().filter(|r| r["prerelease"].as_bool() == Some(true) && r["draft"].as_bool() != Some(true)).find_map(|r| {
-        r["assets"].as_array()?.iter().find(|a| a["name"] == "latest-beta.json").and_then(|a| a["browser_download_url"].as_str()).map(String::from)
-    }))
+    Ok(newest_beta(&serde_json::from_str(&body).context("parsing the GitHub releases list")?))
+}
+
+/// By version: GitHub can list beta.9 before a newer beta.10.
+fn newest_beta(releases: &Value) -> Option<String> {
+    let mut best: Option<(&str, &str)> = None;
+    for r in releases.as_array()?.iter().filter(|r| r["prerelease"].as_bool() == Some(true) && r["draft"].as_bool() != Some(true)) {
+        let Some(version) = r["tag_name"].as_str().map(|t| t.trim_start_matches('v')) else { continue };
+        let url = r["assets"].as_array().and_then(|l| l.iter().find(|a| a["name"] == "latest-beta.json")).and_then(|a| a["browser_download_url"].as_str());
+        if let Some(url) = url.filter(|_| best.is_none_or(|(b, _)| is_newer(version, b))) {
+            best = Some((version, url));
+        }
+    }
+    best.map(|(_, url)| url.to_string())
 }
 
 /// The newest release on `channel` (beta also sees stable releases).
@@ -561,6 +571,14 @@ pub fn status_json(phase: &str, progress: Option<(u64, u64)>) -> Value {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn newest_beta_is_by_version_not_list_order() {
+        let r = |tag: &str, pre: bool, asset: &str| serde_json::json!({ "tag_name": tag, "prerelease": pre, "draft": false, "assets": [{ "name": asset, "browser_download_url": tag }] });
+        let list = Value::from(vec![r("v0.2.0-beta.9", true, "latest-beta.json"), r("v0.2.0-beta.10", true, "latest-beta.json"), r("v0.2.0-beta.4", true, "latest-beta.json"), r("v0.2.0-beta.11", true, "x.zip"), r("v0.3.0", false, "latest.json")]);
+        assert_eq!(newest_beta(&list).as_deref(), Some("v0.2.0-beta.10"));
+        assert_eq!(newest_beta(&Value::from(Vec::<Value>::new())), None);
+    }
 
     pub fn temp(tag: &str) -> PathBuf {
         let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
