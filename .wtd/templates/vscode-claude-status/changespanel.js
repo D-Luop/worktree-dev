@@ -16,7 +16,10 @@ const cp = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const gp = require('./gitparse.js');
-const { baseRef, revUri } = require('./gitview.js');
+const { revUri } = require('./gitview.js');
+const bases = require('./base.js');
+const generated = require('./generated.js');
+const { makeCommentFinder } = require('./comments.js');
 const wsl = require('./wslpath.js');
 const wslFiles = require('./wslfiles.js');
 const pvs = require('./previews.js');
@@ -25,6 +28,7 @@ const { render } = require('./markdown.js');
 const { makeFileIcon } = require('./fileicons.js');
 
 const WORKING = '~working';
+const BRANCH = '~branch';          // everything the branch changes: what a PR would show
 const MAX_COMMITS = 200;
 const FALLBACK_COMMITS = 30;
 const PREVIEW_POLL_MS = 1000;   // the plan and previews: VSCode's file watcher misses them on Windows and over \\wsl.localhost
@@ -99,6 +103,7 @@ class ChangesPanel {
     w.onDidReceiveMessage((m) => this._onMsg(m).catch((e) => vscode.window.showErrorMessage('Changes: ' + e.message)));
     w.html = html.split('__NONCE__').join(nonce).split('__CSP__').join(w.cspSource)
       .replace('__FILE_ICON__', () => '(' + makeFileIcon + ')()')
+      .replace('__COMMENTS__', () => '(' + makeCommentFinder + ')()')
       .replace('__CODICON_HREF__', w.asWebviewUri(vscode.Uri.joinPath(media, 'codicon.css')).toString());
     view.onDidDispose(() => { if (this.panel === view) { this.panel = null; this._stopPoll(); } });
     view.onDidChangeVisibility(() => { if (view.visible && this._stale) this.refresh(); });
@@ -355,7 +360,7 @@ class ChangesPanel {
     const gen = ++this._gen, newTarget = this._listed !== t;
     this._listed = t;
     const branch = ((await git(t.wt, ['rev-parse', '--abbrev-ref', 'HEAD'])) || 'HEAD').trim();
-    const base = await baseRef(t.wt, branch);
+    const { ref: base, why: baseWhy } = await bases.find(t.wt, branch, this.dev.repoBase(t.slug));
     const fmt = '%H%x1f%h%x1f%an%x1f%ar%x1f%ad%x1f%s%x1e';
     const log = async (extra) => ((await git(t.wt, ['log', '--no-color', '--date=format:%Y-%m-%d %H:%M', '--format=' + fmt].concat(extra))) || '')
       .split('\x1e').map((s) => s.replace(/^\r?\n/, '')).filter((s) => s.trim()).map((s) => {
@@ -375,14 +380,17 @@ class ChangesPanel {
     // porcelain -z: a rename's second path is its own NUL field, so count entries with an XY prefix
     const changes = (status || '').split('\0').filter((e) => /^[ MADRCU?!]{2} /.test(e) && !e.startsWith('!!')).length;
     this._status = status || '';
+    this._base = base;
     const sel = this.sel; this.sel = null;   // a pending explicit selection (terminal SHA link)
     this._post({ type: 'tests', hide: this._hideTests() });
-    this._post({ type: 'list', target: { slug: t.slug, name: t.name }, branch, base, upstream, fallback, commits, changes, sel });
+    this._post({ type: 'list', target: { slug: t.slug, name: t.name }, branch, base, baseWhy, upstream, fallback, commits, changes, sel });
     if (newTarget && t.docs) { await this._readDocs(t); if (t !== this.target) return; }
     this._postPreviews(true);
     if (newTarget) this._postApprovals();
     // live working-tree edits: re-send the shown diff even though the list didn't change
     if (this._shown === WORKING) this._loadDiff(WORKING);
+    else if (this._shown === BRANCH && !fallback && this._branchOf !== base + ' ' + commits[0].sha) this._loadDiff(BRANCH);
+
   }
 
   async _loadDiff(sel) {
@@ -392,14 +400,26 @@ class ChangesPanel {
       const r = await gitDiff(t.wt, ['diff', '--no-color', '--find-renames', 'HEAD']);
       if (t !== this.target) return;
       if (r.error) { this._post({ type: 'diff', sel, files: [], omitted: 0, error: r.error }); return; }
-      const { files, omitted } = gp.parsePatch(r.out);
+      const { files } = gp.parsePatch(r.out);
       const status = this._status != null ? this._status : (await git(t.wt, ['status', '--porcelain=v1', '-z', '--untracked-files=all'])) || '';
       const fresh = t.docs
         ? gp.untrackedFromPatch(status, await wslFiles.newFiles(t.wt, status.split('\0').filter((e) => e.startsWith('?? ')).map((e) => e.slice(3)), gp.UNTRACKED_MAX_BYTES).catch(() => ''))
         : gp.untrackedFromPorcelain(t.wt, status);
       if (t !== this.target) return;
-      const all = files.concat(fresh).sort((a, b) => a.path.localeCompare(b.path));
-      this._post({ type: 'diff', sel, files: all, omitted });
+      const all = await generated.mark(t.wt, 'HEAD', files.concat(fresh).sort((a, b) => a.path.localeCompare(b.path)));
+      if (t !== this.target) return;
+      this._post(Object.assign({ type: 'diff', sel }, gp.cap(all)));
+      return;
+    }
+    if (sel === BRANCH) {
+      const base = this._base; if (!base) return;
+      const [mb, head] = await Promise.all([git(t.wt, ['merge-base', base, 'HEAD']), git(t.wt, ['rev-parse', 'HEAD'])]);
+      const r = mb && head ? await gitDiff(t.wt, ['diff', '--no-color', '--find-renames', mb.trim(), head.trim()]) : { error: 'nothing in common with ' + base };
+      if (t !== this.target) return;
+      this._branchOf = base + ' ' + (head || '').trim(); this._mergeBase = (mb || '').trim();
+      const all = await generated.mark(t.wt, 'HEAD', gp.parsePatch(r.out || '').files);
+      if (t !== this.target) return;
+      this._post(Object.assign({ type: 'diff', sel, error: r.error, base }, gp.cap(all)));
       return;
     }
     const [meta, r] = await Promise.all([
@@ -408,9 +428,10 @@ class ChangesPanel {
     ]);
     if (t !== this.target) return;
     const p = (meta || '').replace(/\s+$/, '').split('\x1f');
-    const { files, omitted } = gp.parsePatch(r.out || '');
-    this._post({ type: 'diff', sel, files, omitted, error: r.error,
-      meta: { sha: p[0], short: p[1], author: p[2], date: p[3], when: p[4], subject: p[5] || '', body: (p[6] || '').trim() } });
+    const all = await generated.mark(t.wt, sel, gp.parsePatch(r.out || '').files);
+    if (t !== this.target) return;
+    this._post(Object.assign({ type: 'diff', sel, error: r.error }, gp.cap(all), {
+      meta: { sha: p[0], short: p[1], author: p[2], date: p[3], when: p[4], subject: p[5] || '', body: (p[6] || '').trim() } }));
   }
 
   // ---- webview → host ----
@@ -441,6 +462,7 @@ class ChangesPanel {
         break;
       }
       case 'pick': await this.pick(); break;
+      case 'base': await this.pickBase(); break;
       case 'decide': await this.dev._decide(+m.id, !!m.approve, m.approve && typeof m.body === 'string' ? m.body : undefined); break;
       case 'decideMany': if (Array.isArray(m.ids) && m.ids.length) await this.dev._decideMany(m.ids.map(Number), !!m.approve); break;
       case 'approvalsScope': this._apAll = !!m.all; this._apAuto = []; this._postApprovals(); break;
@@ -463,11 +485,9 @@ class ChangesPanel {
         break;
       }
       case 'openAll': {
-        if (!t || !this.dev.gitView) return;
-        // reuse the tree's multi-diff helper: it needs a node shaped like its own
-        const node = m.sel === WORKING ? null : { kind: 'commit', sha: m.sel, short: m.sel.slice(0, 7), subject: '' };
-        if (node) { this.dev.gitView.follow(t.slug, t.name); await this.dev.gitView.openAll(node); }
-        else { this.dev.gitView.follow(t.slug, t.name); await this.dev.gitView._load(); const roots = await this.dev.gitView.getChildren(); const ch = roots.find((r) => r.kind === 'changes'); if (ch) await this.dev.gitView.openAll(ch); }
+        if (!t || !Array.isArray(m.files) || !m.files.length) return;   // the files on show, so what's hidden stays hidden
+        const title = t.name + ' — ' + (m.sel === WORKING ? 'uncommitted changes' : m.sel === BRANCH ? 'whole branch' : m.sel.slice(0, 7));
+        await vscode.commands.executeCommand('vscode.changes', title, m.files.map((f) => { const s = this._sides(m.sel, f); return [vscode.Uri.file(path.join(t.wt, f.path)), s.left, s.right]; }));
         break;
       }
     }
@@ -478,8 +498,8 @@ class ChangesPanel {
     const wt = this.target.wt, fp = path.join(wt, f.path);
     let uri = null;
     if (f.status !== 'deleted' && wsl.there(fp)) uri = fileUri(fp);
-    else if (f.status === 'deleted') uri = revUri(wt, f.path, sel === WORKING ? 'HEAD' : sel + '^');
-    else if (sel !== WORKING) uri = revUri(wt, f.path, sel);
+    else if (f.status === 'deleted') uri = revUri(wt, f.path, this._revs(sel)[0]);
+    else if (sel !== WORKING) uri = revUri(wt, f.path, this._revs(sel)[1]);
     if (!uri) { vscode.window.setStatusBarMessage('$(info) ' + f.path + ' is no longer on disk', 4000); return; }
     await this._open(uri, f.path, fp);
   }
@@ -493,6 +513,8 @@ class ChangesPanel {
       vscode.window.setStatusBarMessage('$(warning) Could not open ' + label, 4000);
     }
   }
+  // the two sides of a selection
+  _revs(sel) { return sel === BRANCH ? [this._mergeBase, (this._branchOf || '').split(' ')[1]] : sel === WORKING ? ['HEAD', ''] : [sel + '^', sel]; }
   _sides(sel, f) {
     const wt = this.target.wt, oldPath = f.from || f.path, base = path.posix.basename(f.path);
     if (sel === WORKING) {
@@ -500,9 +522,29 @@ class ChangesPanel {
       const right = f.status === 'deleted' ? revUri(wt, f.path, '') : vscode.Uri.file(path.join(wt, f.path));
       return { left, right, title: base + ' (Working Tree)' };
     }
-    const left = f.status === 'added' ? revUri(wt, oldPath, '') : revUri(wt, oldPath, sel + '^');
-    const right = f.status === 'deleted' ? revUri(wt, f.path, '') : revUri(wt, f.path, sel);
-    return { left, right, title: base + ' (' + sel.slice(0, 7) + ')' };
+    const [from, to] = this._revs(sel);
+    const left = f.status === 'added' ? revUri(wt, oldPath, '') : revUri(wt, oldPath, from);
+    const right = f.status === 'deleted' ? revUri(wt, f.path, '') : revUri(wt, f.path, to);
+    return { left, right, title: base + ' (' + (sel === BRANCH ? 'whole branch' : sel.slice(0, 7)) + ')' };
+  }
+  // choose what this worktree is compared with: kept in its .claude-base, which `wtd pr` and `wtd review` go by too
+  async pickBase() {
+    const t = this.target; if (!t) return;
+    const refs = ((await git(t.wt, ['for-each-ref', '--sort=-committerdate', '--format=%(refname)%09%(committerdate:relative)', 'refs/remotes/origin', 'refs/heads'])) || '').split('\n').filter(Boolean).map((l) => l.split('\t'));
+    const remote = refs.filter(([r]) => r.startsWith('refs/remotes/origin/') && r !== 'refs/remotes/origin/HEAD');
+    const names = (remote.length ? remote : refs).map(([r, when]) => ({ name: r.replace(/^refs\/(remotes\/origin|heads)\//, ''), when }));
+    const now = (this._base || '').replace(/^origin\//, '');
+    const it = await vscode.window.showQuickPick([{ label: '$(sparkle) Automatic', description: 'its PR’s base, else the branch it was started from', auto: true }]
+      .concat(names.sort((a, b) => (b.name === now) - (a.name === now)).map((n) => ({ label: n.name, description: (n.name === now ? 'now · ' : '') + n.when, name: n.name }))),
+      { title: 'Compare ' + t.name + ' with', placeHolder: 'Also where its PR goes and what reviews compare with' });
+    if (!it || t !== this.target) return;
+    try {
+      if (t.docs) await wslFiles.write(t.wt, bases.FILE, it.auto ? '' : it.name + '\n');
+      else if (it.auto) fs.rmSync(path.join(t.wt, bases.FILE), { force: true });
+      else fs.writeFileSync(path.join(t.wt, bases.FILE), it.name + '\n');
+    } catch (e) { vscode.window.showErrorMessage('Couldn’t save the branch to compare with: ' + e.message); return; }
+    this.refresh(true);
+    if (this.dev.gitView) this.dev.gitView.refresh();
   }
   async pick() {
     const wts = [...((this.dev.daemon && this.dev.daemon.wts) || new Map()).values()]
@@ -513,4 +555,4 @@ class ChangesPanel {
   }
 }
 
-module.exports = { ChangesPanel, WORKING, previewDoc };
+module.exports = { ChangesPanel, WORKING, BRANCH, previewDoc };

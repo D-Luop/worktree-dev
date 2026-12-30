@@ -13,6 +13,7 @@ const vscode = require('vscode');
 const cp = require('child_process');
 const fs = require('fs');
 const path = require('path');
+const base_ = require('./base.js');
 
 const SCHEME = 'wtd-git';          // read-only file content at a git revision
 const DECO = 'wtd-change';         // tree-item resource uris: carry the status letter for decorations
@@ -43,17 +44,6 @@ function git(wt, args, opts) {
   });
 }
 async function gitText(wt, args) { const b = await git(wt, args); return b == null ? null : b.toString('utf8'); }
-
-// the ref this branch forked from: origin/HEAD, else the usual trunk names (local-only repos)
-async function baseRef(wt, branch) {
-  const sym = ((await gitText(wt, ['symbolic-ref', '-q', 'refs/remotes/origin/HEAD'])) || '').trim();
-  if (sym) return sym.replace(/^refs\/remotes\//, '');
-  for (const c of ['origin/main', 'origin/master', 'main', 'master']) {
-    if (c === branch) continue;   // sitting on trunk: there's no base to compare against
-    if (((await gitText(wt, ['rev-parse', '--verify', '--quiet', c + '^{commit}'])) || '').trim()) return c;
-  }
-  return '';
-}
 
 // -z name-status: "M\0path\0", "R100\0old\0new\0"
 function parseNameStatus(text) {
@@ -209,7 +199,7 @@ class GitView {
     if (!t) { this.view.message = 'Focus a session, or pick a worktree (↻ menu), to see its changes.'; this.view.description = ''; this._emitter.fire(); return; }
     const gen = (this._gen = (this._gen || 0) + 1);
     const branch = ((await gitText(t.wt, ['rev-parse', '--abbrev-ref', 'HEAD'])) || 'HEAD').trim();
-    const base = await baseRef(t.wt, branch);
+    const base = (await base_.find(t.wt, branch, this.dev.repoBase(t.slug))).ref;
     const fmt = '%H%x1f%h%x1f%an%x1f%ar%x1f%ad%x1f%s%x1e';
     const log = async (extra) => ((await gitText(t.wt, ['log', '--no-color', '--date=format:%Y-%m-%d %H:%M', '--format=' + fmt].concat(extra))) || '')
       .split('\x1e').map((s) => s.replace(/^\r?\n/, '')).filter((s) => s.trim()).map((s) => {
@@ -361,4 +351,4 @@ class GitView {
   _syncTestsContext() { vscode.commands.executeCommand('setContext', 'claudeStatus.testsHidden', this._hideTests()); }
 }
 
-module.exports = { GitView, parsePorcelain, parseNameStatus, TEST_RE, baseRef, revUri };
+module.exports = { GitView, parsePorcelain, parseNameStatus, TEST_RE, revUri };

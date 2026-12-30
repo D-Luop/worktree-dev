@@ -408,6 +408,10 @@ class DevSummaryProvider {
       if (c) this.daemon.request('peer.retry', { name }).catch(() => {});
     });
   }
+  // the branch the repo's worktrees go into, when it isn't its default (Settings → Repositories)
+  repoBase(slug) {
+    try { return (((JSON.parse(fs.readFileSync(path.join(WTD, 'config.json'), 'utf8')).repos || {})[peers.split(slug).slug]) || {}).base || ''; } catch { return ''; }
+  }
   _row(slug, name) { return this.daemon && this.daemon.wts.get(slug + '/' + name); }
   // a WSL worktree's folder is its \\wsl.localhost view (the daemon sends it as the row's path)
   _wtPath(slug, name) { const r = this._row(slug, name); return r && r.path ? r.path : path.join(DEV, 'worktrees', slug, name); }

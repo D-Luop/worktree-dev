@@ -91,12 +91,18 @@ function parseFileChunk(part) {
 // A `git show`/`git diff` patch → file list. Split on the diff header at line-start; a context line
 // always begins with a space, so it can never be mistaken for one.
 function parsePatch(text) {
-  if (!text || !text.trim()) return { files: [], omitted: 0 };
+  if (!text || !text.trim()) return { files: [] };
   const parts = text.replace(/\r\n/g, '\n').split(/^diff --git /m).filter((s) => s.trim());
   const files = [];
   for (const p of parts) { const f = parseFileChunk(p); if (f) files.push(f); }
-  const omitted = Math.max(0, files.length - MAX_FILES);
-  return { files: files.slice(0, MAX_FILES), omitted };
+  return { files };
+}
+
+// What fits in the panel. Generated files (generated.js marks them) are the first to be left out.
+function cap(files) {
+  if (files.length <= MAX_FILES) return { files, omitted: 0 };
+  const keep = new Set(files.filter((f) => !f.gen).concat(files.filter((f) => f.gen)).slice(0, MAX_FILES));
+  return { files: files.filter((f) => keep.has(f)), omitted: files.length - MAX_FILES };
 }
 
 // An untracked file has no blob to diff against, so git won't emit a patch for it. Reading it and
@@ -144,4 +150,4 @@ function untrackedFromPatch(text, patch) {
   });
 }
 
-module.exports = { TEST_RE, UNTRACKED_MAX_BYTES, untrackedFromPatch, parsePatch, untrackedEntry, untrackedFromPorcelain, unquoteC };
+module.exports = { TEST_RE, UNTRACKED_MAX_BYTES, untrackedFromPatch, parsePatch, cap, untrackedEntry, untrackedFromPorcelain, unquoteC };

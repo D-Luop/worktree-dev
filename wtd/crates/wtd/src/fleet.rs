@@ -165,7 +165,7 @@ pub fn show_main(args: &[String]) -> Result<i32> {
     row("status", &format!("{} ({}){active}", word(w.status), if w.live { "session open" } else { "no session" }));
     let git = |a: &[&str]| crate::mcp::git_in(&w, a);
     let base = if paths::repo_less(&w.slug) { String::new() } else {
-        match crate::repos::base(&dev, &w.slug) { Some(b) => format!("origin/{b}"), None => git(&["rev-parse", "--abbrev-ref", "origin/HEAD"]) }
+        match crate::changes::worktree_base_ref(&dev, &w.slug, Path::new(&w.path)) { Some(b) => b, None => git(&["rev-parse", "--abbrev-ref", "origin/HEAD"]) }
     };
     row("branch", &format!("{}{}  {}", w.git.branch.as_deref().unwrap_or("?"), if base.is_empty() { String::new() } else { format!(" (from {base})") }, git_mark(&w)));
     if !base.is_empty() {
