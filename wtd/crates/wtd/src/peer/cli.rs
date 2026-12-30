@@ -84,7 +84,7 @@ pub fn main(args: &[String]) -> Result<i32> {
             }
             Ok(0)
         }
-        ["run", name] if !command.is_empty() => super::remote::run_through(&dev, &super::find(&dev, name)?, &command, None),
+        ["run", name] if !command.is_empty() => super::remote::run_through(&dev, &super::find(&dev, name)?, &command, None, false),
         _ => bail!("{USAGE}"),
     }
 }

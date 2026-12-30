@@ -243,6 +243,29 @@ pub struct Wire {
     run: Running,
 }
 
+/// What we say when connecting. From Windows, that includes where our presets are, for a peer in WSL.
+pub fn introduction(client: &str, dev: &Path) -> Value {
+    json!({ "client": client, "protocol": PROTOCOL_VERSION, "instance": instance(dev), "custom": crate::wsl_backend::path::to_mnt(&crate::custom::root(dev)) })
+}
+
+/// Connect and introduce ourselves. WSL now and then stalls or refuses a connection, and is fine the
+/// next time; nothing has been asked of the peer yet, so trying again is safe.
+pub fn reach(peer: &Peer, client: &str, dev: &Path) -> Result<Wire> {
+    let ask = || {
+        let mut w = Wire::open(peer)?;
+        w.hello(client, dev)?;
+        Ok(w)
+    };
+    match ask() {
+        Err(e) if stalled(&format!("{e:#}")) => ask(),
+        r => r,
+    }
+}
+
+pub fn stalled(why: &str) -> bool {
+    why.contains("no answer within") || why.contains("doesn't answer") || why.contains("Wsl/Service/")
+}
+
 impl Wire {
     pub fn open(peer: &Peer) -> Result<Wire> {
         let mut run = peer.spawn()?;
@@ -327,7 +350,7 @@ impl Wire {
 
     /// Introduce ourselves; checks that both sides speak the same protocol.
     pub fn hello(&mut self, client: &str, dev: &Path) -> Result<Value> {
-        let h = self.request(method::HELLO, json!({ "client": client, "protocol": PROTOCOL_VERSION, "instance": instance(dev) }), HELLO_TIMEOUT)?;
+        let h = self.request(method::HELLO, introduction(client, dev), HELLO_TIMEOUT)?;
         check_protocol(&h)?;
         Ok(h)
     }

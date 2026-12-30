@@ -243,20 +243,52 @@ pub(crate) async fn answer(rd: &mut PipeRead) -> Result<Option<Value>> {
     }
 }
 
+/// Send the request and wait until the daemon has accepted it.
+async fn begin(dest: Dest, method: &str, params: Value) -> Result<(PipeRead, PipeWrite, Why)> {
+    let (mut rd, w, why) = request(dest, method, params).await?;
+    match answer(&mut rd).await? {
+        Some(_) => Ok((rd, w, why)),
+        None => bail!("{}", why()),
+    }
+}
+
+/// [`begin`] on a peer. Starting its command can take WSL half a minute when it's busy: say so instead
+/// of showing an empty terminal, and try once more if it gives up.
+async fn reach(p: &crate::peer::Peer, method: &str, params: &Value) -> Result<(PipeRead, PipeWrite, Why)> {
+    let attempt = || async {
+        let r = tokio::time::timeout(crate::peer::HELLO_TIMEOUT, begin(Dest::Peer(p.clone()), method, params.clone())).await;
+        r.unwrap_or_else(|_| bail!("{} doesn't answer", p.name))
+    };
+    let progress = async {
+        // plain lines: the console isn't set up for escape sequences yet
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        println!("connecting to {}…", p.name);
+        tokio::time::sleep(Duration::from_secs(7)).await;
+        println!("{} is slow to answer, still trying…", p.name);
+        std::future::pending::<()>().await;
+    };
+    let connect = async {
+        match attempt().await {
+            Err(e) if crate::peer::stalled(&format!("{e:#}")) => attempt().await,
+            r => r,
+        }
+    };
+    tokio::select! {
+        r = connect => r,
+        _ = progress => unreachable!(),
+    }
+}
+
 async fn relay_async(dest: Dest, method: &str, params: Value) -> Result<i32> {
     let sent_size = params["cols"].as_u64().zip(params["rows"].as_u64()).map(|(c, r)| (c as u16, r as u16));
     let peer = match &dest {
         Dest::Peer(p) => Some(p.clone()),
         Dest::Local => None,
     };
-    let (mut rd, mut w, why) = request(dest, method, params).await?;
-    let first = match &peer {
-        Some(p) => tokio::time::timeout(crate::peer::HELLO_TIMEOUT, answer(&mut rd)).await.map_err(|_| anyhow::anyhow!("{} doesn't answer", p.name))??,
-        None => answer(&mut rd).await?,
+    let (mut rd, mut w, why) = match &peer {
+        Some(p) => reach(p, method, &params).await?,
+        None => begin(dest, method, params).await?,
     };
-    if first.is_none() {
-        bail!("{}", why());
-    }
 
     sys::ignore_ctrl_c_in_this_process();
     let raw = console::Raw::enter();

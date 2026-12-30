@@ -263,6 +263,10 @@ tracks are never overwritten, and items removed from a layer are removed from wo
 (`preset_list`) and **propose** changes (`preset_propose`); nothing is written until you accept it
 in VS Code (with a diff) or with `wtd custom accept <id>`.
 
+A WorkTreeDev inside WSL that Windows is connected to also uses the Windows side's skills, subagents,
+commands, rules, tools and instructions, so you add them once. Its own copy of an item wins. Hooks and
+env files stay on the side they were made for.
+
 **Docs:** a local site for documents, proposals, reports and trackers, served by the daemon at
 `http://localhost:8091/` (this machine only).
 

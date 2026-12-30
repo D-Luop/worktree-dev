@@ -12,7 +12,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use wtd_core::model::{peer_id, split_peer};
 use wtd_core::protocol::method;
 
-use super::{Peer, Wire};
+use super::Peer;
 use crate::wsl_backend::path::{from_mnt, to_mnt, unc};
 use crate::{agent, attach, client::Client, console, fleet, paths};
 
@@ -79,7 +79,7 @@ pub fn intercept(cmd: &str, rest: &[String]) -> Option<Result<i32>> {
             ("agent", _) => return launch(&peer.name, &args[1..]),
             _ => {}
         }
-        run_through(&dev, &peer, &args, None)
+        run_through(&dev, &peer, &args, None, false)
     })())
 }
 
@@ -89,10 +89,9 @@ fn platform_peer(rest: &[String]) -> Option<String> {
 }
 
 /// Run `wtd <args>` on the peer and pass on what it printed and its exit code.
-pub fn run_through(dev: &Path, peer: &Peer, args: &[String], issue: Option<String>) -> Result<i32> {
-    let mut w = Wire::open(peer).with_context(|| peer.name.clone())?;
-    w.hello("cli", dev).with_context(|| peer.name.clone())?;
-    let r = w.request(method::CLI_RUN, json!({ "args": args, "issue": issue }), RUN_TIMEOUT).map_err(|e| match e.to_string() {
+pub fn run_through(dev: &Path, peer: &Peer, args: &[String], issue: Option<String>, watched: bool) -> Result<i32> {
+    let mut w = super::reach(peer, "cli", dev).with_context(|| peer.name.clone())?;
+    let r = w.request(method::CLI_RUN, json!({ "args": args, "issue": issue, "watched": watched }), RUN_TIMEOUT).map_err(|e| match e.to_string() {
         m if m.contains("unknown method") => anyhow::anyhow!("the WorkTreeDev on {} is too old for this: update it", peer.name),
         m => anyhow::anyhow!("{}: {m}", peer.name),
     })?;
@@ -210,7 +209,7 @@ fn launch(peer: &str, rest: &[String]) -> Result<i32> {
     if launches {
         args.push("--detach".into());
     }
-    let code = run_through(&dev, &peer, &args, l.issue.clone())?;
+    let code = run_through(&dev, &peer, &args, l.issue.clone(), l.attach)?;
     if code != 0 {
         return Ok(code);
     }
@@ -329,6 +328,10 @@ pub fn serve_run(dev: &Path, p: &Value) -> Result<Value> {
     c.args(&args).current_dir(dev).env("WTD_DEV", dev).stdin(std::process::Stdio::null());
     for v in crate::session_env::SESSION_VARS.iter().chain(&["WTD_WORKTREE", "WTD_SESSION", "WTD_DETACH", "CODEX_HOME", "CLAUDE_CONFIG_DIR"]) {
         c.env_remove(v);
+    }
+    c.env_remove(agent::WATCHED);
+    if p["watched"] == true {
+        c.env(agent::WATCHED, "1");
     }
     if cfg!(unix) {
         c.env("TERM", "xterm-256color").env("COLORTERM", "truecolor"); // the daemon may have none; a session needs one

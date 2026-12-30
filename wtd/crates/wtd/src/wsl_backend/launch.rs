@@ -122,7 +122,7 @@ pub fn launch(dev: &Path, distro: &str, o: Opts) -> Result<i32> {
     let handoff = wt::read_state(dev, crate::handoff::PENDING, &key).map(PathBuf::from).filter(|p| p.is_file());
     wt::forget_state(dev, crate::handoff::PENDING, &key);
     let fresh = handoff.is_some();
-    let prompt = o.prompt.clone().or_else(|| (o.detach && o.issue.is_some()).then(|| agent::WORKER_PROMPT.to_string()));
+    let prompt = o.prompt.clone().or_else(|| (o.detach && o.issue.is_some() && !agent::watched()).then(|| agent::WORKER_PROMPT.to_string()));
     // the brief lives on Windows; the agent reads it through /mnt
     let seed_prompt = handoff.as_ref().map(|p| crate::handoff::prompt(&PathBuf::from(path::to_mnt(p).unwrap_or_else(|| p.to_string_lossy().to_string())))).or(prompt);
     let (program, argv) = match &acct.codex_home {

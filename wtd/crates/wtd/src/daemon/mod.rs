@@ -560,6 +560,9 @@ async fn dispatch(d: &Arc<Daemon>, conn: u64, req: &Request, out: &mpsc::Sender<
     let p = &req.params;
     match req.method.as_str() {
         method::HELLO => {
+            if let Some(dir) = p.get("custom").and_then(Value::as_str) {
+                crate::custom::remember_shared(&d.dev, dir);
+            }
             let mut v = json!({
                 "protocol": PROTOCOL_VERSION,
                 "version": env!("CARGO_PKG_VERSION"),

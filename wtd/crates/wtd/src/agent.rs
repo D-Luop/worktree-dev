@@ -448,6 +448,7 @@ fn parse_platform(s: &str) -> Result<Platform> {
 }
 
 fn launch(dev: &Path, args: &[String]) -> Result<i32> {
+    watched();
     let (mut from, mut account, mut issue, mut ticket) = (None::<String>, None::<String>, None::<PathBuf>, None::<String>);
     let mut launch_agent = std::env::var_os("AGENT_NO_CLAUDE").is_none();
     let mut pmode = std::env::var("AGENT_PERMISSION_MODE").unwrap_or_else(|_| "auto".into());
@@ -725,7 +726,7 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
     wt::forget_state(dev, crate::handoff::PENDING, &key);
     let fresh = handoff.is_some();
     // a worker started in the background by a delegator gets going on its brief without being asked
-    let prompt = prompt.or_else(|| (detach && issue.is_some()).then(|| WORKER_PROMPT.to_string()));
+    let prompt = prompt.or_else(|| (detach && issue.is_some() && !watched()).then(|| WORKER_PROMPT.to_string()));
     let seed = handoff.as_ref().map(|p| crate::handoff::prompt(p)).or(prompt);
     let host_args: Vec<String> = if acct.codex_home.is_some() {
         let mark = format!("{key}.codex");
@@ -813,6 +814,20 @@ pub(crate) fn record_parent(id: &str, parent: Option<&str>) {
         (Ok(()), None) => println!("{id} is no longer nested"),
         (Err(e), _) => eprintln!("warning: couldn't record {id}'s delegator ({e:#}); set it later with: wtd worktree parent {id} {}", parent.unwrap_or("none")),
     }
+}
+
+/// Set by a peer whose terminal opens this session as soon as it's up: started detached, but not a
+/// background worker.
+pub(crate) const WATCHED: &str = "WTD_WATCHED";
+
+/// Read once and taken out of the environment, so the session doesn't inherit it.
+pub(crate) fn watched() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os(WATCHED).is_some();
+        std::env::remove_var(WATCHED);
+        on
+    })
 }
 
 pub(crate) const WORKER_PROMPT: &str = "Your task is in CLAUDE.md under Context / scope (also .claude/issue.md).     Write your active plan, then start the work.";
