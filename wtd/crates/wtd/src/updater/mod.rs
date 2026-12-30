@@ -225,7 +225,13 @@ impl Settings {
     }
 
     pub fn load() -> Settings {
-        paths::dev_root().map(|dev| Settings::from_config(&settings::load_config(&dev))).unwrap_or_default()
+        let Ok(dev) = paths::dev_root() else { return Settings::default() };
+        let cfg = settings::load_config(&dev);
+        let mut s = Settings::from_config(&cfg);
+        if side_layout().is_some() {
+            s.channel = side_channel(&cfg, running_version());
+        }
+        s
     }
 
     pub fn save(&self) -> Result<()> {
@@ -369,6 +375,59 @@ pub fn installed_layout() -> Option<Layout> {
     (under(&l.root) || canon.as_deref().is_some_and(|c| under(&strip_verbatim(c)))).then_some(l)
 }
 
+/// A side-by-side install that Setup made (Windows): it can't swap itself, but it can look for a newer
+/// Setup and start it. Where that Setup is downloaded, and what the last check found.
+pub fn side_layout() -> Option<Layout> {
+    if !cfg!(windows) || installed_layout().is_some() {
+        return None;
+    }
+    let dev = paths::dev_root().ok()?;
+    let l = Layout::installed();
+    (crate::isolated::name(&dev).as_deref() == Some("next") && l.versions().is_dir() && l.root.join("unins000.exe").is_file()).then_some(l)
+}
+
+/// Until a channel is chosen, a prerelease follows prereleases.
+fn side_channel(cfg: &Value, version: &str) -> Channel {
+    let chosen = cfg["update"]["channel"].as_str().and_then(Channel::parse);
+    chosen.unwrap_or(if Version::parse(version).is_some_and(|v| !v.pre.is_empty()) { Channel::Beta } else { Channel::Stable })
+}
+
+/// Look for a newer version and remember the answer, without downloading it.
+pub fn check_side(l: &Layout, channel: Channel) -> Result<Manifest> {
+    let r = check(channel);
+    State::update(l, |s| {
+        s.error = r.as_ref().err().map(|e| format!("{e:#}"));
+        if let Ok(m) = &r {
+            s.last_check = crate::daemon::now();
+            s.latest = Some(m.version());
+            s.notes_url = m.notes_url.clone();
+        }
+    })?;
+    r
+}
+
+/// Download and verify `m`'s Setup.
+pub fn fetch_setup(l: &Layout, m: &Manifest, opts: &fetch::Opts, progress: &dyn Fn(u64, u64)) -> Result<PathBuf> {
+    let a = m.setup.as_ref().with_context(|| format!("{} has no Setup", m.version()))?;
+    if !is_sha256_hex(&a.sha256) {
+        bail!("latest.json: setup.sha256 isn't a sha256 hex digest");
+    }
+    let exe = l.pending_dir(&m.version()).join(format!("WorkTreeDev-Setup-{}.exe", m.version()));
+    if exe.is_file() && fetch::verify_sha256(&exe, &a.sha256).is_ok() {
+        return Ok(exe);
+    }
+    let _ = std::fs::remove_file(&exe);
+    fetch::download(&a.url, &exe, a.size, opts, progress)?;
+    if let Err(e) = fetch::verify_sha256(&exe, &a.sha256) {
+        let _ = std::fs::remove_file(&exe);
+        return Err(e);
+    }
+    if sign::is_signed(&std::env::current_exe()?) {
+        sign::verify(&exe).context("this build is signed, the new Setup isn't")?;
+    }
+    Ok(exe)
+}
+
 pub(crate) fn strip_verbatim(p: &Path) -> PathBuf {
     let s = p.to_string_lossy();
     match s.strip_prefix(r"\\?\UNC\") {
@@ -473,6 +532,12 @@ pub fn apply_at_tray_start() {
 /// Everything a UI needs: mode, settings, what's available / staged, and the last apply.
 pub fn status_json(phase: &str, progress: Option<(u64, u64)>) -> Value {
     let s = Settings::load();
+    if let Some(l) = side_layout() {
+        let st = State::load(&l);
+        let newer = st.latest.filter(|v| is_newer(v, running_version()));
+        return json!({ "mode": "side", "version": running_version(), "phase": phase, "settings": s.to_json(), "latest": newer,
+            "notes_url": st.notes_url, "last_check": st.last_check, "error": st.error });
+    }
     let Some(l) = installed_layout() else {
         return json!({ "mode": "dev", "version": running_version(), "phase": "dev", "settings": s.to_json() });
     };
@@ -560,6 +625,33 @@ pub(crate) mod tests {
         assert_eq!(s, Settings { auto: false, channel: Channel::Beta, live: LivePolicy::Never });
         let s = Settings::from_config(&json!({ "update": { "channel": "nightly", "restartWithLiveSessions": 3 } }));
         assert_eq!(s, Settings::default());
+    }
+
+    #[test]
+    fn a_side_by_side_prerelease_follows_prereleases_unless_told_otherwise() {
+        assert_eq!(side_channel(&json!({}), "0.2.0-beta.5"), Channel::Beta);
+        assert_eq!(side_channel(&json!({}), "0.2.0"), Channel::Stable);
+        assert_eq!(side_channel(&json!({ "update": { "channel": "stable" } }), "0.2.0-beta.5"), Channel::Stable);
+    }
+
+    #[test]
+    fn setup_is_downloaded_and_verified() {
+        let t = temp("setup");
+        let l = Layout::new(t.join("prog"));
+        let src = t.join("setup.exe");
+        std::fs::write(&src, "setup").unwrap();
+        let sha = fetch::sha256_file(&src).unwrap();
+        let m = |sha: &str| {
+            let a = Asset { url: fetch::tests::file_uri(&src), sha256: sha.into(), size: 0 };
+            Manifest { version: "1.1.0".into(), channel: String::new(), published: String::new(), payload: a.clone(), setup: Some(a), min_daemon_protocol: 0, notes_url: None }
+        };
+        assert!(fetch_setup(&l, &m(&"ab".repeat(32)), &fetch::Opts::default(), &|_, _| {}).is_err());
+        assert!(!l.pending_dir("1.1.0").join("WorkTreeDev-Setup-1.1.0.exe").exists(), "a bad download isn't kept");
+        let exe = fetch_setup(&l, &m(&sha), &fetch::Opts::default(), &|_, _| {}).unwrap();
+        assert_eq!(std::fs::read_to_string(&exe).unwrap(), "setup");
+        std::fs::remove_file(&src).unwrap();
+        assert_eq!(fetch_setup(&l, &m(&sha), &fetch::Opts::default(), &|_, _| {}).unwrap(), exe, "a verified one is reused");
+        std::fs::remove_dir_all(&t).ok();
     }
 
     #[test]

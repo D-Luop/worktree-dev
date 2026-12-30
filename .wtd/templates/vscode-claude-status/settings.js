@@ -12,6 +12,13 @@ const { Logins } = require('./login.js');
 const layerArgs = (m) => (m.repo ? ['--repo', m.repo] : []).concat(m.platform ? ['--platform', m.platform] : []);
 const layerName = (m) => (m.repo ? 'every ' + m.repo + ' worktree' : 'every worktree') + (m.platform ? ' on ' + m.platform : '');
 
+// a command's answer: its last line, or the whole output when that's one spread-out document
+function lastJson(out) {
+  const t = out.trim();
+  for (const s of [t.split('\n').pop() || 'null', t]) { try { return JSON.parse(s); } catch {} }
+  return null;
+}
+
 // run `wtd <args…>`, streaming each output line to onLine; resolves with its last JSON line (or null)
 function wtdStream(exe, args, onLine) {
   return new Promise((resolve, reject) => {
@@ -27,8 +34,7 @@ function wtdStream(exe, args, onLine) {
     p.on('error', reject);
     p.on('close', (code) => {
       if (code !== 0) return reject(new Error((err.trim().split('\n').pop() || 'wtd ' + args.join(' ') + ' failed').replace(/^wtd \S+: /, '')));
-      const last = out.trim().split('\n').pop() || 'null';
-      try { resolve(JSON.parse(last)); } catch { resolve(null); }
+      resolve(lastJson(out));
     });
   });
 }
@@ -251,6 +257,7 @@ class SettingsPanel {
       // --- updates ---
       case 'updConfig': return run(['update', 'config', m.flag, m.value]);
       case 'updCheck': return run(['update']);
+      case 'updSetup': return run(['update', 'setup'], (line) => { if (/^\d+%$/.test(line)) this.post({ type: 'setup', pct: line }); });
       case 'updApply': this.d.restartToUpdate(); return;
     }
   }
@@ -778,6 +785,18 @@ function settingsHtml() {
     const v=esc(u.version||'?');
     if(u.mode==='dev') return '<div class="card"><div class="hd"><div class="ico">'+ico('beaker')+'</div><div class="main"><div class="name">Dev build '+v+'</div>'
       + '<div class="sub">This is a source checkout, so automatic updates are off. Update it with git and <span class="mono">install.sh</span>.</div></div></div></div>';
+    const channels=opt=>'<div class="row"><label class="k">Channel</label><div class="v"><select data-act="updChannel">'+opt((u.settings||{}).channel,[['stable','Stable'],['beta','Beta (prereleases)']])+'</select></div></div>';
+    const opt=(cur,list)=>list.map(([k,l])=>'<option value="'+k+'"'+(cur===k?' selected':'')+'>'+l+'</option>').join('');
+    if(u.mode==='side'){
+      const b=busy('upd'), n=u.hosted_sessions||0;
+      return '<div class="card"><div class="hd"><div class="ico">'+ico('cloud-download')+'</div><div class="main"><div class="name">WorkTreeDev '+v+'<span class="chip">side by side</span></div>'
+        + '<div class="sub">'+(b?(ui.setupPct?'Downloading Setup — '+esc(ui.setupPct):'Checking…'):u.error?'Last check failed: '+esc(u.error):u.latest?esc(u.latest)+' is available':u.last_check?'Up to date · checked '+new Date(u.last_check*1000).toLocaleString():'Not checked yet')+'</div></div><div class="acts">'
+        + (u.latest?'<button class="primary" data-act="updSetup"'+(b?' disabled':'')+'>'+ico(b?'loading':'cloud-download',b?'spin':'')+'Update…</button>':'')
+        + '<button class="secondary" data-act="updCheck"'+(b?' disabled':'')+'>'+ico('refresh')+'Check now</button></div></div><div class="body">'
+        + (ui.results.upd?'<div class="note '+(ui.results.upd.ok?'ok':'err')+'">'+ico(ui.results.upd.ok?'pass':'error')+'<div>'+ui.results.upd.html+'</div></div>':'')
+        + '<div class="help" style="margin:0 0 10px">Update downloads the new Setup and opens it, with this install’s choices filled in.'+(n?' '+n+' live session'+(n===1?'':'s')+' in the daemon will be interrupted.':'')+'</div>'
+        + channels(opt)+'</div></div>';
+    }
     const s=u.settings||{}, p=u.progress, pct=p&&p.total?Math.floor(p.done*100/p.total):null;
     const state = u.phase==='applying' ? 'Updating to '+esc(u.staged||u.latest||'')+'…'
       : u.staged ? esc(u.staged)+' is ready to install'+(u.hosted_sessions?' — '+u.hosted_sessions+' live session'+(u.hosted_sessions===1?'':'s')+' in the daemon would end':'')
@@ -785,14 +804,13 @@ function settingsHtml() {
       : u.phase==='checking' ? 'Checking…'
       : u.error ? 'Last check failed: '+esc(u.error)
       : 'Up to date'+(u.last_check?' · checked '+new Date(u.last_check*1000).toLocaleString():'');
-    const opt=(cur,list)=>list.map(([k,l])=>'<option value="'+k+'"'+(cur===k?' selected':'')+'>'+l+'</option>').join('');
     return '<div class="card"><div class="hd"><div class="ico">'+ico('cloud-download')+'</div><div class="main"><div class="name">WorkTreeDev '+v+'</div>'
       + '<div class="sub">'+state+'</div></div><div class="acts">'
       + (u.staged&&u.phase!=='applying'?'<button class="primary" data-act="updApply">'+ico('debug-restart')+'Restart to update</button>':'')
       + '<button class="secondary" data-act="updCheck"'+(u.phase==='checking'||u.phase==='downloading'?' disabled':'')+'>'+ico('refresh')+'Check now</button></div></div>'
       + '<div class="body"><label class="toggle"><input type="checkbox" data-act="updAuto"'+(s.auto!==false?' checked':'')+'> Update automatically</label>'
       + '<div class="help">Checks every 6 hours, downloads in the background, and installs when no agent session is running in the daemon (or at the next sign-in). The previous version is kept and restored if the new one doesn’t start.</div>'
-      + '<div class="row"><label class="k">Channel</label><div class="v"><select data-act="updChannel">'+opt(s.channel,[['stable','Stable'],['beta','Beta (prereleases)']])+'</select></div></div>'
+      + channels(opt)
       + '<div class="row"><label class="k">While sessions are live</label><div class="v"><select data-act="updLive">'
       + opt(s.restartWithLiveSessions,[['never','Wait until they end'],['ask','Ask me (Restart to update)'],['auto','Restart anyway']])+'</select></div></div>'
       + ((u.failed||[]).length?'<div class="help">Skipped (failed to start, rolled back): '+u.failed.map(esc).join(', ')+'</div>':'')
@@ -914,6 +932,7 @@ function settingsHtml() {
     else if(a==='reload') send({op:'reload'});
     else if(a==='daemon') send({op:'daemonToggle', want:b.dataset.v==='1'});
     else if(a==='traySpawn') send({op:'traySpawn'});
+    else if((a==='updCheck'&&D.update&&D.update.mode==='side')||a==='updSetup'){ ui.busy.upd=true; ui.setupPct=''; delete ui.results.upd; render(); send({op:a, key:'upd'}); }
     else if(a==='updCheck') send({op:'updCheck'});
     else if(a==='updApply') send({op:'updApply'});
     else if(a==='reposDirPick') send({op:'reposDirPick'});
@@ -953,11 +972,13 @@ function settingsHtml() {
       render();
       if(first||m.error){ const i=document.getElementById('loginCode:'+m.key); if(i) i.focus(); }
     }
+    else if(m.type==='setup'){ ui.setupPct=m.pct; render(); }
     else if(m.type==='log'){ (ui.logs[m.key]=ui.logs[m.key]||[]).push(m.line); if(ui.logs[m.key].length>200) ui.logs[m.key].shift();
       render(); }
     else if(m.type==='done'){
       const k=m.key;
-      if(m.op==='repoAdd'){ ui.busy[k]=false; ui.results[k]=m.ok?{ok:true,html:'Added. Start a session on it from New Session.'}:(m.cancelled?null:{ok:false,html:esc(m.error)}); if(m.ok){ ui.forms['repo:+']={}; } }
+      if(k==='upd'){ ui.busy.upd=false; ui.results.upd=!m.ok?{ok:false,html:esc(m.error)}:m.result&&m.result.started?{ok:true,html:'Setup for '+esc(m.result.started)+' is open. Follow it, then reload this window.'}:null; }
+      else if(m.op==='repoAdd'){ ui.busy[k]=false; ui.results[k]=m.ok?{ok:true,html:'Added. Start a session on it from New Session.'}:(m.cancelled?null:{ok:false,html:esc(m.error)}); if(m.ok){ ui.forms['repo:+']={}; } }
       else if(m.op==='repoFetch'){ ui.busy[k]=false; if(m.ok) setTimeout(()=>{ delete ui.logs[k]; render(); }, 4000); else (ui.logs[k]=ui.logs[k]||[]).push('✗ '+m.error); }
       else if(m.op==='repoSetGithub'){
         ui.busy[k+':save']=false;
@@ -992,4 +1013,4 @@ function settingsHtml() {
 </script></body></html>`.replace('__IDENTITIES__', () => identities.pageScript());
 }
 
-module.exports = { SettingsPanel, settingsHtml, wtdStream };
+module.exports = { SettingsPanel, settingsHtml, wtdStream, lastJson };

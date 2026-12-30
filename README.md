@@ -57,7 +57,7 @@ commands are in `~/wtd-next/.wtd/commands`. To remove it, run `wtd/target/releas
 adding `--keep-data` to keep its repos and worktrees.
 
 On Windows, choose *Side by side* in Setup; the default is a main install, which replaces another worktree-dev.
-It doesn't update itself: run a newer Setup.
+It doesn't update itself: Settings → Updates finds a newer Setup and opens it.
 
 The command names are the same on both: `agent`, `archive`, `review`, `ask`, `account`, `ref`, and
 so on. On Windows each one is a `wtd.exe` subcommand (`wtd agent …`), with `~/.local/bin` shims so
