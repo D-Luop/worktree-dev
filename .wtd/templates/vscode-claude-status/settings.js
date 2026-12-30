@@ -360,7 +360,7 @@ function settingsHtml() {
   const vsc = acquireVsCodeApi();
   window.addEventListener('error', e => { try{ vsc.postMessage({op:'jsError', msg:String(e.message||e)}); }catch(_){} });
   let D = null;                       // last data payload
-  const ui = { open:{}, addMode:'clone', logs:{}, busy:{}, results:{}, forms:{}, fields:{}, logins:{}, loginPlace:(vsc.getState()||{}).loginPlace||'default' };
+  const ui = { open:{}, addMode:'clone', logs:{}, busy:{}, results:{}, forms:{}, fields:{}, logins:{}, filter:{}, loginPlace:(vsc.getState()||{}).loginPlace||'default' };
   const esc = s => String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
   const ico = (n,x) => '<i class="codicon codicon-'+n+(x?' '+x:'')+'"></i>';
   const send = m => vsc.postMessage(m);
@@ -373,6 +373,18 @@ function settingsHtml() {
     if(!s) return (r.github_detected?'GitHub '+r.github_detected+' · ':'')+'no issue source';
     if(s.kind==='repo') return 'Issues from '+s.repo;
     return 'Project #'+s.number+' ('+s.owner+')'+(s.offer&&s.offer.length?' · '+s.offer.join(', '):'');
+  }
+  // Repos worth seeing at a glance; the rest fold into one row, with a filter once opened
+  function foldRepos(id, repos, keep, show, card){
+    const main=[], rest=[]; const k='fold:'+id, open=!!ui.open[k];
+    // an expanded card stays in view when the row folds, and where it is while it's open
+    repos.forEach(r=>(keep(r)||(!open&&card&&ui.open[card+r.slug])?main:rest).push(r));
+    if(rest.length<4) return repos.map(show).join('');
+    const q=(ui.filter[id]||'').trim().toLowerCase(), hits=rest.filter(r=>r.slug.toLowerCase().includes(q));
+    return main.map(show).join('')
+      +'<div style="display:flex;gap:10px;align-items:center;margin:8px 0;min-height:30px"><a data-act="toggle" data-k="'+k+'">'+ico(open?'chevron-down':'chevron-right')+' '+rest.length+(main.length?' more':'')+' repos</a>'
+      +(open?'<input type="text" id="filter:'+id+'" data-filter="'+id+'" value="'+esc(ui.filter[id]||'')+'" placeholder="Filter by name" style="max-width:240px">':'')+'</div>'
+      +(open?(hits.map(show).join('')||'<div class="empty">No repo matches.</div>'):'');
   }
   function repoCard(r){
     const k='repo:'+r.slug, open=!!ui.open[k];
@@ -503,15 +515,16 @@ function settingsHtml() {
       + (def.enabled?'<span class="chip ok">on</span>':'<span class="chip">off</span>')+'</div><div class="sub">'+esc(grSummary(def))+'</div></div>'
       + '<div class="acts"><button class="icon" data-act="toggle" data-k="'+dk+'">'+ico(ui.open[dk]?'chevron-up':'chevron-down')+'</button></div></div>'
       + (ui.open[dk]?'<div class="body">'+grBody(dk,'*')+'</div>':'')+'</div>';
-    for(const r of (Array.isArray(D.repos)?D.repos:[])){
+    const card=r=>{
       const g=r.guardrails||{}, k='gr:'+r.slug, own=g.source==='repo';
       grForm(k, g);
-      h+='<div class="card"><div class="hd"><div class="ico">'+ico('repo')+'</div><div class="main"><div class="name">'+esc(r.slug)
+      return '<div class="card"><div class="hd"><div class="ico">'+ico('repo')+'</div><div class="main"><div class="name">'+esc(r.slug)
         + (own?'<span class="chip role">own rules</span>':'<span class="chip">defaults</span>')+(g.enabled?'<span class="chip ok">on</span>':'')+'</div>'
         + '<div class="sub">'+esc(grSummary(g))+'</div></div>'
         + '<div class="acts"><button class="icon" title="'+(own?'Edit':'Give it its own rules')+'" data-act="toggle" data-k="'+k+'">'+ico(ui.open[k]?'chevron-up':'chevron-down')+'</button></div></div>'
         + (ui.open[k]?'<div class="body">'+(own?'':'<div class="help" style="margin:0 0 10px">Saving here gives '+esc(r.slug)+' its own rules instead of the defaults.</div>')+grBody(k,r.slug)+'</div>':'')+'</div>';
-    }
+    };
+    h+=foldRepos('guardrails', Array.isArray(D.repos)?D.repos:[], r=>(r.guardrails||{}).source==='repo'||r.worktrees, card, 'gr:');
     return h;
   }
 
@@ -694,8 +707,8 @@ function settingsHtml() {
       + '<div class="card"><div class="hd"><div class="ico">'+ico('settings')+'</div><div class="main"><div class="name">Defaults for new worktrees</div>'
       + '<div class="sub">New Session preselects: the repo’s default, else the global default, else '+HOST(D)+'. An existing worktree keeps its platform.</div></div></div><div class="body">'
       + '<div class="row"><label class="k">Global default</label><div class="v"><select data-act="platformSet">'+platformOptions(global)+'</select></div></div>'
-      + repos.map(r=>'<div class="row"><label class="k mono">'+esc(r.slug)+'</label><div class="v"><select data-act="platformSet" data-repo="'+esc(r.slug)+'">'
-          + platformOptions(own[r.slug]||'', ['', 'Global default ('+(/^(windows|linux)$/.test(global)?HOST(D):global)+')'])+'</select></div></div>').join('')
+      + foldRepos('platforms', repos, r=>own[r.slug]||r.worktrees, r=>'<div class="row"><label class="k mono">'+esc(r.slug)+'</label><div class="v"><select data-act="platformSet" data-repo="'+esc(r.slug)+'">'
+          + platformOptions(own[r.slug]||'', ['', 'Global default ('+(/^(windows|linux)$/.test(global)?HOST(D):global)+')'])+'</select></div></div>')
       + '</div></div>';
   }
 
@@ -791,10 +804,10 @@ function settingsHtml() {
     if(!D) return;
     const repos=Array.isArray(D.repos)?D.repos:[];
     const scroll=document.scrollingElement.scrollTop;
-    const focusId=document.activeElement&&document.activeElement.id;
+    const was=document.activeElement, focusId=was&&was.id, caret=was&&was.selectionStart;
     document.getElementById('main').innerHTML =
         section('repos','repo','Repositories','Each repo is cloned once; worktrees branch off it. Link a repo to GitHub to pick issues when starting a session.',
-          (D.repos&&D.repos.error?'<div class="note err">'+esc(D.repos.error)+'</div>':'')+reposDirCard()+(repos.length?repos.map(repoCard).join(''):'<div class="empty">No repositories yet.</div>')+addRepoCard())
+          (D.repos&&D.repos.error?'<div class="note err">'+esc(D.repos.error)+'</div>':'')+reposDirCard()+(repos.length?foldRepos('repos', repos, r=>r.kind!=='folder'||r.worktrees||r.archived||r.base||(r.github&&r.github.issueSource), repoCard, 'repo:'):'<div class="empty">No repositories yet.</div>')+addRepoCard())
       + section('identities','person','Identities','Keep git identities apart, e.g. personal and work: commits and pushes that would mix them are refused, and each session gets its owner’s email and logins. Off until you add one.', identitiesHtml())
       + section('guardrails','shield','PR guardrails','Checks a worktree must pass before it can be marked PR-ready (<span class="mono">agent pr</span> / <span class="mono">/pr</span>), and branches nothing may push. Enforced by wtd and a git pre-push hook — not just instructions to the agent.', guardrailsSection())
       + section('custom','extensions','Customizations','Presets for Claude and Codex (skills, subagents, commands, rules, tools, CLAUDE.md / AGENTS.md and hooks) for every worktree, one repo’s, or one platform’s. Kept in <span class="mono">.wtd/custom</span> (yours, not in git) and applied each time a session opens.', customSection())
@@ -809,7 +822,7 @@ function settingsHtml() {
       + section('updates','cloud-download','Updates','', updatesSection());
     document.getElementById('navTray').hidden=HOST(D)==='Linux';
     document.scrollingElement.scrollTop=scroll;
-    if(focusId){ const el=document.getElementById(focusId); if(el){ el.focus(); if(el.setSelectionRange) el.setSelectionRange(el.value.length, el.value.length); } }
+    if(focusId){ const el=document.getElementById(focusId); if(el){ el.focus(); if(el.setSelectionRange) el.setSelectionRange(caret==null?el.value.length:caret, caret==null?el.value.length:caret); } }
     spy();
   }
 
@@ -819,6 +832,7 @@ function settingsHtml() {
     const t=e.target;
     if(t.id==='addUrl'){ const f=ui.forms['repo:+']; f.url=t.value; const m=t.value.match(/([^\\/:]+?)(\\.git)?\\/?$/); if(m&&!f.slugTouched){ f.slug=m[1].toLowerCase().replace(/[^a-z0-9_-]/g,'-'); const s=document.getElementById('addSlug'); if(s) s.value=f.slug; } return; }
     if(t.id==='addSlug'){ ui.forms['repo:+'].slug=t.value; ui.forms['repo:+'].slugTouched=true; return; }
+    if(t.dataset.filter){ ui.filter[t.dataset.filter]=t.value; render(); return; }
     if(t.dataset.login){ const s=ui.logins[t.dataset.login]; if(s) s.input=t.value; return; }
     if(t.id==='acctName'){ ui.forms['acct:+'].name=t.value; return; }
     if(t.dataset.gr){ const f=ui.forms[t.dataset.k]; if(f) f[t.dataset.gr]=t.type==='checkbox'?t.checked:t.value; if(t.type==='checkbox') render(); return; }

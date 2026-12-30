@@ -43,7 +43,7 @@ async function onMsg(panel, m, confirmRm) {
 
 // Runs in the page. Uses the page's esc, ico, send and render; keeps its own state and handles its own events.
 function page(esc, ico, send, render, accounts) {
-  const st = { ids: [], strict: false, rows: null, open: null, form: null, error: '', found: null, checking: false };
+  const st = { ids: [], strict: false, rows: null, open: null, form: null, error: '', found: null, checking: false, all: false };
   const field = (k, label, help, ph) => '<div class="row"><label class="k">' + label + '</label><div class="v"><input type="text" id="id-' + k + '" data-idf="' + k + '" value="' + esc(st.form[k] || '') + '" placeholder="' + esc(ph) + '">'
     + (help ? '<div class="help">' + help + '</div>' : '') + '</div></div>';
   function form(isNew) {
@@ -71,15 +71,19 @@ function page(esc, ico, send, render, accounts) {
     if (!st.ids.length) return '';
     const c = st.rows, td = (x) => '<td style="padding:4px 12px 4px 0;vertical-align:top">' + x + '</td>';
     const again = ' <a data-id="check">' + ico(st.checking ? 'loading' : 'refresh', st.checking ? 'spin' : '') + ' Check again</a>';
-    let h = '<h3>Where every repo stands' + again + '</h3>';
+    const title = '<h3>Where every repo stands' + again + '</h3>';
+    let h = title;
     if (!c) return h + '<div class="muted">Checking…</div>';
     if (c.error) return h + '<div class="note err">' + ico('error') + '<div>' + esc(c.error) + '</div></div>';
     h += '<div style="overflow-x:auto"><table style="border-collapse:collapse;font-size:12px"><tr class="muted">' + ['Repo', 'Owner', 'Identity', 'Commits as', 'gh login', 'Claude', 'Guarded'].map(td).join('') + '</tr>';
-    for (const r of c.rows || []) {
+    const rows = c.rows || [], bad = rows.filter((r) => (r.problems || []).length), fine = rows.length - bad.length, fold = fine > 3;
+    for (const r of fold && !st.all ? bad : bad.concat(rows.filter((r) => !(r.problems || []).length))) {
       h += '<tr>' + [ico((r.problems || []).length ? 'warning' : 'pass') + ' ' + esc(r.id), esc(r.owner), esc(r.identity || '–'), esc(r.email), esc(r.gh), esc(r.claude), esc(r.guarded)].map(td).join('') + '</tr>'
         + (r.problems || []).map((p) => '<tr><td colspan="7" style="padding:0 0 6px 20px"><span class="muted">' + esc(p) + '</span></td></tr>').join('');
     }
-    return h + '</table></div>';
+    if (fold && !st.all && !bad.length) h = title;
+    else h += '</table></div>';
+    return h + (fold ? '<div style="margin:8px 0"><a data-id="all">' + ico(st.all ? 'chevron-down' : 'chevron-right') + ' ' + fine + ' repos with nothing to fix</a></div>' : '');
   }
   function found() {
     const f = st.found; if (!f) return '';
@@ -102,6 +106,7 @@ function page(esc, ico, send, render, accounts) {
     if (a === 'add') { st.open = '+'; st.form = {}; }
     else if (a === 'edit') { const i = st.ids.find((x) => x.name === n); st.open = st.open === n ? null : n; st.form = Object.assign({}, i, { owners: (i.owners || []).join(', ') }); }
     else if (a === 'cancel') st.open = null;
+    else if (a === 'all') st.all = !st.all;
     else if (a === 'rm') return send({ op: 'identity', what: 'rm', name: n });
     else if (a === 'save') return send({ op: 'identity', what: 'set', form: st.form });
     else if (a === 'check') { st.checking = true; send({ op: 'identity', what: 'check' }); }
