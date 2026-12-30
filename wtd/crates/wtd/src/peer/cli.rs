@@ -1,5 +1,5 @@
 //! `wtd peer ls | detect | add <name> [-- command…] | rm <name> | test <name> | retry [<name>] |
-//! restart <name> | update <name> | accounts <name> | run <name> -- <wtd command…>`. A table for a person, JSON otherwise (the Settings page).
+//! on <distro> | off <name> | restart <name> | update <name> | accounts <name> | run <name> -- <wtd command…>`. A table for a person, JSON otherwise (the Settings page).
 
 use std::io::{IsTerminal, Read, Write};
 use std::path::Path;
@@ -16,7 +16,7 @@ use crate::client::Client;
 use crate::settings::{load_config, out, update_config};
 use crate::{paths, platforms, sys};
 
-const USAGE: &str = "usage: wtd peer ls | detect | add <name> [-- <command…>] | rm <name> | test <name> | retry [<name>] | restart <name> | update <name> | accounts <name> | run <name> -- <wtd command…>";
+const USAGE: &str = "usage: wtd peer ls | detect | add <name> [-- <command…>] | rm <name> | test <name> | retry [<name>] | on <distro> | off <name> | restart <name> | update <name> | accounts <name> | run <name> -- <wtd command…>";
 /// Finding installs may boot a distro.
 const LOOK_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -48,6 +48,27 @@ pub fn main(args: &[String]) -> Result<i32> {
             edit(&dev, |l| l.retain(|p| p["name"] != *name))?;
             retry(None);
             if human { println!("removed {name}; nothing on its side changed"); Ok(0) } else { out(json!({ "removed": name })) }
+        }
+        ["on", distro] => {
+            let (name, command, installed) = turn_on(&dev, distro)?;
+            if super::load(&dev)?.iter().any(|p| p.name == name) {
+                retry(Some(&name));
+                if human { println!("{name} is already on"); return Ok(0) }
+                return out(json!({ "name": name, "ok": true }));
+            }
+            if installed {
+                println!("installed in {distro}"); // Settings reads the last line
+            }
+            add(&dev, &name, command, human)
+        }
+        ["off", name] => {
+            let p = super::find(&dev, name)?;
+            // first forget it, or the daemon here would start it again
+            edit(&dev, |l| l.retain(|p| p["name"] != *name))?;
+            retry(None);
+            std::thread::sleep(Duration::from_millis(500));
+            super::both::stop_one(&dev, &p).with_context(|| format!("{name} is off here, but its daemon didn't stop"))?;
+            if human { println!("{name} is off; its files and worktrees are still there"); Ok(0) } else { out(json!({ "off": name })) }
         }
         ["test", name] => {
             let r = test(&dev, &super::find(&dev, name)?);
@@ -92,7 +113,8 @@ pub fn main(args: &[String]) -> Result<i32> {
 /// Its own `daemon restart`, run from here, would miss the login PATH its sessions need. So end it the way
 /// a restart does, and have the bridge start it again, which resumes the sessions it hosted.
 pub(super) fn restart(dev: &Path, peer: &Peer) -> Result<()> {
-    if peer.command.last().map(String::as_str) != Some("--start") {
+    super::may_start();
+    if !peer.starts() {
         bail!("{} can't be started from here (its command doesn't end in `bridge --start`); restart it on its side", peer.name);
     }
     let pid = |h: &Value| h["pid"].as_u64();
@@ -272,14 +294,57 @@ fn on_windows(users: &Path) -> Vec<(String, Vec<String>)> {
 const LOOK_SH: &str = r#"for d in "$HOME/.local/share/worktree-dev/current" "$(cat "$HOME/.config/wtd/dev-root" 2>/dev/null)/.wtd" "$HOME"/*/.wtd "$HOME"/*/*/.wtd; do
   [ -x "$d/bin/wtd" ] && printf '%s\t%s\n' "$d/bin/wtd" "$(cat "$d/isolated" 2>/dev/null)"
 done
+echo wtd-looked
 exit 0
 "#;
+const LOOKED: &str = "wtd-looked";
 
 fn in_distro(distro: &str) -> Vec<(String, Vec<String>)> {
-    let mut c = Command::new("wsl.exe");
-    // the script goes in on stdin, so wsl.exe's own quoting rules never see it
-    c.args(["-d", distro, "--exec", "sh", "-s"]);
-    parse_look(distro, &output_with(c, LOOK_SH, LOOK_TIMEOUT).unwrap_or_default())
+    look(distro).unwrap_or_default()
+}
+
+/// An error when the distro couldn't be asked, which isn't the same as having none.
+fn look(distro: &str) -> Result<Vec<(String, Vec<String>)>> {
+    let mut said = String::new();
+    for _ in 0..2 {
+        let mut c = Command::new("wsl.exe");
+        // the script goes in on stdin, so wsl.exe's own quoting rules never see it
+        c.args(["-d", distro, "--exec", "sh", "-s"]);
+        said = output_with(c, LOOK_SH, LOOK_TIMEOUT).unwrap_or_else(|e| format!("{e:#}"));
+        if said.lines().any(|l| l.trim() == LOOKED) {
+            return Ok(parse_look(distro, &said));
+        }
+    }
+    bail!("{distro} didn't answer: {}", said.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// The install in `distro` that is this one's WSL part: one we have, one that is there (side by side like
+/// ours, if there is a choice), or a new one. → its name, command, and whether it was installed now
+fn turn_on(dev: &Path, distro: &str) -> Result<(String, Vec<String>, bool)> {
+    let have = super::load(dev)?;
+    if let Some(p) = have.iter().find(|p| p.wsl_distro().is_some_and(|d| d.eq_ignore_ascii_case(distro))) {
+        return Ok((p.name.clone(), p.command.clone(), false));
+    }
+    let pick = |mut l: Vec<(String, Vec<String>)>| {
+        let like_ours = peer_name(distro, &crate::isolated::name(dev).unwrap_or_default());
+        l.sort_by_key(|(n, _)| *n != like_ours);
+        l.into_iter().next()
+    };
+    let (found, installed) = match pick(look(distro)?) {
+        Some(f) => (f, false),
+        None => {
+            super::update::install(distro)?;
+            (pick(look(distro)?).context("installed, but it can't be found there")?, true)
+        }
+    };
+    let mut name = found.0.clone();
+    for n in 2.. {
+        if !have.iter().any(|p| p.name == name) {
+            break;
+        }
+        name = format!("{}-{n}", found.0);
+    }
+    Ok((name, found.1, installed))
 }
 
 fn parse_look(distro: &str, text: &str) -> Vec<(String, Vec<String>)> {

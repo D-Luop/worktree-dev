@@ -42,4 +42,6 @@ assert.match(p.badge(Object.assign({ unreachable: true }, wsl)).tip, /Not connec
   assert.deepStrictEqual(p.onePerDistro([win, ub, Object.assign({}, peer, { ok: false })]).map((x) => x.id), ['windows', 'wsl:Ubuntu', 'peer:ubuntu-next']);
   assert.strictEqual(p.onePerDistro([win, Object.assign({}, peer, { platform: 'linux' })])[1].direct, null);
 }
+assert.ok(p.follows({ command: ['C:\\Windows\\System32\\wsl.exe', '-d', 'U', '--exec', '/x/wtd', 'bridge', '--start'] }));
+assert.ok(!p.follows({ command: ['/mnt/c/x/wtd.exe', 'bridge', '--start'] }) && !p.follows({}));
 console.log('peers: ok');

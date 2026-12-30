@@ -151,6 +151,13 @@ class SettingsPanel {
       // --- peers ---
       case 'peerDetect': return run(['peer', 'detect'], null, false);
       case 'peerAdd': return run(['peer', 'add', m.name, '--'].concat(m.command));
+      case 'peerOn': return run(['peer', 'on', m.name], null);
+      case 'peerOff': {
+        const n = [...((this.d.daemon && this.d.daemon.wts) || new Map()).values()].filter((w) => w.peer === m.name && w.hosted).length;
+        const ok = await vscode.window.showWarningMessage('Turn off WSL (' + m.name + ')?', { modal: true,
+          detail: 'Its worktrees leave this list and its daemon stops. ' + (n ? n + ' agent session' + (n === 1 ? '' : 's') + ' running there will end. ' : '') + 'Nothing is deleted: turn it on again to get them back.' }, 'Turn off');
+        return ok ? run(['peer', 'off', m.name]) : done(false, { cancelled: true });
+      }
       case 'peerRm': return run(['peer', 'rm', m.name]);
       case 'peerRetry': return run(['peer', 'retry', m.name], null, false);
 
@@ -386,7 +393,7 @@ function settingsHtml() {
     <a data-to="guardrails"><i class="codicon codicon-shield"></i>PR guardrails</a>
     <a data-to="custom"><i class="codicon codicon-extensions"></i>Customizations</a>
     <a data-to="platforms"><i class="codicon codicon-vm"></i>Platforms</a>
-    <a data-to="peers"><i class="codicon codicon-remote"></i>Other side</a>
+    <a data-to="peers"><i class="codicon codicon-remote"></i><span id="navPeers">Other side</span></a>
     <a data-to="github"><i class="codicon codicon-github"></i>GitHub</a>
     <a data-to="terminals"><i class="codicon codicon-terminal"></i>Terminals</a>
     <a data-to="automation"><i class="codicon codicon-zap"></i>Automation</a>
@@ -761,6 +768,23 @@ function settingsHtml() {
       + (p.state==='connected'?'':'<button class="secondary" data-act="peerRetry" data-n="'+esc(p.name)+'">'+ico('plug')+'Connect</button>')
       + '<button class="icon danger" title="Remove" data-act="peerRm" data-n="'+esc(p.name)+'"'+dis+'>'+ico('trash')+'</button></div></div></div>'; };
     const found=(ui.peersFound||[]).filter(f=>!f.added&&!l.some(p=>p.name===f.name));
+    // from Windows, WSL is a part of this install: a switch per distro
+    const inWsl=p=>{ const c=p.command||[], i=c.indexOf('-d'); return /(^|[\\\\/])wsl(\\.exe)?$/i.test(c[0]||'')&&i>0?c[i+1]:''; };
+    if(HOST(D)==='Windows'){
+      const names=(Array.isArray(D.platforms)?D.platforms:[]).filter(p=>p.kind==='wsl').map(p=>p.distro);
+      for(const p of l) if(inWsl(p)&&!names.includes(inWsl(p))) names.push(inWsl(p));
+      const others=l.filter(p=>!inWsl(p));
+      const row=n=>{ const on=l.filter(p=>inWsl(p)===n), p=on[0], s=p&&(STATE[p.state]||STATE.offline), wait=b&&ui.peerWait===n;
+        return '<div class="card"><div class="hd"><div class="ico">'+ico('terminal-linux')+'</div><div class="main"><div class="name">'+esc(n)
+          + (wait?'<span class="chip">'+ico('loading','spin')+'working… this can take a minute</span>':p?'<span class="chip '+s[0]+'">'+ico(s[1],p.state==='connecting'?'spin':'')+(p.state==='connected'?'on':s[2])+'</span>':'<span class="chip">off</span>')
+          + (p&&p.state==='connected'?'<span class="chip">'+p.worktrees+' worktree'+(p.worktrees===1?'':'s')+'</span>':'')+'</div>'
+          + '<div class="sub">'+(p?(p.detail?esc(p.detail):'<span class="mono">'+esc(p.dev_root||'')+'</span>'+(p.version?' · '+esc(p.version):'')):'Turn it on to run sessions in it. WorkTreeDev is installed there if it isn’t yet, in <span class="mono">~/worktree-dev</span>.')+'</div></div><div class="acts">'
+          + (p&&p.state!=='connected'?'<button class="secondary" data-act="peerRetry" data-n="'+esc(p.name)+'">'+ico('plug')+'Connect</button>':'')
+          + (p?'<button class="secondary" data-act="peerOff" data-n="'+esc(p.name)+'" data-d="'+esc(n)+'"'+dis+'>Turn off</button>':'<button class="primary" data-act="peerOn" data-n="'+esc(n)+'" data-d="'+esc(n)+'"'+dis+'>Turn on</button>')+'</div></div></div>'; };
+      return (names.map(row).join('')||'<div class="empty">No WSL distro found.</div>')+others.map(card).join('')
+        + (res?'<div class="note '+(res.ok?'ok':'err')+'"><div>'+res.html+'</div></div>':'')
+        + '<div class="help">It starts, stops, restarts and updates with the daemon here, and uses your customizations. It has its own repositories and sign-ins.</div>';
+    }
     return l.map(card).join('')
       + found.map((f,i)=>'<div class="card"><div class="hd"><div class="ico">'+ico('search')+'</div><div class="main"><div class="name">'+esc(f.name)+'<span class="chip">found</span></div><div class="sub mono">'+esc(f.command.join(' '))+'</div></div><div class="acts"><button class="primary" data-act="peerAdd" data-i="'+i+'"'+dis+'>'+ico('add')+'Add</button></div></div></div>').join('')
       + (res?'<div class="note '+(res.ok?'ok':'err')+'"><div>'+res.html+'</div></div>':'')
@@ -788,7 +812,7 @@ function settingsHtml() {
     if(!d.installed) return '<div class="note warn">'+ico('warning')+'<div>wtd isn’t installed — run the WorkTreeDev installer, or <span class="mono">install.sh</span> from a checkout (needs Rust).</div></div>';
     return '<div class="card"><div class="hd"><div class="ico">'+ico('server-process')+'</div><div class="main"><div class="name">Daemon'
       + (d.running?'<span class="chip ok">'+ico('circle-filled')+'running</span>':'<span class="chip">'+ico('circle-outline')+'stopped</span>')+'</div>'
-      + '<div class="sub">Live status, git state, usage and metrics. It never starts by itself. Stopping it ends the sessions it hosts; they resume when you reopen them.</div></div><div class="acts">'
+      + '<div class="sub">Live status, git state, usage and metrics. It never starts by itself. Stopping it ends the sessions it hosts; they resume when you reopen them.'+(HOST(D)==='Windows'&&(D.peers||[]).length?' WSL starts and stops with it.':'')+'</div></div><div class="acts">'
       + (d.running?'<button class="secondary" data-act="daemon" data-v="0">'+ico('debug-stop')+'Stop</button>':'<button class="primary" data-act="daemon" data-v="1">'+ico('play')+'Start</button>')
       + restartAllBtn()+'</div></div></div>'
       + (HOST(D)==='Linux'?'':'<div class="card"><div class="hd"><div class="ico">'+ico('pulse')+'</div><div class="main"><div class="name">Tray icon</div>'
@@ -888,13 +912,15 @@ function settingsHtml() {
       + section('defaults','settings','Defaults','Which login each kind of work uses unless you choose otherwise.', defaultsSection())
       + section('migrate','history','Migrate','Bring over the worktrees and history of another install on this machine.', migrateSection())
       + section('platforms','vm','Platforms','Run a worktree on Windows or inside a WSL distro (its own clone in the distro’s filesystem). Pick per session in New Session; set the defaults here.', platformsSection())
-      + section('peers','remote','Other side','A second WorkTreeDev on this machine (Windows from WSL, or a WSL distro from Windows), managed from here too.', peersSection())
+      + (HOST(D)==='Windows'?section('peers','terminal-linux','WSL','Run sessions inside a WSL distro, managed from here.', peersSection())
+      : section('peers','remote','Other side','A second WorkTreeDev on this machine (Windows from WSL), managed from here too.', peersSection()))
       + section('github','github','GitHub','Used to list issues and project items in New Session.', githubSection())
       + section('terminals','terminal','Terminals','The shell in VS Code’s bottom panel.', terminalsSection())
       + section('automation','zap','Automation','What the daemon does by itself while it runs.', automationSection())
       + section('daemon','server-process',HOST(D)==='Linux'?'Daemon':'Daemon & tray','', daemonSection())
       + section('updates','cloud-download','Updates','', updatesSection());
     document.getElementById('navTray').hidden=HOST(D)==='Linux';
+    document.getElementById('navPeers').textContent=HOST(D)==='Windows'?'WSL':'Other side';
     document.scrollingElement.scrollTop=scroll;
     if(focusId){ const el=document.getElementById(focusId); if(el){ el.focus(); if(el.setSelectionRange) el.setSelectionRange(caret==null?el.value.length:caret, caret==null?el.value.length:caret); } }
     spy();
@@ -998,6 +1024,7 @@ function settingsHtml() {
     else if(a==='reposDirClear') send({op:'reposDirClear'});
     else if(a==='migrateLink'||a==='migrateUnlink'||a==='migratePick'){ ui.busy.migrate=true; delete ui.results.migrate; render(); send({op:a, key:'migrate', dir:b.dataset.dir}); }
     else if(a==='peerRetry') send({op:'peerRetry', key:'peers', name:b.dataset.n});
+    else if(a==='peerOn'||a==='peerOff'){ ui.busy.peers=true; ui.peerWait=b.dataset.d; delete ui.results.peers; render(); send({op:a, key:'peers', name:b.dataset.n}); }
     else if(a==='peerDetect'||a==='peerRm'||a==='peerAdd'){ const f=a==='peerAdd'?(ui.peersFound||[]).filter(f=>!f.added&&!(D.peers||[]).some(p=>p.name===f.name))[+b.dataset.i]:{name:b.dataset.n};
       ui.busy.peers=true; delete ui.results.peers; render(); send({op:a, key:'peers', name:f.name, command:f.command}); }
     else if(a==='platformsRefresh') send({op:'platformsRefresh'});
@@ -1056,9 +1083,9 @@ function settingsHtml() {
       else if(m.op==='guardSave'){ ui.results[k]=m.ok?{ok:true,html:'Saved.'}:{ok:false,html:esc(m.error)}; if(m.ok) delete ui.forms[k]; }
       else if(m.op==='customApply'){ ui.busy[k]=false; }
       else if(k==='peers'){ if(m.op!=='peerRetry') ui.busy.peers=false;
-        if(!m.ok) ui.results.peers={ok:false,html:esc(m.error)};
+        if(!m.ok){ if(!m.cancelled) ui.results.peers={ok:false,html:esc(m.error)}; }
         else if(m.op==='peerDetect'){ ui.peersFound=m.result||[]; if(!ui.peersFound.some(f=>!f.added)) ui.results.peers={ok:true,html:ui.peersFound.length?'Nothing new found.':'None found. If it is installed somewhere else, add it in a terminal: <span class="mono">wtd peer add name -- path/to/wtd bridge --start</span>'}; }
-        else if(m.op==='peerAdd'&&m.result&&!m.result.ok) ui.results.peers={ok:false,html:'Added, but it doesn’t answer yet: '+esc(m.result.error)}; }
+        else if((m.op==='peerAdd'||m.op==='peerOn')&&m.result&&!m.result.ok) ui.results.peers={ok:false,html:'Added, but it doesn’t answer yet: '+esc(m.result.error)}; }
       else if(k==='migrate'){ ui.busy.migrate=false; const r=m.result||{}, miss=r.missing_repos||[];
         if(!m.ok) ui.results.migrate=m.cancelled?null:{ok:false,html:esc(m.error)};
         else ui.results.migrate={ok:true,html:m.op==='migrateUnlink'?'Undone. Its worktrees are untouched.':'Migrated '+r.active+' active and '+r.archived+' archived worktrees.'+(miss.length?' Add these repos before opening theirs: '+miss.map(esc).join(', ')+'.':'')}; }

@@ -6,9 +6,11 @@
 //!
 //! - `mod.rs`: the setting, and [`Wire`], a running bridge spoken to in JSON lines
 //! - `bridge.rs`: `wtd bridge`, the far end
+//! - `both.rs`: installs in WSL that start and stop with this one
 //! - `cli.rs`: `wtd peer …`, finding installs
 //! - `remote.rs`: commands on a peer's worktree (`wtd agent app@windows feat/x`), attaching
 
+pub mod both;
 pub mod bridge;
 pub mod cli;
 pub mod remote;
@@ -115,7 +117,39 @@ fn interop_socket() -> Option<String> {
     own.into_iter().chain(all.into_iter().map(|p| p.to_string_lossy().into_owned())).find(|p| UnixStream::connect(p).is_ok())
 }
 
+/// Starting a daemon there was asked for by itself, even if ours is stopped.
+static MAY_START: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn may_start() {
+    MAY_START.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 impl Peer {
+    /// The distro its command goes into, when that is `wsl.exe -d <distro> …`.
+    pub fn wsl_distro(&self) -> Option<&str> {
+        let exe = self.command.first()?.rsplit(['/', '\\']).next()?.to_ascii_lowercase();
+        if exe != "wsl.exe" && exe != "wsl" {
+            return None;
+        }
+        self.command.windows(2).find(|w| w[0] == "-d" || w[0] == "--distribution").map(|w| w[1].as_str())
+    }
+
+    /// Its command starts the daemon there when it isn't running.
+    pub fn starts(&self) -> bool {
+        self.command.last().is_some_and(|a| a == "--start")
+    }
+
+    /// `wsl.exe -d <distro>` boots a distro that is shut down. Retrying in the background mustn't, or
+    /// `wsl --shutdown` would never last; connecting because the user asked may.
+    pub fn asleep(&self) -> Option<String> {
+        if !cfg!(windows) {
+            return None;
+        }
+        let distro = self.wsl_distro()?;
+        let up = crate::wsl_backend::running_distros().iter().any(|r| r.eq_ignore_ascii_case(distro));
+        (!up).then(|| format!("{distro} isn't running; Connect starts it"))
+    }
+
     /// The configured command, exactly as written (a leading `~/` is the home folder).
     fn command(&self) -> Command {
         let exe = match (self.command[0].strip_prefix("~/"), paths::home_dir()) {
@@ -123,7 +157,9 @@ impl Peer {
             _ => self.command[0].clone().into(),
         };
         let mut c = Command::new(exe);
-        c.args(&self.command[1..]);
+        // it follows ours: stopped here means stopped there
+        let held = self.starts() && self.wsl_distro().is_some() && !MAY_START.load(std::sync::atomic::Ordering::Relaxed) && paths::dev_root().is_ok_and(|d| crate::daemon::stopped_by_user(&d));
+        c.args(&self.command[1..self.command.len() - usize::from(held)]);
         // these point at this install; the peer has its own
         for v in ["WTD_DEV", "WTD_PIPE", "WTD_PROGRAM_DIR", "WTD_DEV_SOURCE", "WTD_PEERS", "WTD_WORKTREE", "WTD_SESSION", "WTD_DETACH"] {
             c.env_remove(v);

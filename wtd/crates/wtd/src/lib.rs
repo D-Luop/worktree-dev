@@ -122,8 +122,9 @@ Worktrees & sessions (also on PATH as plain `agent`, `archive`, … via ~/.local
   wtd setup --migrate                move a checkout install's program files to the program dir
 
 Fleet & daemon
-  wtd daemon start|stop [--force]|status|run
-                                     control the background daemon (--force: also end hosted sessions)
+  wtd daemon start|stop [--force]|restart|status|run
+                                     control the background daemon (--force: also end hosted sessions), and with
+                                     it the installs connected in WSL (--here: only this one)
   wtd ls [--json]                    list worktrees (status, git, live session)
   wtd top [--json] [--watch] [--refresh-disk]
                                      CPU / memory / disk I/O per session (+ top processes), disk per worktree
@@ -158,6 +159,7 @@ Fleet & daemon
   wtd attach [<worktree>]            attach this terminal to a running hosted session
 
 The other side of WSL (docs/design/peers.md)
+  wtd peer on <distro> | off <name>  from Windows: run sessions in a WSL distro too (installs WorkTreeDev there if needed)
   wtd peer ls|detect|add|rm|test|retry …
                                      show and drive another WorkTreeDev's worktrees here, as <slug>@<peer>/<name>
   wtd bridge [--start]               this side's daemon on stdin/stdout: what a peer runs to reach it";

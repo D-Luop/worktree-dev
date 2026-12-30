@@ -32,7 +32,12 @@ wtd peer detect            # the other installs on this machine
 wtd peer add windows       # or the name `detect` gave
 ```
 
-Settings → *Other side* does the same. The other side's worktrees show up with a badge, as
+On Windows, Settings → *WSL* has a switch per distro instead (`wtd peer on <distro>`, `wtd peer off <name>`).
+Turning it on installs WorkTreeDev there if needed. From then on its daemon starts, stops, restarts and
+updates with the Windows one; `wtd daemon stop --here` leaves it running. Stopping it from inside WSL doesn't
+touch Windows.
+
+From WSL, Settings → *Other side* does the same as the commands above. The other side's worktrees show up with a badge, as
 `<slug>@<peer>/<name>` on the command line; *New Session* offers it as a platform, and
 `wtd agent <slug>@<peer> <name>` creates one there. Add each side on the other if both should see everything, or if
 agents should be able to answer each other. How it works, and what doesn't cross over:
@@ -369,8 +374,8 @@ On Windows: `wtd help`. Each command below also works as a bare name through its
 | `wtd changes <slug>/<name> [working\|<sha>]` | A worktree's commits, or one diff, as JSON (files → hunks → numbered lines). |
 | `wtd new [<slug>] [--in terminal\|zed]` | New Session in the console: pick a repo, name the branch, and the session starts there (or the worktree opens in Zed). |
 | `wtd open <slug>/<name> [--in vscode\|zed\|terminal]` · `wtd frontend [vscode\|zed\|terminal]` | Show a session in VS Code, Zed or a terminal (`wtd tui` in a Windows Terminal tab when available) · show or set the default. Zed opens the worktree with a `WorkTreeDev: session` task in `.zed/tasks.json`; press `alt-shift-w` to run it — `wtd tui` on that worktree, with its session and diffs — in Zed's terminal (Zed has no run-on-open). |
-| `wtd peer ls\|detect\|add\|rm\|test\|retry\|restart\|update\|accounts` | Another WorkTreeDev on this machine, managed from here (above). `wtd bridge` is the pipe it is reached through. |
-| `wtd daemon start\|stop\|status` · `wtd tray` · `wtd ls` | Daemon control, tray icon, and a fleet listing. |
+| `wtd peer ls\|detect\|add\|rm\|on\|off\|test\|retry\|restart\|update\|accounts` | Another WorkTreeDev on this machine, managed from here (above). `wtd bridge` is the pipe it is reached through. |
+| `wtd daemon start\|stop\|restart\|status` · `wtd tray` · `wtd ls` | Daemon control, tray icon, and a fleet listing. |
 
 **In-session skills:**
 
