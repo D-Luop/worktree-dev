@@ -5,7 +5,7 @@
 ; A side-by-side install skips `current` and runs `wtd setup --isolated next` instead, which keeps
 ; everything in its dev root and leaves another worktree-dev on this account alone.
 ; Silent installs take /DEVROOT=<dir> (default %USERPROFILE%\dev\worktree-dev, or …\worktree-dev-next)
-; and /MODE=main|side (default: main, or the kind installed before).
+; and /MODE=main|side (default: main, or the kind installed before). /PREREQS=no installs nothing with winget.
 
 #ifndef AppVersion
   #error Pass /DAppVersion=X.Y.Z
@@ -283,6 +283,8 @@ procedure InstallPrereqs;
 var
   I, Code: Integer;
 begin
+  if ExpandConstant('{param:PREREQS|yes}') = 'no' then
+    Exit;
   for I := 0 to PrereqCount - 1 do
     if (PrereqOption[I] >= 0) and PrereqPage.Values[PrereqOption[I]] then
     begin

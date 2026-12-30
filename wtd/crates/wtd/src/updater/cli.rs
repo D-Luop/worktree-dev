@@ -1,5 +1,9 @@
 //! `wtd update …`.
 
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 
@@ -8,7 +12,7 @@ use crate::client::Client;
 use wtd_core::protocol::method;
 
 const USAGE: &str = "usage: wtd update [--check] [--channel stable|beta] [--apply-now [--yes]]
-       wtd update setup                   side by side: update connected WSL installs, then download the newer Setup and start it
+       wtd update setup                   side by side: update connected WSL installs, then this one, without a window
        wtd update status                  what's available / staged, as JSON
        wtd update config [--auto on|off] [--channel stable|beta] [--live never|ask|auto]";
 
@@ -45,7 +49,6 @@ fn setup() -> Result<i32> {
     let m = super::check_side(&l, Settings::load().channel)?;
     let v = m.version();
     let dev = crate::paths::dev_root()?;
-    // the other side first: Setup closes what this runs in
     let peers = crate::peer::update::update_all(&dev, &m, &|name| println!("peer {name}"));
     if !super::is_newer(&v, running_version()) {
         println!("{}", json!({ "up_to_date": running_version(), "peers": peers }));
@@ -58,12 +61,42 @@ fn setup() -> Result<i32> {
             println!("{pct}%");
         }
     })?;
-    let mut c = std::process::Command::new(&exe);
-    c.arg("/MODE=side").arg(format!("/DEVROOT={}", dev.display()));
-    c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()); // Settings waits for our output to close
-    crate::sys::spawn_detached(&mut c).with_context(|| format!("starting {}", exe.display()))?;
-    println!("{}", json!({ "started": v, "peers": peers }));
+    println!("installing");
+    let had_daemon = Client::connect()?.is_some();
+    run_setup(&exe, &dev)?;
+    let new = dev.join(".wtd").join("bin").join(crate::paths::EXE);
+    let is = version_of(&new);
+    if is.as_deref() != Some(v.as_str()) {
+        bail!("Setup ended, but {} is still {}. See {}", dev.display(), is.as_deref().unwrap_or("not answering"), l.root.join("setup.log").display());
+    }
+    apply::restart_side(&new, had_daemon).with_context(|| format!("{v} is installed, but restarting didn't work"))?;
+    println!("{}", json!({ "updated": v, "peers": peers }));
     Ok(0)
+}
+
+const SETUP_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Setup without its window, with this install's choices. Detached, so it finishes even if we are ended.
+fn run_setup(exe: &Path, dev: &Path) -> Result<()> {
+    let mut c = Command::new(exe);
+    c.args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/MODE=side", "/PREREQS=no"]).arg(format!("/DEVROOT={}", dev.display()));
+    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = crate::sys::spawn_detached(&mut c).with_context(|| format!("starting {}", exe.display()))?;
+    let end = Instant::now() + SETUP_TIMEOUT;
+    loop {
+        match child.try_wait()? {
+            Some(st) if st.success() => return Ok(()),
+            Some(st) => bail!("Setup failed ({st}); run it yourself to see why: {}", exe.display()),
+            None if Instant::now() > end => bail!("Setup is still running after {} minutes", SETUP_TIMEOUT.as_secs() / 60),
+            None => std::thread::sleep(Duration::from_millis(300)),
+        }
+    }
+}
+
+fn version_of(exe: &Path) -> Option<String> {
+    let o = crate::sys::no_window(Command::new(exe).arg("version").stdin(Stdio::null())).output().ok()?;
+    let v: Value = serde_json::from_slice(&o.stdout).ok()?;
+    v["version"].as_str().map(String::from)
 }
 
 fn config(args: &[&str]) -> Result<i32> {

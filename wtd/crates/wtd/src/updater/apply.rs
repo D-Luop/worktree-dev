@@ -250,6 +250,24 @@ impl Host for RealHost {
     }
 }
 
+/// A side-by-side install was replaced by `exe`: move its daemon and tray, if they run, over to it.
+/// Installs in WSL were updated and restarted already.
+pub fn restart_side(exe: &Path, daemon: bool) -> Result<()> {
+    if daemon {
+        let o = sys::no_window(Command::new(exe).args(["daemon", "restart", "--here"]).stdin(Stdio::null())).output()?;
+        if !o.status.success() {
+            bail!("{}", String::from_utf8_lossy(&o.stderr).trim());
+        }
+    }
+    if owns_tray() && crate::tray::is_running() {
+        crate::tray::quit();
+        wait_for(Duration::from_secs(10), || !crate::tray::is_running());
+        let mut c = Command::new(exe.with_file_name(crate::paths::TRAY_EXE));
+        sys::spawn_detached(c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()))?;
+    }
+    Ok(())
+}
+
 /// A test daemon (own `WTD_PIPE`) never touches the real tray.
 fn owns_tray() -> bool {
     std::env::var_os("WTD_PIPE").is_none()
