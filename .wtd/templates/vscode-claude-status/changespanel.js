@@ -12,13 +12,13 @@
 // shows while agent messages to or from the worktree wait for the user's decision.
 
 const vscode = require('vscode');
-const cp = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const gp = require('./gitparse.js');
 const { revUri } = require('./gitview.js');
 const bases = require('./base.js');
 const generated = require('./generated.js');
+const { git, many, exec } = require('./gitrun.js');
 const { makeCommentFinder } = require('./comments.js');
 const { makeSyntax } = require('./syntax.js');
 const wsl = require('./wslpath.js');
@@ -36,24 +36,12 @@ const PREVIEW_POLL_MS = 1000;   // the plan and previews: VSCode's file watcher 
 const MAX_MD = 2 * 1024 * 1024;
 const IGNORE = /(^|[\\/])(\.git|node_modules|target|dist|build|out|\.next|\.turbo|\.cache|__pycache__|\.venv)([\\/]|$)|\.claude-status|\.claude-ticket\.md/i;
 
-function git(wt, args) {
-  return new Promise((resolve) => {
-    const g = wsl.gitCommand(wt, args);
-    cp.execFile(g.cmd, g.args, { maxBuffer: 64 * 1024 * 1024, timeout: 20000, windowsHide: true, encoding: 'utf8' },
-      (e, so) => resolve(e ? null : so));
-  });
-}
-// The same for a diff, where a failure must not look like "no changes". A call into WSL can stall for
-// 20 s and more, so it gets longer, and a second try. → { out } or { error }
+// The same for a diff, where a failure must not look like "no changes". → { out } or { error }
 async function gitDiff(wt, args) {
-  const once = () => new Promise((resolve) => {
-    const g = wsl.gitCommand(wt, args);
-    cp.execFile(g.cmd, g.args, { maxBuffer: 128 * 1024 * 1024, timeout: 60000, windowsHide: true, encoding: 'utf8' },
-      (e, so, se) => resolve(!e ? { out: so } : { error: e.killed && e.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? 'git took too long to answer'
-        : e.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? 'the diff is too large to show' : (se || '').trim().split('\n').pop() || e.message }));
-  });
-  const r = await once();
-  return r.error && wsl.fromUnc(wt) ? once() : r;
+  const big = 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER', once = () => exec(wt, args, { maxBuffer: 128 * 1024 * 1024, timeout: 60000, secondTry: 10000 });
+  let r = await once();
+  if (r.error && r.code !== big && wsl.fromUnc(wt)) r = await once();
+  return !r.error ? { out: r.out.toString('utf8') } : { error: r.code === big ? 'the diff is too large to show' : r.killed ? 'git took too long to answer' : r.error };
 }
 
 // A staged preview as an iframe srcdoc. srcdoc inherits the panel's nonce-only script-src, so the preview's
@@ -159,8 +147,11 @@ class ChangesPanel {
     this._apAll = false; this._apAuto = [];
     this._pvIds = ''; this._pvId = null; this._pvSent = ''; this._pvText = null;
     this._watchTarget();
+    this._postLoading();
     this.refresh(true);
   }
+  // reading a worktree can take a while: say which one
+  _postLoading() { const t = this.target; if (t && this._listedFor !== t) this._post({ type: 'loading', target: { slug: t.slug, name: t.name } }); }
   // a worktree vanished (archived / removed) — drop it if it's the one shown
   forget(slug, name) {
     if (!this.target || this.target.slug !== slug || this.target.name !== name) return;
@@ -356,26 +347,42 @@ class ChangesPanel {
   _hideTests() { try { return fs.existsSync(this.testsFlag); } catch { return false; } }
   testsToggled() { this._post({ type: 'tests', hide: this._hideTests() }); }
 
+  // one at a time per worktree: a change that arrives meanwhile is read right after, so frequent ones
+  // can't keep a slow read from ever finishing
   async _loadList() {
     const t = this.target; if (!t) return;
+    if (this._reading === t) { this._again = true; return; }
+    this._reading = t; this._again = false;
+    try { await this._readList(t); }
+    finally { if (this._reading === t) { this._reading = null; if (this._again) { this._again = false; this.refresh(); } } }
+  }
+  async _readList(t) {
     if (!wsl.there(t.wt)) { this.forget(t.slug, t.name); return; }   // archived / removed
     const gen = ++this._gen, newTarget = this._listed !== t;
     this._listed = t;
-    const branch = ((await git(t.wt, ['rev-parse', '--abbrev-ref', 'HEAD'])) || 'HEAD').trim();
-    const { ref: base, why: baseWhy } = await bases.find(t.wt, branch, this.dev.repoBase(t.slug));
     const fmt = '%H%x1f%h%x1f%an%x1f%ar%x1f%ad%x1f%s%x1e';
-    const log = async (extra) => ((await git(t.wt, ['log', '--no-color', '--date=format:%Y-%m-%d %H:%M', '--format=' + fmt].concat(extra))) || '')
-      .split('\x1e').map((s) => s.replace(/^\r?\n/, '')).filter((s) => s.trim()).map((s) => {
-        const p = s.split('\x1f');
-        return { sha: p[0], short: p[1], author: p[2], when: p[3], date: p[4], subject: p[5] || '' };
-      });
-    const [counts, status] = await Promise.all([
-      git(t.wt, ['rev-list', '--left-right', '--count', '@{upstream}...HEAD']),
-      git(t.wt, ['status', '--porcelain=v1', '-z', '--untracked-files=all']),
-    ]);
-    let commits = base ? await log(['--max-count=' + MAX_COMMITS, base + '..HEAD']) : [];
+    const logOf = (extra) => ['log', '--no-color', '--date=format:%Y-%m-%d %H:%M', '--format=' + fmt].concat(extra);
+    const parse = (out) => (out || '').split('\x1e').map((s) => s.replace(/^\r?\n/, '')).filter((s) => s.trim()).map((s) => {
+      const p = s.split('\x1f');
+      return { sha: p[0], short: p[1], author: p[2], when: p[3], date: p[4], subject: p[5] || '' };
+    });
+    const [head, counts, status, recent, ...rest] = await many(t.wt, [
+      ['rev-parse', '--abbrev-ref', 'HEAD'],
+      ['rev-list', '--left-right', '--count', '@{upstream}...HEAD'],
+      ['status', '--porcelain=v1', '-z', '--untracked-files=all'],
+      logOf(['--max-count=' + FALLBACK_COMMITS, 'HEAD']),
+    ].concat(bases.ASK));
+    if (head === null && status === null) {   // no answer at all, e.g. WSL is still starting: not "no changes"
+      if (t !== this.target) return;
+      if (this._listedFor !== t) this._post({ type: 'loading', target: { slug: t.slug, name: t.name }, text: 'Couldn’t read ' + t.name + ' yet. Trying again…' });
+      clearTimeout(this._deb); this._deb = setTimeout(() => this.refresh(true), 3000);
+      return;
+    }
+    const branch = (head || 'HEAD').trim();
+    const { ref: base, why: baseWhy } = await bases.pick(t.wt, branch, this.dev.repoBase(t.slug), rest);
+    let commits = base ? parse(await git(t.wt, logOf(['--max-count=' + MAX_COMMITS, base + '..HEAD']))) : [];
     const fallback = !commits.length;
-    if (fallback) commits = await log(['--max-count=' + FALLBACK_COMMITS, 'HEAD']);
+    if (fallback) commits = parse(recent);
     if (gen !== this._gen || t !== this.target) return;
     let upstream = null;
     if (counts) { const [behind, ahead] = counts.trim().split(/\s+/).map(Number); upstream = { ahead: ahead || 0, behind: behind || 0 }; }
@@ -385,6 +392,7 @@ class ChangesPanel {
     this._base = base;
     const sel = this.sel; this.sel = null;   // a pending explicit selection (terminal SHA link)
     this._post({ type: 'tests', hide: this._hideTests() });
+    this._listedFor = t;
     this._post({ type: 'list', target: { slug: t.slug, name: t.name }, branch, base, baseWhy, upstream, fallback, commits, changes, sel });
     if (newTarget && t.docs) { await this._readDocs(t); if (t !== this.target) return; }
     this._postPreviews(true);
@@ -442,7 +450,7 @@ class ChangesPanel {
     const t = this.target;
     switch (m.cmd) {
       case 'ready': if (this._onSize) this._onSize({ width: m.width, screen: m.screen });
-        this.testsToggled(); if (t) { if (!this._watch) this._watchTarget(); this.refresh(true); } break;
+        this.testsToggled(); if (t) { if (!this._watch) this._watchTarget(); this._listedFor = null; this._postLoading(); this.refresh(true); } break;
       case 'refresh': this.refresh(true); break;
       case 'select': if (t) await this._loadDiff(m.sel); break;
       case 'preview': this._pvId = m.id || null; if (this._pvId) await this._sendPreview(this._pvId, m.sig == null || m.sig !== this._pvSent); break;

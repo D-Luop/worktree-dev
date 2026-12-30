@@ -843,6 +843,10 @@
   }
 
   // ---------- host messages ----------
+  function setEmpty(text, busy) {
+    document.querySelector('#empty div').textContent = text;
+    document.querySelector('#empty .codicon').className = 'codicon codicon-' + (busy ? 'loading codicon-modifier-spin' : 'git-compare');
+  }
   window.addEventListener('message', (ev) => {
     // sandboxed frames (the preview and anything it nests) have the opaque origin "null"
     if (ev.origin === 'null') { if (ev.source === pvEl.contentWindow) onBridge(ev.data); return; }
@@ -851,8 +855,15 @@
     if (m.type === 'tests') { if (hideTests === !!m.hide) return; hideTests = !!m.hide; renderSide(); renderDiff(true); }
     else if (m.type === 'clear') {
       list = null; diff = null; previews = []; ap = null; clearDoc();
-      document.querySelector('#empty div').textContent = m.text || 'Open a session to see its commits and changes here.';
       renderList(); renderTabs(); dvEl.innerHTML = '';
+      setEmpty(m.text || 'Open a session to see its commits and changes here.');
+    }
+    else if (m.type === 'loading') {
+      if (forUs(m.target)) return;
+      list = null; diff = null; previews = []; ap = null; clearDoc();
+      renderList(); renderTabs(); dvEl.innerHTML = '';
+      $('wt').textContent = m.target.name;
+      setEmpty(m.text || 'Reading the changes of ' + m.target.name + '…', true);
     }
     else if (m.type === 'list') {
       const newTarget = !list || targetKey(list.target) !== targetKey(m.target);

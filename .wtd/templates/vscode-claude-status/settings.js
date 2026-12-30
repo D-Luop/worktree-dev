@@ -291,15 +291,21 @@ class SettingsPanel {
       case 'updCheck': return run(['update']);
       case 'updSetup': {
         const n = [...((this.d.daemon && this.d.daemon.wts) || new Map()).values()].filter((w) => w.hosted).length;
-        if (n && !(await vscode.window.showWarningMessage('Update WorkTreeDev?', { modal: true,
-          detail: n + ' agent session' + (n === 1 ? '' : 's') + ' will restart. Any turn in progress is interrupted; sessions reopen by themselves and keep their conversations.' }, 'Update'))) return done(false, { cancelled: true });
+        const AND_RELOAD = 'Update and reload';
+        const go = await vscode.window.showWarningMessage('Update WorkTreeDev?', { modal: true,
+          detail: (n ? n + ' agent session' + (n === 1 ? '' : 's') + ' will restart. Any turn in progress is interrupted; sessions reopen by themselves and keep their conversations.' : 'No agent sessions are running.')
+            + '\n\nThis window has to reload to use the new panel: “' + AND_RELOAD + '” does that as soon as the update is in.' }, AND_RELOAD, 'Update');
+        if (!go) return done(false, { cancelled: true });
         const r = await run(['update', 'setup'], (line) => {
           const p = /^peer ([\w-]+)$/.exec(line);
           if (p) this.post({ type: 'setup', text: 'Updating ' + p[1] + '…' });
           else if (/^\d+%$/.test(line)) this.post({ type: 'setup', text: 'Downloading — ' + line });
           else if (line === 'installing') this.post({ type: 'setup', text: 'Installing…' });
         });
-        if (r && r.updated && await vscode.window.showInformationMessage('WorkTreeDev is now ' + r.updated + '. Reload this window to use its new panel.', 'Reload window')) vscode.commands.executeCommand('workbench.action.reloadWindow');
+        if (!r || !r.updated) return;
+        // a side that failed stays on screen instead of being reloaded away
+        if (go === AND_RELOAD && (r.peers || []).every((p) => p.ok)) return vscode.commands.executeCommand('workbench.action.reloadWindow');
+        if (await vscode.window.showInformationMessage('WorkTreeDev is now ' + r.updated + '. Reload this window to use its new panel.', 'Reload window')) vscode.commands.executeCommand('workbench.action.reloadWindow');
         return;
       }
       case 'reloadWindow': vscode.commands.executeCommand('workbench.action.reloadWindow'); return;
