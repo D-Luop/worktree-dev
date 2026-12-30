@@ -1209,7 +1209,7 @@ async fn daylog_loop(d: Arc<Daemon>) {
     t.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         t.tick().await;
-        let on = d.lock().auto.switches;
+        let on = d.lock().auto.switches.clone();
         if !on.daily_log {
             continue;
         }

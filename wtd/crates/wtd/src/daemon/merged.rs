@@ -74,7 +74,7 @@ pub(super) fn retry_now(s: &mut State) {
 pub(super) async fn poll(d: &Arc<Daemon>) {
     let rows: Vec<(String, String, PathBuf, String)> = {
         let mut inner = d.lock();
-        let on = inner.auto.switches;
+        let on = inner.auto.switches.clone();
         if inner.merged.running || !(on.done_on_merge || on.daily_log) {
             return;
         }

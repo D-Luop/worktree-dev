@@ -276,7 +276,7 @@ class SettingsPanel {
       case 'editorSet':
         if (!(m.name in this._editor())) return;
         return vscode.workspace.getConfiguration('claudeStatus').update(m.name, !!m.on, vscode.ConfigurationTarget.Global);
-      case 'autoSet': return run(['automation', 'set', m.name, m.on ? 'on' : 'off']);
+      case 'autoSet': return run(['automation', 'set', m.name, m.on ? 'on' : 'off'].concat(m.account ? ['--account', m.account] : []));
 
       // --- updates ---
       case 'updConfig': return run(['update', 'config', m.flag, m.value]);
@@ -808,9 +808,15 @@ function settingsHtml() {
     const s=D.automation;
     if(!s) return '<div class="empty">Unavailable: this needs a newer wtd.</div>';
     const row=(key,label,help)=>'<label class="toggle"><input type="checkbox" data-act="autoSet" data-name="'+key+'"'+(s[key]?' checked':'')+'> '+label+'</label><div class="help">'+help+'</div>';
+    // one tick per Claude account; a single account, or an older wtd, has just the switch
+    const own=s.resumeAfterLimitAccounts, claude=(Array.isArray(D.accounts)?D.accounts:[]).filter(a=>a.provider==='claude');
+    const RESUME='Continue sessions after a usage limit resets';
+    const resume=help=>!own||claude.length<2&&!Object.keys(own).length?row('resumeAfterLimit',RESUME,help)
+      : '<div>'+RESUME+', for these accounts:</div>'+claude.map(a=>'<label class="toggle" style="margin-left:18px"><input type="checkbox" data-act="autoSet" data-name="resumeAfterLimit" data-account="'+esc(a.name)+'"'
+        + ((a.name in own?own[a.name]:s.resumeAfterLimit)?' checked':'')+'> '+esc(a.name)+(a.email?' <span class="muted">'+esc(a.email)+'</span>':'')+'</label>').join('')+'<div class="help">'+help+'</div>';
     return '<div class="card"><div class="body">'
       + row('doneOnMerge','Mark a worktree done when its PR is merged','Checks GitHub every few minutes. Leaves it alone if it is working or on hold, or has uncommitted changes or newer commits. Nothing is archived or deleted.')
-      + row('resumeAfterLimit','Continue sessions after a usage limit resets','A minute or two after the reset, sends “continue where you left off” to each Claude session the limit stopped. <b>This uses your quota while you may be away.</b> Skipped if you typed in the session, or it is waiting for an answer. The row shows when it will happen.')
+      + resume('A minute or two after the reset, sends “continue where you left off” to each Claude session the limit stopped. <b>This uses your quota while you may be away.</b> Skipped if you typed in the session, or it is waiting for an answer. The row shows when it will happen.')
       + row('dailyLog','Keep a daily log','Your commits, PRs, tickets and finished worktrees, per day. Stays on this machine. Open it with <span class="mono">wtd daylog</span> or Daily log in the panel’s … menu.')
       + row('dailyLogSummaries','Have Claude sum up each finished day','Sends that day’s log to Claude (Haiku), which uses your quota. Only for repo owners with their own login under Defaults → Reviews, and only through that login.')
       + '</div></div>';
@@ -911,7 +917,7 @@ function settingsHtml() {
     else if(t.dataset.act==='boardSet'||t.dataset.act==='baseSet'){ delete ui.results['set:'+t.dataset.slug]; send({op:t.dataset.act, key:'set:'+t.dataset.slug, slug:t.dataset.slug, value:t.value.trim()}); }
     else if(t.dataset.act==='reviewFor') send({op:'reviewFor', owner:t.dataset.owner, value:t.value});
     else if(t.dataset.act==='editorSet') send({op:'editorSet', name:t.dataset.name, on:t.checked});
-    else if(t.dataset.act==='autoSet') send({op:'autoSet', name:t.dataset.name, on:t.checked});
+    else if(t.dataset.act==='autoSet') send({op:'autoSet', name:t.dataset.name, on:t.checked, account:t.dataset.account||null});
     else if(t.dataset.act==='trayLogon') send({op:'trayLogon', on:t.checked});
     else if(t.dataset.act==='updAuto') send({op:'updConfig', flag:'--auto', value:t.checked?'on':'off'});
     else if(t.dataset.act==='updChannel') send({op:'updConfig', flag:'--channel', value:t.value});
