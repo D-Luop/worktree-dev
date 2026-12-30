@@ -26,6 +26,11 @@
 //!   env/                        → (repo layers) files copied into new worktrees when absent
 //! ```
 //!
+//! A WorkTreeDev in WSL also uses the skills, subagents, commands, rules, tools and instructions of the
+//! Windows one connected to it (it names its folder when it connects, see [`remember_shared`]). All of
+//! those come before our own layers. Hooks and env files are for the machine they were written on, so
+//! they aren't shared.
+//!
 //! Applied by `agent` on every open, and by `wtd custom apply` to worktrees that are already open.
 //! Files a repo tracks are never overwritten; stale copies from an earlier apply are removed.
 
@@ -75,10 +80,36 @@ pub fn platform() -> &'static str {
     }
 }
 
-/// The custom layers for a repo on `os`, lowest first, with a label for `effective`.
+/// Label prefix of the layers that come from the Windows side.
+const SHARED: &str = "windows side, ";
+
+fn shared_file(dev: &Path) -> PathBuf {
+    paths::state_dir(dev).join("shared-custom")
+}
+
+/// The presets folder a connected Windows install told us about, as we see it (`/mnt/c/…`).
+pub fn remember_shared(dev: &Path, dir: &str) {
+    let f = shared_file(dev);
+    if cfg!(unix) && dir.starts_with("/mnt/") && std::fs::read_to_string(&f).ok().as_deref() != Some(dir) {
+        let _ = std::fs::create_dir_all(paths::state_dir(dev));
+        let _ = std::fs::write(&f, dir);
+    }
+}
+
+fn shared_root(dev: &Path) -> Option<PathBuf> {
+    let d = PathBuf::from(std::fs::read_to_string(shared_file(dev)).ok()?.trim());
+    d.is_dir().then_some(d)
+}
+
+/// Every layer for a repo on `os`, lowest first, with a label for `effective`.
 fn layers_for(dev: &Path, slug: &str, os: &str) -> Vec<(String, PathBuf)> {
-    let r = root(dev);
-    let mut v = vec![("global".to_string(), r.clone()), (format!("platform:{os}"), r.join("platforms").join(os))];
+    let mut v: Vec<_> = shared_root(dev).map(|r| layers_in(&r, slug, os)).unwrap_or_default().into_iter().map(|(l, p)| (format!("{SHARED}{l}"), p)).collect();
+    v.extend(layers_in(&root(dev), slug, os));
+    v
+}
+
+fn layers_in(r: &Path, slug: &str, os: &str) -> Vec<(String, PathBuf)> {
+    let mut v = vec![("global".to_string(), r.to_path_buf()), (format!("platform:{os}"), r.join("platforms").join(os))];
     if !slug.is_empty() {
         let rr = r.join("repos").join(slug);
         v.push((format!("repo:{slug}"), rr.clone()));
@@ -87,13 +118,22 @@ fn layers_for(dev: &Path, slug: &str, os: &str) -> Vec<(String, PathBuf)> {
     v
 }
 
+/// This install's own layers.
 fn layers(dev: &Path, slug: &str, os: &str) -> Vec<PathBuf> {
-    layers_for(dev, slug, os).into_iter().map(|(_, p)| p).collect()
+    layers_in(&root(dev), slug, os).into_iter().map(|(_, p)| p).collect()
+}
+
+/// The layers' copies of an instructions file. Our own replaces the Windows side's of the same layer.
+fn text_files(dev: &Path, slug: &str, os: &str, file: &str) -> Vec<(String, PathBuf)> {
+    let all: Vec<_> = layers_for(dev, slug, os).into_iter().map(|(l, p)| (l, p.join(file))).filter(|(_, p)| p.is_file()).collect();
+    let own: BTreeSet<String> = all.iter().map(|(l, _)| l.clone()).collect();
+    all.into_iter().filter(|(l, _)| l.strip_prefix(SHARED).is_none_or(|l| !own.contains(l))).collect()
 }
 
 /// Directories to prepend to PATH for a repo's sessions.
 pub fn tool_dirs(dev: &Path, slug: &str) -> Vec<PathBuf> {
-    layers(dev, slug, platform()).into_iter().map(|l| l.join("tools")).filter(|d| d.is_dir()).collect()
+    let (shared, own): (Vec<_>, Vec<_>) = layers_for(dev, slug, platform()).into_iter().partition(|(l, _)| l.starts_with(SHARED));
+    own.into_iter().chain(shared).map(|(_, l)| l.join("tools")).filter(|d| d.is_dir()).collect()
 }
 
 fn copy_tree(from: &Path, to: &Path, overwrite: bool) -> Result<usize> {
@@ -121,6 +161,17 @@ fn copy_item(src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Scripts saved on Windows with CRLF don't run here: `#!/bin/sh\r` isn't a program.
+fn unix_scripts(p: &Path) {
+    if p.is_dir() {
+        std::fs::read_dir(p).into_iter().flatten().flatten().for_each(|e| unix_scripts(&e.path()));
+    } else if let Ok(t) = std::fs::read_to_string(p) {
+        if t.starts_with("#!") && t.contains("\r\n") {
+            let _ = std::fs::write(p, t.replace("\r\n", "\n"));
+        }
+    }
+}
+
 fn remove_item(p: &Path) {
     let _ = if p.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) };
 }
@@ -137,8 +188,9 @@ fn disabled(layers: &[(String, PathBuf)]) -> BTreeSet<String> {
 fn merged_items(dev: &Path, slug: &str, os: &str) -> BTreeMap<String, (String, PathBuf)> {
     let mut all = vec![("built-in".to_string(), crate::paths::asset_in(dev, "templates/.claude"))];
     all.extend(layers_for(dev, slug, os));
-    let off = disabled(&all);
-    let mut items = BTreeMap::new();
+    let (theirs, ours): (Vec<_>, Vec<_>) = all.iter().cloned().partition(|(l, _)| l.starts_with(SHARED));
+    let (off, off_there) = (disabled(&ours), disabled(&theirs));
+    let mut items: BTreeMap<String, (String, PathBuf)> = BTreeMap::new();
     for (label, l) in &all {
         for (kind, _) in DIR_KINDS {
             if label == "built-in" && kind != "skills" {
@@ -153,7 +205,9 @@ fn merged_items(dev: &Path, slug: &str, os: &str) -> BTreeMap<String, (String, P
             }
         }
     }
-    items.retain(|k, _| !off.contains(k) && !off.contains(k.trim_end_matches(".md")));
+    let has = |off: &BTreeSet<String>, k: &str| off.contains(k) || off.contains(k.trim_end_matches(".md"));
+    // what the Windows side turned off says nothing about an item of our own
+    items.retain(|k, (label, _)| !has(&off, k) && (!has(&off_there, k) || !(label == "built-in" || label.starts_with(SHARED))));
     items
 }
 
@@ -169,7 +223,7 @@ fn sync_items(dev: &Path, slug: &str, wtp: &Path, os: &str, tracked: &BTreeSet<S
     let is_tracked = |rel: &str| tracked.iter().any(|t| t == rel || t.starts_with(&format!("{rel}/")));
     let mut now: Vec<String> = vec![];
     let mut kept = vec![];
-    for (key, (_, src)) in merged_items(dev, slug, os) {
+    for (key, (label, src)) in merged_items(dev, slug, os) {
         let (kind, name) = key.split_once('/').unwrap();
         for target in DIR_KINDS.iter().find(|(k, _)| *k == kind).unwrap().1 {
             let rel = format!("{target}/{name}");
@@ -178,6 +232,9 @@ fn sync_items(dev: &Path, slug: &str, wtp: &Path, os: &str, tracked: &BTreeSet<S
                 continue;
             }
             copy_item(&src, &wtp.join(&rel))?;
+            if label.starts_with(SHARED) {
+                unix_scripts(&wtp.join(&rel));
+            }
             now.push(rel);
         }
     }
@@ -193,7 +250,7 @@ fn sync_items(dev: &Path, slug: &str, wtp: &Path, os: &str, tracked: &BTreeSet<S
             let (kind, name) = k.split_once('/').unwrap_or((k, ""));
             DIR_KINDS.iter().filter(|(dk, _)| *dk == kind).flat_map(|(_, ts)| ts.iter().map(|t| format!("{t}/{name}"))).collect::<Vec<_>>()
         }))
-        .filter(|p| !p.ends_with('/') && !is_tracked(p))
+        .filter(|p| !p.ends_with('/') && !is_tracked(p) && !now.contains(p))
         .collect();
     for p in &stale {
         remove_item(&wtp.join(p));
@@ -229,9 +286,9 @@ fn exclude(wtp: &Path, rels: &[String]) {
 }
 
 fn layer_text(dev: &Path, slug: &str, os: &str, file: &str) -> String {
-    layers(dev, slug, os)
+    text_files(dev, slug, os, file)
         .iter()
-        .filter_map(|l| std::fs::read_to_string(l.join(file)).ok())
+        .filter_map(|(l, p)| std::fs::read_to_string(p).ok().map(|t| if l.starts_with(SHARED) { t.replace("\r\n", "\n") } else { t }))
         .map(|t| t.trim().to_string())
         .filter(|t| !t.is_empty())
         .collect::<Vec<_>>()
@@ -465,11 +522,12 @@ pub fn ls(dev: &Path) -> Value {
 pub fn effective(dev: &Path, slug: &str, os: &str) -> Value {
     let items: Vec<Value> = merged_items(dev, slug, os).into_iter().map(|(k, (layer, src))| json!({ "item": k, "layer": layer, "path": src.to_string_lossy() })).collect();
     let files = |f: &str| -> Vec<Value> {
-        layers_for(dev, slug, os).into_iter().filter(|(_, l)| l.join(f).is_file()).map(|(lab, l)| json!({ "layer": lab, "path": l.join(f).to_string_lossy() })).collect()
+        text_files(dev, slug, os, f).into_iter().map(|(lab, p)| json!({ "layer": lab, "path": p.to_string_lossy() })).collect()
     };
+    let hooks: Vec<Value> = files("hooks.json").into_iter().filter(|h| !h["layer"].as_str().is_some_and(|l| l.starts_with(SHARED))).collect();
     json!({
         "slug": slug, "platform": os, "items": items,
-        "claudeMd": files("CLAUDE.md"), "agentsMd": files("AGENTS.md"), "hooks": files("hooks.json"),
+        "claudeMd": files("CLAUDE.md"), "agentsMd": files("AGENTS.md"), "hooks": hooks,
         "tools": layers_for(dev, slug, os).into_iter().filter(|(_, l)| l.join("tools").is_dir()).map(|(lab, l)| json!({ "layer": lab, "path": l.join("tools").to_string_lossy() })).collect::<Vec<_>>(),
     })
 }
@@ -629,6 +687,49 @@ mod tests {
         std::fs::create_dir_all(t.join(".wtd").join("custom").join("repos").join("r")).unwrap();
         std::fs::create_dir_all(t.join("wt")).unwrap();
         t
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_connected_windows_install_shares_its_presets() {
+        let t = tmp("shared");
+        let (win, own, wt) = (t.join("win"), root(&t), t.join("wt"));
+        let put = |p: PathBuf, text: &str| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        put(win.join("repos/r/platforms/wsl/skills/only-win/SKILL.md"), "w");
+        put(win.join("repos/r/platforms/wsl/skills/only-win/go.sh"), "#!/bin/sh\r\necho hi\r\n");
+        put(win.join("repos/r/platforms/windows/skills/not-here/SKILL.md"), "w");
+        put(win.join("repos/r/skills/both/SKILL.md"), "win");
+        put(own.join("skills/both/SKILL.md"), "own");
+        put(own.join("skills/mine/SKILL.md"), "own");
+        put(win.join("disabled"), "skills/mine\n");
+        put(win.join("repos/r/CLAUDE.md"), "win repo\r\ntext");
+        put(own.join("repos/r/CLAUDE.md"), "own repo");
+        put(win.join("CLAUDE.md"), "win global\r\ntext");
+        put(win.join("hooks.json"), r#"{"hooks":{"Stop":[{"x":1}]}}"#);
+        put(win.join("repos/r/env/.env"), "A=1");
+        put(wt.join("CLAUDE.md"), "base\n");
+        let run = || apply_as(&t, "r", &wt, true, "wsl", &BTreeSet::new()).unwrap();
+        let has = |p: &str| wt.join(".claude/skills").join(p).exists();
+        run();
+        assert!(!has("only-win") && has("mine"), "nothing shared until it connects");
+        remember_shared(&t, "C:/elsewhere");
+        assert!(shared_root(&t).is_none());
+        put(shared_file(&t), &win.to_string_lossy());
+        run();
+        assert_eq!(std::fs::read_to_string(wt.join(".claude/skills/only-win/go.sh")).unwrap(), "#!/bin/sh\necho hi\n");
+        assert!(!has("not-here") && has("mine"));
+        assert_eq!(std::fs::read_to_string(wt.join(".claude/skills/both/SKILL.md")).unwrap(), "own");
+        let md = std::fs::read_to_string(wt.join("CLAUDE.md")).unwrap();
+        assert!(md.contains("win global\ntext\n\nown repo") && !md.contains("win repo"), "{md}");
+        assert!(!wt.join(".env").exists() && !wt.join(".claude/settings.json").exists());
+        assert_eq!(effective(&t, "r", "wsl")["hooks"], json!([]));
+        std::fs::remove_dir_all(&win).unwrap();
+        run();
+        assert!(!has("only-win") && has("both"));
+        std::fs::remove_dir_all(&t).ok();
     }
 
     #[test]

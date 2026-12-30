@@ -14,7 +14,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use tokio::sync::Notify;
 use wtd_core::model::{peer_id, split_peer, MessageState, PeerInfo, PeerState, Platform, Snapshot, Worktree, DEV_ID};
-use wtd_core::protocol::{method, Push, Request, PROTOCOL_VERSION};
+use wtd_core::protocol::{method, Push, Request};
 
 use super::{now, Daemon, Inner};
 use crate::peer::{self, request_line, Line, Peer, Wire};
@@ -341,7 +341,7 @@ fn wsl_distro(command: &[String]) -> Option<&str> {
 
 fn connect_and_follow(d: &Arc<Daemon>, p: &Peer, no: u64, ctl: &Receiver<()>) -> Result<End> {
     let mut wire = Wire::open(p)?;
-    let me = json!({ "client": "peer", "protocol": PROTOCOL_VERSION, "instance": peer::instance(&d.dev) });
+    let me = peer::introduction("peer", &d.dev);
     let removed = || matches!(ctl.try_recv(), Err(TryRecvError::Disconnected));
     let hello = match wire.request_unless(method::HELLO, me, peer::HELLO_TIMEOUT, removed) {
         Ok(h) => h,
