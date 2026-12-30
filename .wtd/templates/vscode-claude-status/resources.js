@@ -5,7 +5,7 @@
 // in plain node to parse-check the page script (resourcesHtml).
 
 class ResourcesPanel {
-  // deps: { vscode, media (Uri), daemon () => DaemonClient|null, onVisibility () => void }
+  // deps: { vscode, media (Uri), costs () => Costs, daemon () => DaemonClient|null, onVisibility () => void }
   constructor(deps) { this.d = deps; this.panel = null; }
 
   visible() { return !!(this.panel && this.panel.visible); }
@@ -30,12 +30,15 @@ class ResourcesPanel {
   update() {
     if (!this.visible()) return;
     const dc = this.d.daemon();
+    const costs = this.d.costs && this.d.costs();
+    if (costs) this.panel.webview.postMessage({ type: 'costs', c: costs.view() });
     this.panel.webview.postMessage({ type: 'metrics', running: !!(dc && dc.running), m: dc && dc.running ? dc.metrics : null });
   }
 
   _onMsg(m) {
     const dc = this.d.daemon();
     if (m.cmd === 'ready') this.update();
+    else if (m.cmd === 'refreshCosts') this.d.costs().refresh(true);
     else if (m.cmd === 'refreshDisk' && dc) dc.request('resources.disk_refresh').catch((e) => this.d.vscode.window.showErrorMessage('Refresh disk: ' + e.message));
   }
 }
@@ -71,6 +74,8 @@ function resourcesHtml() {
 <h1>Resources</h1>
 <div class="muted" id="sub">waiting for the daemon…</div>
 <div class="summary" id="summary"></div>
+<h2>Token cost <button id="refreshCosts"><i class="codicon codicon-refresh"></i> Refresh</button><span class="muted" id="costWhen" style="text-transform:none;letter-spacing:0;font-weight:400"></span></h2>
+<div id="costs"></div>
 <h2>Sessions</h2>
 <div id="sessions"></div>
 <h2>Other programs <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400">not part of the fleet</span></h2>
@@ -138,6 +143,52 @@ function resourcesHtml() {
     });
   }
 
+  let costs = null;
+  const usd = x => !x ? '—' : x < 0.01 ? '<$0.01' : '$' + x.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const num = x => x >= 1e9 ? (x / 1e9).toFixed(1) + 'B' : x >= 1e6 ? (x / 1e6).toFixed(1) + 'M' : x >= 1e3 ? (x / 1e3).toFixed(1) + 'K' : String(x || 0);
+  const COST_COLS = [['id', 'Worktree'], ['cost', 'Total'], ['today', 'Today'], ['week', '7 days'], ['output', 'Output'], ['fresh', 'New input'], ['cache_read', 'Re-read (cache)'], ['replies', 'Replies']];
+  const COST_ROWS = 15;
+  function renderCosts() {
+    const el = document.getElementById('costs'), when = document.getElementById('costWhen'), c = costs || {};
+    document.getElementById('refreshCosts').disabled = !!c.busy;
+    when.textContent = c.busy ? 'reading transcripts…' : c.at ? 'read ' + ago(c.at / 1000) : '';
+    if (!c.rows) { el.innerHTML = '<div class="none">…</div>'; return; }
+    const notes = (c.notes || []).map(n => '<div class="none hot">' + esc(n) + '</div>').join('');
+    if (!c.rows.length) { el.innerHTML = notes + '<div class="none">No Claude usage recorded yet.</div>'; return; }
+    const rows = c.rows.map(r => Object.assign({ fresh: r.input + r.cache_write }, r));
+    const k = st.costSort || 'cost', dir = st.costAsc ? 1 : -1, sum = f => rows.reduce((a, r) => a + r[f], 0), top = Math.max(...rows.map(r => r.cost)) || 1;
+    rows.sort((a, b) => (k === 'id' ? a.id.localeCompare(b.id) : a[k] - b[k]) * dir || a.id.localeCompare(b.id));
+    const cells = r => '<td>' + usd(r.today) + '</td><td>' + usd(r.week) + '</td><td>' + num(r.output) + '</td><td>' + num(r.fresh) + '</td><td>' + num(r.cache_read) + '</td><td>' + num(r.replies) + '</td>';
+    const head = '<tr>' + COST_COLS.map(c => '<th class="sort" data-k="' + c[0] + '">' + c[1] + (k === c[0] ? ' <i class="codicon codicon-chevron-' + (st.costAsc ? 'up' : 'down') + '"></i>' : '') + '</th>').join('') + '</tr>';
+    const shown = st.costAll ? rows : rows.slice(0, COST_ROWS);
+    const body = shown.map(r => {
+      const open = st.open.includes('$' + r.id);
+      let h = '<tr class="s" data-key="' + esc('$' + r.id) + '"><td><span class="tw"><i class="codicon codicon-chevron-' + (open ? 'down' : 'right') + '"></i></span>' + esc(r.id) + (r.removed ? '<span class="kind">removed</span>' : '') + '</td>'
+        + '<td>' + usd(r.cost) + '<span class="bar"><i style="width:' + Math.round(100 * r.cost / top) + '%"></i></span></td>' + cells(r) + '</tr>';
+      if (open) {
+        h += Object.entries(r.models).sort((a, b) => b[1].cost - a[1].cost).map(([m, s]) => '<tr class="p"><td>' + esc(m) + '</td><td>' + ((r.unpriced || []).includes(m) ? 'no price known' : usd(s.cost)) + '</td><td></td><td></td><td>' + num(s.output) + '</td><td>' + num(s.input + s.cache_write) + '</td><td>' + num(s.cache_read) + '</td><td>' + num(s.replies) + '</td></tr>').join('');
+        if (r.subagents) h += '<tr class="p"><td>of which subagents</td><td>' + usd(r.subagents) + '</td><td colspan="6"></td></tr>';
+      }
+      return h;
+    }).join('');
+    const kv = (k, v) => '<span class="kv"><span class="k">' + k + '</span><span class="v">' + v + '</span></span>';
+    el.innerHTML = '<div class="summary">' + kv('total', usd(sum('cost'))) + kv('today', usd(sum('today'))) + kv('7 days', usd(sum('week'))) + '</div>'
+      + '<div class="muted">What the tokens would cost at API list prices. A Claude subscription isn’t billed per token. Claude sessions only.</div>' + notes
+      + '<table>' + head + body + '</table>'
+      + (rows.length > COST_ROWS ? '<div class="none"><button id="costAll">' + (st.costAll ? 'Show fewer' : 'Show all ' + rows.length) + '</button></div>' : '');
+    el.querySelectorAll('th.sort').forEach(th => th.onclick = () => {
+      if (k === th.dataset.k) st.costAsc = !st.costAsc; else { st.costSort = th.dataset.k; st.costAsc = st.costSort === 'id'; }
+      save(); renderCosts();
+    });
+    el.querySelectorAll('tr.s').forEach(tr => tr.onclick = () => {
+      const i = st.open.indexOf(tr.dataset.key);
+      if (i >= 0) st.open.splice(i, 1); else st.open.push(tr.dataset.key);
+      save(); renderCosts();
+    });
+    const more = document.getElementById('costAll');
+    if (more) more.onclick = () => { st.costAll = !st.costAll; save(); renderCosts(); };
+  }
+
   function renderOthers() {
     const el = document.getElementById('others');
     const rows = (m && m.others) || [];
@@ -161,9 +212,11 @@ function resourcesHtml() {
     el.innerHTML = head + '<table><tr><th>Worktree</th><th>Total</th><th>target/</th><th>node_modules/</th><th>Other</th></tr>' + rows + '</table>';
   }
 
+  document.getElementById('refreshCosts').onclick = () => vsc.postMessage({ cmd: 'refreshCosts' });
   document.getElementById('refreshDisk').onclick = () => { vsc.postMessage({ cmd: 'refreshDisk' }); document.getElementById('refreshDisk').disabled = true; document.getElementById('diskWhen').textContent = 'scanning…'; };
   window.addEventListener('message', e => {
-    const msg = e.data; if (!msg || msg.type !== 'metrics') return;
+    const msg = e.data; if (msg && msg.type === 'costs') { const s = JSON.stringify(msg.c); if (s !== renderCosts.last) { renderCosts.last = s; costs = msg.c; renderCosts(); } return; }
+    if (!msg || msg.type !== 'metrics') return;
     m = msg.m; running = msg.running;
     renderSummary(); renderSessions(); renderOthers(); renderDisk();
   });

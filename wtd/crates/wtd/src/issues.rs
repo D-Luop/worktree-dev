@@ -88,13 +88,43 @@ fn source_for(slug: &str) -> Result<Value> {
     }
 }
 
+/// The board's columns, in its order (none when GitHub won't say: the order is a nicety).
+fn columns(src: &Value) -> Vec<String> {
+    let field = src.get("statusField").and_then(Value::as_str).unwrap_or("Status");
+    const OPTIONS: &str = "field(name:$field){... on ProjectV2SingleSelectField{options{name}}}";
+    let found = match src.get("repo").and_then(Value::as_str).and_then(|r| r.split_once('/')) {
+        Some((owner, name)) => gh_json(&["api", "graphql", "-f", &format!("query=query($owner:String!,$name:String!,$field:String!){{repository(owner:$owner,name:$name){{projectsV2(first:10){{nodes{{{OPTIONS}}}}}}}}}"),
+            "-f", &format!("owner={owner}"), "-f", &format!("name={name}"), "-f", &format!("field={field}")]),
+        None => {
+            let (Some(owner), Some(number)) = (src.get("owner").and_then(Value::as_str), src.get("number").and_then(Value::as_u64)) else { return vec![] };
+            gh_json(&["api", "graphql", "-f", &format!("query=query($owner:String!,$number:Int!,$field:String!){{repositoryOwner(login:$owner){{... on ProjectV2Owner{{projectV2(number:$number){{{OPTIONS}}}}}}}}}"),
+                "-f", &format!("owner={owner}"), "-F", &format!("number={number}"), "-f", &format!("field={field}")])
+        }
+    };
+    found.map(|v| option_names(&v)).unwrap_or_default()
+}
+
+fn option_names(v: &Value) -> Vec<String> {
+    let boards = v.pointer("/data/repository/projectsV2/nodes").and_then(Value::as_array).cloned()
+        .unwrap_or_else(|| v.pointer("/data/repositoryOwner/projectV2").cloned().into_iter().collect());
+    let mut out: Vec<String> = vec![];
+    for name in boards.iter().flat_map(|b| strs(b.pointer("/field/options"), "name")) {
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    out
+}
+
 pub(crate) fn list(slug: &str) -> Result<Value> {
     let src = source_for(slug)?;
     let me = my_login(src.get("owner").and_then(Value::as_str).or_else(|| src.get("repo")?.as_str()?.split('/').next()));
     let mut items = match src.get("kind").and_then(Value::as_str) {
         Some("repo") => {
             let repo = src.get("repo").and_then(Value::as_str).context("issue source has no repo")?;
-            let mut args = vec!["issue", "list", "-R", repo, "--state", "open", "--limit", "100", "--json", "number,title,url,labels,assignees"];
+            const FIELDS: &str = "number,title,url,labels,assignees";
+            const WITH_STATUS: &str = "number,title,url,labels,assignees,projectItems";
+            let mut args = vec!["issue", "list", "-R", repo, "--state", "open", "--limit", "500"];
             let a = src.get("assignee").and_then(Value::as_str).unwrap_or("");
             if !a.is_empty() {
                 args.extend(["--assignee", a]);
@@ -103,7 +133,10 @@ pub(crate) fn list(slug: &str) -> Result<Value> {
             if !labels.is_empty() {
                 args.extend(["--label", &labels]);
             }
-            gh_json(&args)?
+            // the boards need a permission of their own: without it, the issues come without a status
+            let with_status = [&args[..], &["--json", WITH_STATUS]].concat();
+            let found = gh_json(&with_status).or_else(|_| gh_json(&[&args[..], &["--json", FIELDS]].concat()))?;
+            found
                 .as_array()
                 .cloned()
                 .unwrap_or_default()
@@ -119,7 +152,7 @@ pub(crate) fn list(slug: &str) -> Result<Value> {
                         labels: strs(i.get("labels"), "name"),
                         mine: !me.is_empty() && assignees.iter().any(|a| a == &me),
                         assignees,
-                        status: None,
+                        status: i.get("projectItems").and_then(Value::as_array).into_iter().flatten().find_map(|p| p.pointer("/status/name")?.as_str().filter(|s| !s.is_empty()).map(String::from)),
                         item_id: None,
                     }
                 })
@@ -165,7 +198,8 @@ pub(crate) fn list(slug: &str) -> Result<Value> {
         k => bail!("unknown issue source kind {k:?}"),
     };
     items.sort_by_key(|i| !i.mine); // stable: assigned-to-me first, gh's order otherwise
-    Ok(json!({ "source": src, "items": items }))
+    let columns = if items.iter().any(|i| i.status.is_some()) { columns(&src) } else { vec![] };
+    Ok(json!({ "source": src, "items": items, "columns": columns }))
 }
 
 pub(crate) fn show(repo: &str, number: &str) -> Result<Value> {
@@ -216,4 +250,17 @@ pub fn main(args: &[String]) -> Result<i32> {
         ["start", slug, item] => start(slug, item)?,
         _ => bail!("usage: wtd issues ls <slug> | show <owner/repo> <number> | start <slug> <project-item-id>"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_columns_of_either_kind_of_source() {
+        let field = |n: &[&str]| json!({ "field": { "options": n.iter().map(|n| json!({ "name": n })).collect::<Vec<_>>() } });
+        let repo = json!({ "data": { "repository": { "projectsV2": { "nodes": [field(&["Todo", "Done"]), { "field": null }, field(&["Done", "Later"])] } } } });
+        assert_eq!(option_names(&repo), ["Todo", "Done", "Later"]);
+        assert_eq!(option_names(&json!({ "data": { "repositoryOwner": { "projectV2": field(&["A"]) } } })), ["A"]);
+    }
 }

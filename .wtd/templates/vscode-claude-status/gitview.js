@@ -169,7 +169,7 @@ class GitView {
   follow(slug, name) {
     if (this.target && this.target.slug === slug && this.target.name === name) return;
     const wt = this.dev._wtPath(slug, name);
-    if (!fs.existsSync(path.join(wt, '.git'))) return;
+    if (!require('./wslpath.js').there(path.join(wt, '.git'))) return;
     this.target = { slug, name, wt };
     this.state = null; this._files.clear();
     this.refresh();

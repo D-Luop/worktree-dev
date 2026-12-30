@@ -62,4 +62,15 @@ function proposeSlug(name, taken) {
   }
 }
 
-module.exports = { parseTicket, parseRepoSource, githubOf, repoFor, validSlug, proposeSlug };
+// The issues in sections: one per board status in the board's order, yours before everyone's. The backlog goes after the
+// columns with work that's ready, and issues without a status last. → [{ name, items, status }]
+function byStatus(items, columns, rest) {
+  const later = (s) => /backlog|icebox|triage|later|someday/i.test(s);
+  const order = [...new Set((columns || []).concat(items.map((i) => i.status).filter(Boolean)))];
+  const names = order.filter((s) => !later(s)).concat(order.filter(later), '');
+  const part = (l, title) => names.map((s) => ({ name: title(s), status: s, items: l.filter((i) => (i.status || '') === s) }));
+  return part(items.filter((i) => i.mine), (s) => 'Assigned to you' + (s ? ' · ' + s : ''))
+    .concat(part(items.filter((i) => !i.mine), (s) => s || (order.length ? 'No status' : rest))).filter((s) => s.items.length);
+}
+
+module.exports = { byStatus, parseTicket, parseRepoSource, githubOf, repoFor, validSlug, proposeSlug };

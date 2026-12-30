@@ -709,6 +709,11 @@ fn claude_account(name: &str, dir: PathBuf, json: PathBuf) -> AccountInfo {
     let email = cfg.as_ref().and_then(|j| j.pointer("/oauthAccount/emailAddress")).and_then(Value::as_str).unwrap_or("").to_string();
     let plan = creds.as_ref().and_then(|c| c.pointer("/claudeAiOauth/subscriptionType")).and_then(Value::as_str).unwrap_or("").to_string();
     let logged_in = creds.as_ref().and_then(|c| c.pointer("/claudeAiOauth/accessToken")).and_then(Value::as_str).is_some_and(|t| !t.is_empty());
+    // signing out leaves the last login's details behind, and the record can be another login's
+    let id = |j: &Option<Value>, p: &str| j.as_ref().and_then(|j| j.pointer(p)).and_then(Value::as_str).map(String::from);
+    let (signed_in, recorded) = (id(&creds, "/claudeAiOauth/accountUuid"), id(&cfg, "/oauthAccount/accountUuid"));
+    let email = if !logged_in || signed_in.zip(recorded).is_some_and(|(a, b)| a != b) { String::new() } else { email };
+    let plan = if logged_in { plan } else { String::new() };
     AccountInfo { provider: "claude", name: name.into(), dir: dir.to_string_lossy().into(), email, plan, logged_in, roles: vec![] }
 }
 
@@ -1067,6 +1072,25 @@ mod tests {
         assert_eq!(github_repo_from_url("git@github.com:a/b.git").as_deref(), Some("a/b"));
         assert_eq!(github_repo_from_url("https://gitlab.com/a/b"), None);
         assert_eq!(github_repo_from_url("(local)"), None);
+    }
+
+    #[test]
+    fn an_account_shows_only_its_own_login() {
+        let d = std::env::temp_dir().join(format!("wtd-acct-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let get = |token: &str, login: Option<&str>| {
+            let mut o = json!({ "accessToken": token, "subscriptionType": "team" });
+            if let Some(l) = login { o["accountUuid"] = json!(l); }
+            std::fs::write(d.join(".credentials.json"), json!({ "claudeAiOauth": o }).to_string()).unwrap();
+            std::fs::write(d.join(".claude.json"), json!({ "oauthAccount": { "emailAddress": "a@a.test", "accountUuid": "one" } }).to_string()).unwrap();
+            let a = claude_account("work", d.clone(), d.join(".claude.json"));
+            (a.logged_in, a.email, a.plan)
+        };
+        assert_eq!(get("t", Some("one")), (true, "a@a.test".into(), "team".into()));
+        assert_eq!(get("t", None), (true, "a@a.test".into(), "team".into()));
+        assert_eq!(get("t", Some("two")), (true, "".into(), "team".into()));
+        assert_eq!(get("", None), (false, "".into(), "".into()));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

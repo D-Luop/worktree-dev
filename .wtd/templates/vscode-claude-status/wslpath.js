@@ -21,6 +21,17 @@ function windowsWorktree(wt) {
   return /^gitdir: [A-Za-z]:/.test(t) ? m[1].toUpperCase() + ':/' + m[2] : null;
 }
 
+// Is it there? VS Code keeps extensions from reading \\wsl.localhost until its `security.allowedUNCHosts`
+// setting names it. git still works then (it runs inside the distro), so a path it hides counts as there.
+function there(p) {
+  try { fs.statSync(p); return true; } catch (e) { return e.code === 'ERR_UNC_HOST_NOT_ALLOWED'; }
+}
+// → the host VS Code keeps us from reading, else null
+function blocked(p) {
+  try { fs.statSync(p); } catch (e) { if (e.code === 'ERR_UNC_HOST_NOT_ALLOWED') return /^[\\/]{2}([^\\/]+)/.exec(p)[1]; }
+  return null;
+}
+
 // git in a worktree: `git -C <wt> …`, or `wsl.exe -d <distro> --cd <path> --exec git …` for a WSL one
 function gitCommand(wt, args) {
   const w = fromUnc(wt);
@@ -48,4 +59,4 @@ function home(distro, user) {
   return '\\\\wsl.localhost\\' + distro + (user === 'root' ? '\\root' : '\\home' + (user ? '\\' + user : ''));
 }
 
-module.exports = { home, fromUnc, windowsWorktree, gitCommand, wslShell, remoteUri };
+module.exports = { there, blocked, home, fromUnc, windowsWorktree, gitCommand, wslShell, remoteUri };

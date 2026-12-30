@@ -35,4 +35,9 @@ assert.strictEqual(ns.proposeSlug('r.js', []), 'r-js');
 assert.strictEqual(ns.validSlug('ok_1', []), null);
 assert.ok(ns.validSlug('a b', []));
 assert.ok(ns.validSlug('x', ['x']));
+const sections = (l, c) => ns.byStatus(l, c, 'Issues').map((s) => s.name + ':' + s.items.map((i) => i.n).join());
+const it = (n, status, mine) => ({ n, status, mine: !!mine });
+assert.deepStrictEqual(sections([it(1, 'Todo', true), it(2, 'Backlog'), it(3, null), it(4, 'In Progress'), it(5, 'Todo'), it(6, 'Odd')], ['Backlog', 'Todo', 'In Progress', 'Done']),
+  ['Assigned to you · Todo:1', 'Todo:5', 'In Progress:4', 'Odd:6', 'Backlog:2', 'No status:3']);
+assert.deepStrictEqual(sections([it(1), it(2)], []), ['Issues:1,2']);
 console.log('newsession checks ok');
