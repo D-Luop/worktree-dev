@@ -1,5 +1,5 @@
 //! `wtd peer ls | detect | add <name> [-- command…] | rm <name> | test <name> | retry [<name>] |
-//! restart <name> | run <name> -- <wtd command…>`. A table for a person, JSON otherwise (the Settings page).
+//! restart <name> | accounts <name> | run <name> -- <wtd command…>`. A table for a person, JSON otherwise (the Settings page).
 
 use std::io::{IsTerminal, Read, Write};
 use std::path::Path;
@@ -16,7 +16,7 @@ use crate::client::Client;
 use crate::settings::{load_config, out, update_config};
 use crate::{paths, platforms, sys};
 
-const USAGE: &str = "usage: wtd peer ls | detect | add <name> [-- <command…>] | rm <name> | test <name> | retry [<name>] | restart <name> | run <name> -- <wtd command…>";
+const USAGE: &str = "usage: wtd peer ls | detect | add <name> [-- <command…>] | rm <name> | test <name> | retry [<name>] | restart <name> | accounts <name> | run <name> -- <wtd command…>";
 /// Finding installs may boot a distro.
 const LOOK_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -60,6 +60,12 @@ pub fn main(args: &[String]) -> Result<i32> {
         }
         ["retry"] => { retry(None); Ok(0) }
         ["retry", name] => { retry(Some(name)); Ok(0) }
+        // its logins and their limits; a client of its own, since a peer link isn't sent them
+        ["accounts", name] => {
+            let mut w = Wire::open(&super::find(&dev, name)?)?;
+            w.hello("cli", &dev)?;
+            out(json!(w.snapshot(LOOK_TIMEOUT)?.accounts))
+        }
         ["restart", name] => {
             restart(&dev, &super::find(&dev, name)?)?;
             println!("restarted the daemon on {name}");

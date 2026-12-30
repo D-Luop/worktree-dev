@@ -30,7 +30,8 @@ A daemon tells a peer only about its own worktrees, so two that list each other 
 | Changes, ticket, plan, previews | When the folder can be reached (`/mnt/c/…`, `\\wsl.localhost\…`). Otherwise the panel says why. |
 | Done on merge, resume after a limit, daily log, git identities | Each daemon does its own worktrees, by its own settings. |
 | Review, preflight | No: run them on that side. |
-| CPU and memory, account usage, boards, the ticket and preview icons in the list | This side only. |
+| Account usage | Both sides, one entry per login; the other side's is asked for once a minute (`wtd peer accounts`). |
+| CPU and memory, boards, the ticket and preview icons in the list | This side only. |
 
 ## Choices
 

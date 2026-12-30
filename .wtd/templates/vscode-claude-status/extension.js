@@ -1367,8 +1367,28 @@ class DevSummaryProvider {
     // the daemon polls usage; while it's stopped the last pushed numbers stay (marked stale by age)
     const list = (this.daemon && this.daemon.accounts) || [];
     for (const a of list) this._lastUsage[a.name] = a;   // for the ⇄ account-switch target pick
-    this.view.webview.postMessage({ type: 'limits', accounts: list });
+    this._askPeerLimits();
+    const there = [...this._peerLimits].map(([peer, accounts]) => ({ peer, accounts, text: this._peerBadge(peer) }));
+    this.view.webview.postMessage({ type: 'limits', accounts: peers.mergeAccounts(list, IS_WIN ? 'Windows' : 'here', there), places: there.length > 0 });
     if (list.length) this._maybeNotifyLimit(list);
+  }
+
+  _peerBadge(peer) {
+    const w = [...this.daemon.wts.values()].find((x) => x.peer === peer);
+    const p = (this.daemon.peers || []).find((x) => x.name === peer) || {};
+    return (peers.badge(w || { peer, platform: p.platform }) || { text: peer }).text;
+  }
+  // a peer's sessions run on its own logins: ask it for their limits, once a minute while the panel shows
+  _askPeerLimits() {
+    this._peerLimits = this._peerLimits || new Map();
+    const up = ((this.daemon && this.daemon.running && this.daemon.peers) || []).filter((p) => p.state === 'connected').map((p) => p.name);
+    for (const p of [...this._peerLimits.keys()]) if (!up.includes(p)) this._peerLimits.delete(p);
+    this._peerAsked = this._peerAsked || new Map();
+    for (const p of up) {
+      if (Date.now() - (this._peerAsked.get(p) || 0) < 50000) continue;
+      this._peerAsked.set(p, Date.now());
+      wtdJson(['peer', 'accounts', p]).then((l) => { if (Array.isArray(l)) { this._peerLimits.set(p, l); this._postLimits(); } }, () => {});
+    }
   }
 
   // When a logged-in account crosses ~95% of a limit, nudge the user ONCE per reset window (deduped by
@@ -1632,7 +1652,10 @@ class DevSummaryProvider {
 
   /* --- account usage --- */
   .acctblk{margin-bottom:6px;}
-  .acct{color:var(--vscode-descriptionForeground);margin:0 0 2px 2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .acct{color:var(--vscode-descriptionForeground);margin:0 0 2px 2px;display:flex;align-items:center;gap:5px;white-space:nowrap;}
+  .acct .who{overflow:hidden;text-overflow:ellipsis;}
+  .acct.mine{color:var(--vscode-foreground);font-weight:600;}
+  .acct .badge{font-weight:400;}
   .bar{display:flex;align-items:center;gap:6px;height:15px;padding:0 2px;}
   .lbl{width:18px;color:var(--vscode-descriptionForeground);}
   .track{flex:1;height:4px;border-radius:2px;background:var(--vscode-input-background,rgba(127,127,127,.18));overflow:hidden;}
@@ -1771,7 +1794,7 @@ class DevSummaryProvider {
 <script>
   const vsc = acquireVsCodeApi();
   window.addEventListener('error', e => { try{ vsc.postMessage({cmd:'jsError', msg: String(e.message||e)+' @'+(e.lineno||'?')}); }catch(_){} });
-  let accts=[], ros=[], mon=null, asstState={}, termState={}, multiAcct=false, daemon={installed:false,running:false,busy:false};
+  let accts=[], places=false, ros=[], mon=null, asstState={}, termState={}, multiAcct=false, daemon={installed:false,running:false,busy:false};
   let groupsData=null, canEditGroups=false;   // null = legacy repo grouping
   const saved = vsc.getState() || {};
   let activeOnly = !!saved.activeOnly, query = saved.query || '', searchOpen = !!saved.searchOpen, statuses = new Set(saved.statuses || []);
@@ -1814,10 +1837,13 @@ class DevSummaryProvider {
   function renderLim(){
     const el=document.getElementById('lim');
     if(!accts || !accts.length){ el.innerHTML='<div class="none">'+(daemon.installed&&!daemon.running?'usage paused — daemon stopped':'waiting for usage…')+'</div>'; return; }
+    const cur = ros.find(w=>w.current);
     el.innerHTML = accts.map(a=>{
       const same = a.email && accts.some(b=>b!==a && b.provider===a.provider && b.email===a.email);   // one login, two accounts
       const label = (a.provider==='codex'?'Codex · ':'') + (a.email ? a.email+(same?' ('+a.name+')':'') : a.name);
-      const head = '<div class="acct" title="'+esc(label)+'">'+esc(label)+'</div>';
+      const mine = cur && (a.ids||[]).some(i=>i.peer===(cur.peer||'') && i.name===(cur.account||'default'));
+      const head = '<div class="acct'+(mine?' mine':'')+'" title="'+esc(label)+(mine?' · the selected session runs on this login':'')+'"><span class="who">'+esc(label)+'</span>'
+        + (places?(a.places||[]).map(p=>'<span class="badge">'+esc(p)+'</span>').join(''):'')+'</div>';
       if(a.nologin) return '<div class="acctblk">'+head+'<div class="none">not logged in</div></div>';
       const f=a.five_hour||{}, s=a.seven_day||{};
       const age = ago(a.ts); const stale = age >= 150;
@@ -2139,9 +2165,9 @@ class DevSummaryProvider {
   window.addEventListener('message', e => {
     const m=e.data; if(!m) return;
     if(m.type==='update'){ upd=m.u; renderUpd(); }
-    else if(m.type==='limits'){ accts=m.accounts||[]; renderLim(); }
+    else if(m.type==='limits'){ accts=m.accounts||[]; places=!!m.places; renderLim(); }
     else if(m.type==='roster'){ ros=(m.rows||[]).map(asMerged); asstState=m.assistant||{}; termState=m.terminal||{}; multiAcct=!!m.multiAccount;
-      groupsData=m.groups||null; sections=m.sections||null; canEditGroups=!!m.canEditGroups; renderRoster(); }
+      groupsData=m.groups||null; sections=m.sections||null; canEditGroups=!!m.canEditGroups; renderRoster(); renderLim(); }
     else if(m.type==='costs'){ costs=Object.fromEntries((m.rows||[]).map(r=>[r.id,r])); renderCosts(); }
     else if(m.type==='monitor'){ mon=m.m; renderMonitor(); renderRes(); }
     else if(m.type==='daemon'){ daemon={installed:!!m.installed, running:!!m.running, busy:!!m.busy}; renderRoster(); renderLim(); renderMonitor(); }
