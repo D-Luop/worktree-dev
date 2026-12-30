@@ -40,7 +40,7 @@ function wtdStream(exe, args, onLine) {
 }
 
 class SettingsPanel {
-  // deps: { vscode, wtdExe(), media (Uri), daemon (DaemonClient|null), daemonInstalled(), toggleDaemon(want), restartToUpdate(), log(msg) }
+  // deps: { vscode, wtdExe(), media (Uri), daemon (DaemonClient|null), daemonInstalled(), toggleDaemon(want), restartToUpdate(), restartAll(), log(msg) }
   constructor(deps) { this.d = deps; this.panel = null; this._logins = new Map();
     this.signIns = new Logins({ exe: () => this.d.wtdExe(), post: (m) => this.post(m), done: () => this.reload(),
       copy: (t) => this.d.vscode.env.clipboard.writeText(t),
@@ -266,6 +266,7 @@ class SettingsPanel {
       case 'updCheck': return run(['update']);
       case 'updSetup': return run(['update', 'setup'], (line) => { if (/^\d+%$/.test(line)) this.post({ type: 'setup', pct: line }); });
       case 'updApply': this.d.restartToUpdate(); return;
+      case 'restartAll': this.d.restartAll(); return;
     }
   }
 }
@@ -758,6 +759,7 @@ function settingsHtml() {
   }
 
   // ---------- Daemon & tray ----------
+  const restartAllBtn=()=>'<button class="secondary" data-act="restartAll" title="Restarts the daemon here and on every connected install, then reloads this window">'+ico('debug-restart')+'Restart all &amp; reload</button>';
   function daemonSection(){
     const d=D.daemon||{};
     if(!d.installed) return '<div class="note warn">'+ico('warning')+'<div>wtd isn’t installed — run the WorkTreeDev installer, or <span class="mono">install.sh</span> from a checkout (needs Rust).</div></div>';
@@ -765,7 +767,7 @@ function settingsHtml() {
       + (d.running?'<span class="chip ok">'+ico('circle-filled')+'running</span>':'<span class="chip">'+ico('circle-outline')+'stopped</span>')+'</div>'
       + '<div class="sub">Live status, git state, usage and metrics. It never starts by itself. Stopping it ends the sessions it hosts; they resume when you reopen them.</div></div><div class="acts">'
       + (d.running?'<button class="secondary" data-act="daemon" data-v="0">'+ico('debug-stop')+'Stop</button>':'<button class="primary" data-act="daemon" data-v="1">'+ico('play')+'Start</button>')
-      + '</div></div></div>'
+      + restartAllBtn()+'</div></div></div>'
       + (HOST(D)==='Linux'?'':'<div class="card"><div class="hd"><div class="ico">'+ico('pulse')+'</div><div class="main"><div class="name">Tray icon</div>'
       + '<div class="sub">Start/stop the daemon and jump to this window from the notification area.</div></div><div class="acts">'
       + '<button class="secondary" data-act="traySpawn">'+ico('eye')+'Show icon</button></div></div>'
@@ -809,7 +811,7 @@ function settingsHtml() {
       return '<div class="card"><div class="hd"><div class="ico">'+ico('cloud-download')+'</div><div class="main"><div class="name">WorkTreeDev '+v+'<span class="chip">side by side</span></div>'
         + '<div class="sub">'+(b?(ui.setupPct?'Downloading Setup — '+esc(ui.setupPct):'Checking…'):u.error?'Last check failed: '+esc(u.error):u.latest?esc(u.latest)+' is available':u.last_check?'Up to date · checked '+new Date(u.last_check*1000).toLocaleString():'Not checked yet')+'</div></div><div class="acts">'
         + (u.latest?'<button class="primary" data-act="updSetup"'+(b?' disabled':'')+'>'+ico(b?'loading':'cloud-download',b?'spin':'')+'Update…</button>':'')
-        + '<button class="secondary" data-act="updCheck"'+(b?' disabled':'')+'>'+ico('refresh')+'Check now</button></div></div><div class="body">'
+        + '<button class="secondary" data-act="updCheck"'+(b?' disabled':'')+'>'+ico('refresh')+'Check now</button>'+restartAllBtn()+'</div></div><div class="body">'
         + (ui.results.upd?'<div class="note '+(ui.results.upd.ok?'ok':'err')+'">'+ico(ui.results.upd.ok?'pass':'error')+'<div>'+ui.results.upd.html+'</div></div>':'')
         + '<div class="help" style="margin:0 0 10px">Update downloads the new Setup and opens it, with this install’s choices filled in.'+(n?' '+n+' live session'+(n===1?'':'s')+' in the daemon will be interrupted.':'')+'</div>'
         + channels(opt)+'</div></div>';
@@ -954,6 +956,7 @@ function settingsHtml() {
     else if((a==='updCheck'&&D.update&&D.update.mode==='side')||a==='updSetup'){ ui.busy.upd=true; ui.setupPct=''; delete ui.results.upd; render(); send({op:a, key:'upd'}); }
     else if(a==='updCheck') send({op:'updCheck'});
     else if(a==='updApply') send({op:'updApply'});
+    else if(a==='restartAll') send({op:'restartAll'});
     else if(a==='reposDirPick') send({op:'reposDirPick'});
     else if(a==='reposDirPickWsl') send({op:'reposDirPickWsl'});
     else if(a==='reposDirClear') send({op:'reposDirClear'});
@@ -997,7 +1000,7 @@ function settingsHtml() {
       render(); }
     else if(m.type==='done'){
       const k=m.key;
-      if(k==='upd'){ ui.busy.upd=false; ui.results.upd=!m.ok?{ok:false,html:esc(m.error)}:m.result&&m.result.started?{ok:true,html:'Setup for '+esc(m.result.started)+' is open. Follow it, then reload this window.'}:null; }
+      if(k==='upd'){ ui.busy.upd=false; ui.results.upd=!m.ok?{ok:false,html:esc(m.error)}:m.result&&m.result.started?{ok:true,html:'Setup for '+esc(m.result.started)+' is open. Follow it, then press Restart all &amp; reload.'}:null; }
       else if(m.op==='repoAdd'){ ui.busy[k]=false; ui.results[k]=m.ok?{ok:true,html:'Added. Start a session on it from New Session.'}:(m.cancelled?null:{ok:false,html:esc(m.error)}); if(m.ok){ ui.forms['repo:+']={}; } }
       else if(m.op==='repoFetch'){ ui.busy[k]=false; if(m.ok) setTimeout(()=>{ delete ui.logs[k]; render(); }, 4000); else (ui.logs[k]=ui.logs[k]||[]).push('✗ '+m.error); }
       else if(m.op==='repoSetGithub'){

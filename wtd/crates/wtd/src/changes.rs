@@ -155,7 +155,7 @@ pub fn working(wt: &Path) -> Vec<FileDiff> {
 
 /// One commit's changes (first parent for merges).
 pub fn commit(wt: &Path, sha: &str) -> Vec<FileDiff> {
-    parse_patch(&git(wt, &["diff-tree", "-p", "--no-color", "--no-commit-id", "--find-renames", "--root", "-m", "--first-parent", sha]).unwrap_or_default())
+    parse_patch(&git(wt, &["diff-tree", "-p", "--no-color", "--no-commit-id", "--find-renames", "--root", "--diff-merges=first-parent", sha]).unwrap_or_default())
 }
 
 fn unquote(p: &str) -> String {
