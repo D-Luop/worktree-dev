@@ -1555,9 +1555,10 @@ class DevSummaryProvider {
   // Every daemon (the connected installs', then this one) and this window. Their sessions are resumed.
   async restartAll() {
     if (!daemonInstalled() || this._restartingAll) return;
-    const peers = this.daemon.running ? (await wtdJson(['peer', 'ls', '--json']).catch(() => [])).filter((p) => p.state === 'connected').map((p) => p.name) : [];
+    const all = this.daemon.running ? (await wtdJson(['peer', 'ls', '--json']).catch(() => [])).filter((p) => p.state === 'connected') : [];
+    const names = all.map((p) => p.name), apart = all.filter((p) => !peers.follows(p)).map((p) => p.name);   // the rest restart with ours
     const n = [...this.daemon.wts.values()].filter((w) => w.hosted).length;
-    const where = peers.length ? 'the daemons here and on ' + peers.join(', ') : 'the daemon here';
+    const where = names.length ? 'the daemons here and on ' + names.join(', ') : 'the daemon here';
     const go = await vscode.window.showWarningMessage('Restart ' + where + ', and reload this window?', { modal: true,
       detail: n ? n + ' agent session' + (n === 1 ? '' : 's') + ' will restart. Any turn in progress is interrupted; sessions reopen by themselves and keep their conversations.' : 'No agent sessions are running in them.' }, 'Restart and reload');
     if (!go) return;
@@ -1568,7 +1569,7 @@ class DevSummaryProvider {
       res();
     }));
     await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Restarting ' + where + '…' }, async () => {
-      await Promise.all(peers.map((p) => step(p, ['peer', 'restart', p])));
+      await Promise.all(apart.map((p) => step(p, ['peer', 'restart', p])));
       await step('here', ['daemon', 'restart']);
     });
     this._restartingAll = false;
@@ -1586,12 +1587,12 @@ class DevSummaryProvider {
     const hosted = start ? 0 : [...this.daemon.wts.values()].filter((w) => w.hosted).length;
     if (hosted && !this._confirmedStop) {
       vscode.window.showWarningMessage('Stop the WorkTreeDev daemon?', { modal: true,
-        detail: hosted + ' agent session' + (hosted === 1 ? ' is' : 's are') + ' running in it and will end. Their conversations can be resumed by reopening the worktrees.' }, 'Stop and end sessions')
+        detail: hosted + ' agent session' + (hosted === 1 ? ' is' : 's are') + ' running in it' + ((this.daemon.peers || []).some(peers.follows) ? ' and in WSL, which stops with it,' : '') + ' and will end. Their conversations can be resumed by reopening the worktrees.' }, 'Stop and end sessions')
         .then((ch) => { if (ch) { this._confirmedStop = true; this.toggleDaemon(false); this._confirmedStop = false; } });
       return;
     }
     this._daemonBusy = true; this._postDaemon();
-    cp.execFile(wtdExe(), start ? ['daemon', 'start'] : ['daemon', 'stop', '--force'], { timeout: 15000, windowsHide: true }, (e, so, se) => {
+    cp.execFile(wtdExe(), start ? ['daemon', 'start'] : ['daemon', 'stop', '--force'], { timeout: 90000, windowsHide: true }, (e, so, se) => {
       this._daemonBusy = false;
       if (e) vscode.window.showErrorMessage('wtd daemon ' + (start ? 'start' : 'stop') + ' failed: ' + ((se || '').trim() || e.message));
       this._postDaemon();

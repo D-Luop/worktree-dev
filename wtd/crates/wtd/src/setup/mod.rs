@@ -738,7 +738,7 @@ impl Setup {
         let exe = self.layout.exe();
         self.step("tray", "stop the tray + daemon, remove start at logon", |_| {
             let _ = quiet(Command::new(&exe).args(["tray", "--quit"])).status();
-            let _ = quiet(Command::new(&exe).args(["daemon", "stop"])).status();
+            let _ = quiet(Command::new(&exe).args(["daemon", "stop", "--here"])).status();
             tray::remove_start_at_logon();
             println!("    Run key removed; tray asked to quit; daemon stop requested (hosted sessions keep it running)");
             Ok(())
@@ -783,7 +783,7 @@ impl Setup {
         if exe.is_file() {
             println!("==> stopping its tray + daemon");
             let _ = quiet(Command::new(&exe).args(["tray", "--quit"])).status();
-            let _ = quiet(Command::new(&exe).args(["daemon", "stop"])).status();
+            let _ = quiet(Command::new(&exe).args(["daemon", "stop", "--here"])).status();
             if quiet(Command::new(&exe).args(["daemon", "status"])).status().is_ok_and(|s| s.success()) {
                 bail!("the daemon still runs sessions, so nothing was removed: close them, or run `{} daemon stop --force`, then try again", exe.display());
             }

@@ -274,10 +274,10 @@ enum End {
 fn run_link(d: &Arc<Daemon>, p: &Peer, no: u64, ctl: &Receiver<()>) {
     let mut backoff = BACKOFF_MIN;
     let mut said = String::new();
-    let mut asked = false;
+    let mut asked = true; // the daemon was just started, or the peer added: its distro may boot
     loop {
         let started = Instant::now();
-        let end = match asleep(p) {
+        let end = match p.asleep() {
             Some(why) if !asked => End::Lost(why),
             _ => connect_and_follow(d, p, no, ctl).unwrap_or_else(|e| End::Lost(format!("{e:#}"))),
         };
@@ -318,25 +318,6 @@ fn run_link(d: &Arc<Daemon>, p: &Peer, no: u64, ctl: &Receiver<()>) {
             update(d, &p.name, no, |l| l.info.state = PeerState::Connecting);
         }
     }
-}
-
-/// `wsl.exe -d <distro>` boots a distro that is shut down. Retrying in the background mustn't, or
-/// `wsl --shutdown` would never last; connecting because the user asked may.
-fn asleep(p: &Peer) -> Option<String> {
-    if !cfg!(windows) {
-        return None;
-    }
-    let distro = wsl_distro(&p.command)?;
-    let up = wsl_backend::running_distros().iter().any(|r| r.eq_ignore_ascii_case(distro));
-    (!up).then(|| format!("{distro} isn't running; Connect starts it"))
-}
-
-fn wsl_distro(command: &[String]) -> Option<&str> {
-    let exe = command.first()?.rsplit(['/', '\\']).next()?.to_ascii_lowercase();
-    if exe != "wsl.exe" && exe != "wsl" {
-        return None;
-    }
-    command.windows(2).find(|w| w[0] == "-d" || w[0] == "--distribution").map(|w| w[1].as_str())
 }
 
 fn connect_and_follow(d: &Arc<Daemon>, p: &Peer, no: u64, ctl: &Receiver<()>) -> Result<End> {
@@ -442,7 +423,7 @@ impl View {
     fn new(p: &Peer, hello: &Value) -> View {
         let host = Platform::host();
         let own_distro = std::env::var("WSL_DISTRO_NAME").ok();
-        let distro = hello["distro"].as_str().or_else(|| wsl_distro(&p.command));
+        let distro = hello["distro"].as_str().or_else(|| p.wsl_distro());
         let theirs: Platform = hello["platform"].as_str().and_then(|s| s.parse().ok()).unwrap_or_default();
         let machine = hello["machine"].as_str().filter(|m| !m.is_empty());
         let same_system = host == Platform::Linux
@@ -702,8 +683,9 @@ mod tests {
     #[test]
     fn finds_the_distro_a_command_goes_through() {
         let c = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
-        assert_eq!(wsl_distro(&c("wsl.exe -d Ubuntu --exec /x/wtd bridge")), Some("Ubuntu"));
-        assert_eq!(wsl_distro(&c(r"C:\Windows\System32\wsl.exe --distribution Deb --exec x")), Some("Deb"));
-        assert_eq!(wsl_distro(&c("/mnt/c/x/wtd.exe bridge -d y")), None);
+        let distro = |command: Vec<String>| Peer { name: "x".into(), command }.wsl_distro().map(String::from);
+        assert_eq!(distro(c("wsl.exe -d Ubuntu --exec /x/wtd bridge")).as_deref(), Some("Ubuntu"));
+        assert_eq!(distro(c(r"C:\Windows\System32\wsl.exe --distribution Deb --exec x")).as_deref(), Some("Deb"));
+        assert_eq!(distro(c("/mnt/c/x/wtd.exe bridge -d y")), None);
     }
 }

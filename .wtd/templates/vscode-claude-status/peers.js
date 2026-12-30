@@ -67,4 +67,10 @@ function onePerDistro(list) {
     .map((p) => (p.kind === 'peer' && p.ok ? Object.assign({}, p, { direct: list.find((d) => d.kind === 'wsl' && d.id === p.platform) || null }) : p));
 }
 
-module.exports = { onePerDistro, mergeAccounts, split, tabName, shell, noFiles, badge };
+// an install in WSL seen from Windows: its daemon starts, stops and restarts with ours
+function follows(p) {
+  const c = (p && p.command) || [], exe = String(c[0] || '').split(/[\\/]/).pop().toLowerCase();
+  return (exe === 'wsl.exe' || exe === 'wsl') && c[c.length - 1] === '--start';
+}
+
+module.exports = { follows, onePerDistro, mergeAccounts, split, tabName, shell, noFiles, badge };

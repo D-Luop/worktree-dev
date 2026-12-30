@@ -1,7 +1,7 @@
 //! Bring a side-by-side install on the other side of WSL to a release: `wtd peer update <name>`, and part of
 //! `wtd update setup`, so both sides move together. The release is downloaded and checked here and installed
 //! there by its own `wtd setup`, so a peer too old to know about updates can be updated too. Then its daemon
-//! restarts, which resumes the sessions it hosted.
+//! restarts, which resumes the sessions it hosted. [`install`] puts a first one in a distro (`wtd peer on`).
 
 use std::path::Path;
 use std::process::Command;
@@ -29,24 +29,35 @@ fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
-fn script(dev: &str, tar: &Path) -> String {
+/// Where a first install goes, in the distro's home.
+const NEW_DIR: &str = "worktree-dev";
+
+/// `dev`: the shell word for its dev root. `fresh`: nothing may be there yet.
+fn script(dev: &str, fresh: bool, tar: &Path) -> String {
     let tar = quote(&tar.to_string_lossy());
     let tar = if cfg!(windows) { format!("$(wslpath -u {tar})") } else { tar };
+    // setup wants a first install's folder to itself, so that one unpacks next to it, and takes back a half-made one
+    let (check, at, undo) = if fresh {
+        (r#"[ ! -e "$dev" ] || { echo "$dev already exists"; exit 1; }"#, "$dev", r#"[ -n "$ok" ] || rm -rf "$dev""#)
+    } else {
+        (r#"[ "$(cat "$dev/.wtd/isolated")" = next ]"#, "$dev/.wtd/update", ":")
+    };
     format!(
         r#"set -e
 unset WTD_DEV WTD_PIPE WTD_PROGRAM_DIR WTD_DEV_SOURCE WTD_PEERS WTD_WORKTREE WTD_SESSION
 exec 2>&1
 dev={dev}
-[ "$(cat "$dev/.wtd/isolated")" = next ]
+{check}
 tar={tar}
-t="$(mktemp -d "$dev/.wtd/update.XXXXXX")"
-trap 'rm -rf "$t"' EXIT
+t="$(mktemp -d "{at}.XXXXXX")"
+ok=
+trap 'rm -rf "$t"; {undo}' EXIT
 tar -xzf "$tar" -C "$t"
 timeout 90 "$t/bin/wtd" setup --isolated next --dev-root "$dev" --from "$t" --yes </dev/null || true
 cmp "$t/bin/wtd" "$dev/.wtd/bin/wtd"
+ok=1
 echo {DONE}
 "#,
-        dev = quote(dev),
     )
 }
 
@@ -61,10 +72,28 @@ fn version_of(dev: &Path, p: &Peer) -> Result<String> {
 /// Install release `m` there when it is newer. The version it was on, or None if there was nothing to do.
 pub fn update(dev: &Path, p: &Peer, m: &Manifest) -> Result<Option<String>> {
     let Some((prefix, there)) = place(p) else { bail!("{} isn't a side-by-side install in WSL; update it on its side", p.name) };
+    super::may_start(); // to ask its version
     let (was, new) = (version_of(dev, p)?, m.version());
     if !updater::is_newer(&new, &was) {
         return Ok(None);
     }
+    put(prefix, &quote(&there), false, m)?;
+    cli::restart(dev, p).context("installed, but its daemon didn't restart")?;
+    match version_of(dev, p)? {
+        v if v == new => Ok(Some(was)),
+        v => bail!("installed {new}, but its daemon answers as {v}"),
+    }
+}
+
+/// A first install in `distro`, side by side with whatever else is there, from the newest release.
+pub fn install(distro: &str) -> Result<()> {
+    let m = updater::check(updater::Settings::load().channel)?;
+    put(["wsl.exe", "-d", distro, "--exec"].map(String::from).to_vec(), &format!(r#""$HOME/{NEW_DIR}""#), true, &m)
+}
+
+/// Download release `m` here and have its own `wtd setup` install it there.
+fn put(prefix: Vec<String>, dev: &str, fresh: bool, m: &Manifest) -> Result<()> {
+    let new = m.version();
     let a = m.linux.as_ref().with_context(|| format!("{new} has no Linux build"))?;
     let tar = updater::Layout::installed().pending_dir(&new).join(format!("worktree-dev-{new}-linux-x64.tar.gz"));
     updater::fetch_asset(a, &tar, &fetch::Opts::default(), &|_, _| {})?;
@@ -75,7 +104,7 @@ pub fn update(dev: &Path, p: &Peer, m: &Manifest) -> Result<Option<String>> {
     for _ in 0..TRIES {
         let mut c = Command::new(&argv[0]);
         c.args(&argv[1..]);
-        said = cli::output_with(c, &script(&there, &tar), INSTALL_TIMEOUT)?;
+        said = cli::output_with(c, &script(dev, fresh, &tar), INSTALL_TIMEOUT)?;
         if !said.contains("Wsl/Service/") {
             break;
         }
@@ -85,11 +114,7 @@ pub fn update(dev: &Path, p: &Peer, m: &Manifest) -> Result<Option<String>> {
         bail!("installing {new} there failed: {}", tail[tail.len().saturating_sub(3)..].join(" · "));
     }
     let _ = std::fs::remove_file(&tar);
-    cli::restart(dev, p).context("installed, but its daemon didn't restart")?;
-    match version_of(dev, p)? {
-        v if v == new => Ok(Some(was)),
-        v => bail!("installed {new}, but its daemon answers as {v}"),
-    }
+    Ok(())
 }
 
 /// Update every peer that can be; one that fails doesn't stop the others. `say` gets each name as it starts.
@@ -140,14 +165,15 @@ mod tests {
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         let tar = t.join("a.tar.gz");
         assert!(Command::new("tar").arg("-czf").arg(&tar).arg("-C").arg(&load).arg("bin").status().unwrap().success());
-        let run = || {
+        let run = |fresh: bool| {
             let mut c = Command::new("sh");
             c.arg("-s");
-            cli::output_with(c, &script(&dev.to_string_lossy(), &tar), Duration::from_secs(20)).unwrap()
+            cli::output_with(c, &script(&quote(&dev.to_string_lossy()), fresh, &tar), Duration::from_secs(20)).unwrap()
         };
-        assert!(!run().contains(DONE), "not a side-by-side install");
+        assert!(!run(false).contains(DONE), "not a side-by-side install");
         std::fs::write(dev.join(".wtd/isolated"), "next\n").unwrap();
-        assert!(run().contains(DONE));
+        assert!(run(false).contains(DONE));
+        assert!(run(true).contains("already exists") && dev.join(".wtd/isolated").is_file(), "a first install never writes over one");
         let mut left: Vec<_> = std::fs::read_dir(dev.join(".wtd")).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
         left.sort();
         assert_eq!(left, ["bin", "isolated"]);

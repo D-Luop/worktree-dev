@@ -37,8 +37,9 @@ A daemon tells a peer only about its own worktrees, so two that list each other 
 
 - **An unreachable peer's rows stay, marked.** Removing them would drop them from groups and close the context you were working in, and hide the reason. After 5 s they are marked and no longer count as live. No dialogs; opening one says what is wrong and offers *Connect*.
 - **Nothing local waits for a peer.** The link has its own threads. Slow requests (create, archive, remove) use a connection of their own.
-- **A stopped distro is not booted in the background**, only by *Connect* or `wtd peer retry`. While connected, the link does keep the distro running.
-- **A daemon you stopped stays stopped.** Start it there. This side notices within a minute, or at once with *Connect*.
+- **A stopped distro is not booted in the background**, only by *Connect*, `wtd peer retry` or starting the daemon here. While connected, the link does keep the distro running.
+- **WSL follows Windows.** An install reached with `wsl.exe … bridge --start` stops and restarts with the Windows daemon, and the link starts it. While the Windows daemon is stopped, no Windows command starts it. Not the other way round.
+- **A daemon you stopped on its own side stays stopped.** Start it there. This side notices within a minute, or at once with *Connect*.
 - **Attaching goes through the client's own bridge**, not through the local daemon, so typing doesn't share a pipe with anything and a local daemon restart doesn't end it.
 
 ## Security

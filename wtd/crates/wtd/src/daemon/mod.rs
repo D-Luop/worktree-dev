@@ -64,20 +64,35 @@ const SHED_SAMPLE_EVERY: u32 = 5;
 pub fn main(args: &[String]) -> Result<i32> {
     match args.first().map(String::as_str) {
         Some("start") => start(),
-        Some("stop") => stop(args.iter().any(|a| a == "--force" || a == "-f")),
+        Some("stop") => stop(args.iter().any(|a| a == "--force" || a == "-f"), here(args)),
         Some("restart") => {
+            // theirs first: with ours down, nothing would start them again
+            let failed = if here(args) { vec![] } else { crate::peer::both::restart(&paths::dev_root()?) };
             stop_daemon(true, true)?;
-            start()
+            start()?;
+            Ok(report("restart", &failed))
         }
         Some("status") => status(),
         Some("run") => run_foreground(),
-        _ => bail!("usage: wtd daemon start|stop|restart|status|run"),
+        _ => bail!("usage: wtd daemon start|stop|restart|status|run   (connected installs in WSL stop and restart with it; --here leaves them alone)"),
     }
+}
+
+fn here(args: &[String]) -> bool {
+    args.iter().any(|a| a == "--here")
+}
+
+fn report(what: &str, failed: &[String]) -> i32 {
+    for f in failed {
+        eprintln!("couldn't {what} the daemon on {f}");
+    }
+    i32::from(!failed.is_empty())
 }
 
 fn start() -> Result<i32> {
     let _ = std::fs::remove_file(held_off(&paths::dev_root()?));
-    if Client::connect()?.is_some() {
+    if let Some(mut c) = Client::connect()? {
+        let _ = c.request(method::PEER_RETRY, json!({})); // one of them may be down
         println!("daemon already running");
         return Ok(0);
     }
@@ -122,8 +137,22 @@ pub fn launch() -> Result<()> {
     bail!("daemon didn't come up; see {}", log_path.display())
 }
 
-fn stop(force: bool) -> Result<i32> {
-    stop_daemon(force, false)
+fn stop(force: bool, here: bool) -> Result<i32> {
+    let dev = paths::dev_root()?;
+    if !force && !here {
+        let theirs: Vec<String> = crate::peer::both::followers(&dev).into_iter().map(|p| p.name).collect();
+        let rows = Client::connect()?.and_then(|mut c| c.request(method::FLEET_LIST, json!({})).ok()).unwrap_or_default();
+        let n = rows.as_array().into_iter().flatten().filter(|w| w["hosted"] == true && w["peer"].as_str().is_some_and(|p| theirs.iter().any(|t| t == p))).count();
+        if n > 0 {
+            bail!("{n} hosted session(s) are running in WSL and would end — stop with force to confirm, or stop only this side with --here");
+        }
+    }
+    let code = stop_daemon(force, false)?;
+    if here {
+        return Ok(code);
+    }
+    hold_off_peers(); // also when ours wasn't running
+    Ok(code.max(report("stop", &crate::peer::both::stop(&dev))))
 }
 
 /// `restart`: its hosted sessions are hosted again (resumed) by the next daemon.

@@ -466,7 +466,9 @@ fn spawn_hidden(cmd: &mut Command) {
 
 /// The daemon hosts sessions that stop with it: ask first when there are any. `owner` keeps the dialog on top.
 fn confirmed(owner: HWND, action: Action) -> bool {
-    let hosted: Vec<Worktree> = FLEET.lock().unwrap().iter().filter(|w| w.hosted && w.peer.is_none()).cloned().collect();
+    // those in WSL stop and restart with ours; an update of this side leaves them running
+    let all = !matches!(action, Action::Update);
+    let hosted: Vec<Worktree> = FLEET.lock().unwrap().iter().filter(|w| w.hosted && (all || w.peer.is_none())).cloned().collect();
     flyout::confirm(owner, action, &hosted)
 }
 
