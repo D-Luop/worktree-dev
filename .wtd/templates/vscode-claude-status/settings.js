@@ -12,6 +12,12 @@ const { Logins } = require('./login.js');
 const layerArgs = (m) => (m.repo ? ['--repo', m.repo] : []).concat(m.platform ? ['--platform', m.platform] : []);
 const layerName = (m) => (m.repo ? 'every ' + m.repo + ' worktree' : 'every worktree') + (m.platform ? ' on ' + m.platform : '');
 
+// where an item of a layer lives, relative to the layer's folder; null for anything that isn't a plain name
+function customItemFile(kind, name) {
+  if (!name || /[\\/]/.test(name) || name === '..') return null;
+  return { skill: 'skills/' + name + '/SKILL.md', agent: 'agents/' + name, command: 'commands/' + name, rule: 'rules/' + name, tool: 'tools/' + name }[kind] || null;
+}
+
 // a command's answer: its last line, or the whole output when that's one spread-out document
 function lastJson(out) {
   const t = out.trim();
@@ -223,6 +229,17 @@ class SettingsPanel {
         if (r && r.path) await vscode.env.openExternal(vscode.Uri.file(r.path));
         return;
       }
+      case 'customShow': {   // open one item's file: a skill's SKILL.md, a subagent, a command, a rule, a tool
+        const file = customItemFile(m.kind, m.name);
+        const r = file && await this.wtd(['custom', 'dir'].concat(layerArgs(m)));
+        if (!r || !r.path) return;
+        const fp = require('path').join(r.path, file);
+        const st = require('fs').statSync(fp, { throwIfNoEntry: false });
+        if (!st) { vscode.window.showWarningMessage('No longer there: ' + fp); return this.reload(); }
+        if (st.isDirectory()) { await vscode.env.openExternal(vscode.Uri.file(fp)); return; }
+        await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(fp), { preview: false });
+        return;
+      }
       case 'customNew': {   // skill | agent | command | rule
         const name = await vscode.window.showInputBox({ title: 'New ' + m.kind + ' — ' + layerName(m), prompt: 'Its name — letters, digits, - or _',
           placeHolder: m.kind === 'skill' ? 'e.g. deploy-check' : m.kind === 'agent' ? 'e.g. db-expert' : m.kind === 'command' ? 'e.g. fix-lint' : 'e.g. sql-style',
@@ -304,6 +321,8 @@ function settingsHtml() {
   .ico .codicon{font-size:16px;}
   .chip{display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:400;padding:1px 7px;border-radius:9px;line-height:16px;
         border:1px solid var(--vscode-panel-border,rgba(127,127,127,.35));color:var(--vscode-descriptionForeground);}
+  button.chip.open{font-family:inherit;background:transparent;color:inherit;cursor:pointer;}
+  button.chip.open:hover{background:var(--vscode-toolbar-hoverBackground,rgba(128,128,128,.2));border-color:var(--vscode-focusBorder);}
   .chip.ok{color:var(--vscode-testing-iconPassed,#3fb950);border-color:currentColor;}
   .chip.warn{color:var(--vscode-editorWarning-foreground,#d2a000);border-color:currentColor;}
   .chip.role{background:var(--vscode-badge-background);color:var(--vscode-badge-foreground);border-color:transparent;}
@@ -545,10 +564,10 @@ function settingsHtml() {
   }
 
   // ---------- Customizations ----------
-  function chips(list, icon){ return list.length?list.map(x=>'<span class="chip">'+ico(icon)+esc(x)+'</span>').join(' '):'<span class="muted">none</span>'; }
+  function chips(list, icon, kind, a){ return list.length?list.map(x=>'<button class="chip open" title="Open '+esc(x)+'" data-act="customShow" data-kind="'+kind+'" data-name="'+esc(x)+'"'+a+'>'+ico(icon)+esc(x)+'</button>').join(' '):'<span class="muted">none</span>'; }
   function la(repo, os){ return (repo?' data-repo="'+esc(repo)+'"':'')+(os?' data-platform="'+esc(os)+'"':''); }
   function kindRow(label, kind, list, icon, help, a){
-    return '<div class="row"><label class="k">'+label+'</label><div class="v">'+chips(list||[],icon)+' <a data-act="customNew" data-kind="'+kind+'"'+a+'>'+ico('add')+' New</a>'
+    return '<div class="row"><label class="k">'+label+'</label><div class="v">'+chips(list||[],icon,kind,a)+' <a data-act="customNew" data-kind="'+kind+'"'+a+'>'+ico('add')+' New</a>'
       + '<div class="help">'+help+'</div></div></div>';
   }
   function editRow(label, file, has, addTxt, help, a){
@@ -564,7 +583,7 @@ function settingsHtml() {
       + kindRow('Subagents','agent',info.agents,'hubot','<span class="mono">agents/&lt;name&gt;.md</span> go to <span class="mono">.claude/agents</span>.',a)
       + kindRow('Commands','command',info.commands,'terminal','<span class="mono">commands/&lt;name&gt;.md</span> become slash commands in <span class="mono">.claude/commands</span>.',a)
       + kindRow('Rules','rule',info.rules,'law','<span class="mono">rules/&lt;name&gt;.md</span> go to <span class="mono">.claude/rules</span> (optionally scoped by <span class="mono">paths</span>).',a)
-      + '<div class="row"><label class="k">Tools</label><div class="v">'+chips(info.tools||[],'tools')
+      + '<div class="row"><label class="k">Tools</label><div class="v">'+chips(info.tools||[],'tools','tool',a)
       + '<div class="help">Files in <span class="mono">tools/</span> are on PATH in the session and its shell, e.g. a build or db script.</div></div></div>'
       + editRow('CLAUDE.md','CLAUDE.md',info.claudeMd,'Add instructions','Appended to each worktree’s CLAUDE.md as its own section, kept in sync.',a)
       + editRow('AGENTS.md','AGENTS.md',info.agentsMd,'Add Codex instructions','For Codex: written to <span class="mono">AGENTS.override.md</span> with the repo’s own AGENTS.md and a pointer to CLAUDE.md.',a)
@@ -968,6 +987,7 @@ function settingsHtml() {
     else if(a==='grSave'){ delete ui.results[k]; send({op:'guardSave', key:k, slug:b.dataset.slug, value:grValue(ui.forms[k])}); }
     else if(a==='grReset'){ delete ui.forms[k]; delete ui.results[k]; send({op:'guardSave', key:k, slug:b.dataset.slug, value:null}); }
     else if(a==='customOpen') send({op:'customOpen', repo:b.dataset.repo||null, platform:b.dataset.platform||null});
+    else if(a==='customShow') send({op:'customShow', kind:b.dataset.kind, name:b.dataset.name, repo:b.dataset.repo||null, platform:b.dataset.platform||null});
     else if(a==='customNew') send({op:'customNew', kind:b.dataset.kind, repo:b.dataset.repo||null, platform:b.dataset.platform||null});
     else if(a==='customEdit') send({op:'customEdit', file:b.dataset.file, repo:b.dataset.repo||null, platform:b.dataset.platform||null});
     else if(a==='customToggle') send({op:'customToggle', on:b.dataset.on==='1', item:b.dataset.item, repo:b.dataset.repo||null, platform:b.dataset.platform||null});
@@ -1036,4 +1056,4 @@ function settingsHtml() {
 </script></body></html>`.replace('__IDENTITIES__', () => identities.pageScript());
 }
 
-module.exports = { SettingsPanel, settingsHtml, wtdStream, lastJson };
+module.exports = { SettingsPanel, settingsHtml, customItemFile, wtdStream, lastJson };

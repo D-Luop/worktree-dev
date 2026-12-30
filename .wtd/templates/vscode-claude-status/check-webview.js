@@ -45,6 +45,8 @@ else checkScripts('panel', src.slice(tickOpen + 1, end).replace(/\\(.)/g, (m, ch
 try {
   const st = require(path.join(HERE, 'settings.js'));
   checkScripts('settings', st.settingsHtml());
+  const files = [['skill', 'prep', 'skills/prep/SKILL.md'], ['rule', 'sql.md', 'rules/sql.md'], ['tool', 'db', 'tools/db'], ['skill', '../x', null], ['skill', '..', null], ['other', 'x', null]];
+  for (const [kind, name, want] of files) if (st.customItemFile(kind, name) !== want) throw new Error('customItemFile(' + kind + ', ' + name + ') is ' + st.customItemFile(kind, name));
 } catch (e) { failures++; console.error('settings check failed: ' + e.message); }
 
 // 3. The Resources page: resources.resourcesHtml() is a plain function too.
