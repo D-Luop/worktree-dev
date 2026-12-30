@@ -1,5 +1,5 @@
 //! `wtd peer ls | detect | add <name> [-- command…] | rm <name> | test <name> | retry [<name>] |
-//! restart <name> | accounts <name> | run <name> -- <wtd command…>`. A table for a person, JSON otherwise (the Settings page).
+//! restart <name> | update <name> | accounts <name> | run <name> -- <wtd command…>`. A table for a person, JSON otherwise (the Settings page).
 
 use std::io::{IsTerminal, Read, Write};
 use std::path::Path;
@@ -16,7 +16,7 @@ use crate::client::Client;
 use crate::settings::{load_config, out, update_config};
 use crate::{paths, platforms, sys};
 
-const USAGE: &str = "usage: wtd peer ls | detect | add <name> [-- <command…>] | rm <name> | test <name> | retry [<name>] | restart <name> | accounts <name> | run <name> -- <wtd command…>";
+const USAGE: &str = "usage: wtd peer ls | detect | add <name> [-- <command…>] | rm <name> | test <name> | retry [<name>] | restart <name> | update <name> | accounts <name> | run <name> -- <wtd command…>";
 /// Finding installs may boot a distro.
 const LOOK_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -71,6 +71,19 @@ pub fn main(args: &[String]) -> Result<i32> {
             println!("restarted the daemon on {name}");
             Ok(0)
         }
+        // to the newest release on this install's channel; `wtd update setup` does it along with this side
+        ["update", name] => {
+            let m = crate::updater::check(crate::updater::Settings::load().channel)?;
+            let was = super::update::update(&dev, &super::find(&dev, name)?, &m)?;
+            if !human {
+                return out(json!({ "name": name, "version": m.version(), "from": was }));
+            }
+            match was {
+                Some(v) => println!("updated {name} from {v} to {}", m.version()),
+                None => println!("{name} is up to date"),
+            }
+            Ok(0)
+        }
         ["run", name] if !command.is_empty() => super::remote::run_through(&dev, &super::find(&dev, name)?, &command, None),
         _ => bail!("{USAGE}"),
     }
@@ -78,7 +91,7 @@ pub fn main(args: &[String]) -> Result<i32> {
 
 /// Its own `daemon restart`, run from here, would miss the login PATH its sessions need. So end it the way
 /// a restart does, and have the bridge start it again, which resumes the sessions it hosted.
-fn restart(dev: &Path, peer: &Peer) -> Result<()> {
+pub(super) fn restart(dev: &Path, peer: &Peer) -> Result<()> {
     if peer.command.last().map(String::as_str) != Some("--start") {
         bail!("{} can't be started from here (its command doesn't end in `bridge --start`); restart it on its side", peer.name);
     }

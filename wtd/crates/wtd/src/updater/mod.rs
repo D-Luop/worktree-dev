@@ -114,6 +114,9 @@ pub struct Manifest {
     pub payload: Asset,
     #[serde(default)]
     pub setup: Option<Asset>,
+    /// What `wtd peer update` installs in WSL.
+    #[serde(default)]
+    pub linux: Option<Asset>,
     #[serde(default)]
     pub min_daemon_protocol: u32,
     #[serde(default)]
@@ -406,22 +409,26 @@ pub fn check_side(l: &Layout, channel: Channel) -> Result<Manifest> {
     r
 }
 
+/// Download a release file to `dest` and check it; kept if it is there already.
+pub fn fetch_asset(a: &Asset, dest: &Path, opts: &fetch::Opts, progress: &dyn Fn(u64, u64)) -> Result<()> {
+    if !is_sha256_hex(&a.sha256) {
+        bail!("latest.json: the sha256 of {} isn't a sha256 hex digest", a.url);
+    }
+    if dest.is_file() && fetch::verify_sha256(dest, &a.sha256).is_ok() {
+        return Ok(());
+    }
+    let _ = std::fs::remove_file(dest);
+    fetch::download(&a.url, dest, a.size, opts, progress)?;
+    fetch::verify_sha256(dest, &a.sha256).inspect_err(|_| {
+        let _ = std::fs::remove_file(dest);
+    })
+}
+
 /// Download and verify `m`'s Setup.
 pub fn fetch_setup(l: &Layout, m: &Manifest, opts: &fetch::Opts, progress: &dyn Fn(u64, u64)) -> Result<PathBuf> {
     let a = m.setup.as_ref().with_context(|| format!("{} has no Setup", m.version()))?;
-    if !is_sha256_hex(&a.sha256) {
-        bail!("latest.json: setup.sha256 isn't a sha256 hex digest");
-    }
     let exe = l.pending_dir(&m.version()).join(format!("WorkTreeDev-Setup-{}.exe", m.version()));
-    if exe.is_file() && fetch::verify_sha256(&exe, &a.sha256).is_ok() {
-        return Ok(exe);
-    }
-    let _ = std::fs::remove_file(&exe);
-    fetch::download(&a.url, &exe, a.size, opts, progress)?;
-    if let Err(e) = fetch::verify_sha256(&exe, &a.sha256) {
-        let _ = std::fs::remove_file(&exe);
-        return Err(e);
-    }
+    fetch_asset(a, &exe, opts, progress)?;
     if sign::is_signed(&std::env::current_exe()?) {
         sign::verify(&exe).context("this build is signed, the new Setup isn't")?;
     }
@@ -661,7 +668,7 @@ pub(crate) mod tests {
         let sha = fetch::sha256_file(&src).unwrap();
         let m = |sha: &str| {
             let a = Asset { url: fetch::tests::file_uri(&src), sha256: sha.into(), size: 0 };
-            Manifest { version: "1.1.0".into(), channel: String::new(), published: String::new(), payload: a.clone(), setup: Some(a), min_daemon_protocol: 0, notes_url: None }
+            Manifest { version: "1.1.0".into(), channel: String::new(), published: String::new(), payload: a.clone(), setup: Some(a), linux: None, min_daemon_protocol: 0, notes_url: None }
         };
         assert!(fetch_setup(&l, &m(&"ab".repeat(32)), &fetch::Opts::default(), &|_, _| {}).is_err());
         assert!(!l.pending_dir("1.1.0").join("WorkTreeDev-Setup-1.1.0.exe").exists(), "a bad download isn't kept");
