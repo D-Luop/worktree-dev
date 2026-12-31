@@ -41,6 +41,9 @@ pub fn prepare_for(codex_home: &Path, project: &str, exe: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Codex runs commands in a login shell, whose profile can put another install's `agent` ahead of ours on PATH.
+pub const KEEP_PATH: [&str; 2] = ["-c", "allow_login_shell=false"];
+
 /// A `--mode` (Claude's permission modes) as Codex's own options. `auto`, the usual one, adds nothing: Codex
 /// then follows the user's config, and by default works freely inside the worktree and asks to go beyond it.
 pub fn mode_args(mode: &str) -> Vec<String> {

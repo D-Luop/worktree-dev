@@ -394,7 +394,7 @@ On Windows: `wtd help`. Each command below also works as a bare name through its
 - `/term`: read what you ran in the session's shell
 - `/repo-review`: audit the whole repo and triage the findings
 - `/reset-worktree`: empty a scratch worktree
-- `/pr`: mark PR-ready, push, and write `pr-notes.md`
+- `/pr`: commit, merge in the base branch, run the guardrails, push, mark PR-ready and write `pr-notes.md`
 - `/done`: mark done and push
 - `/wt-review`: review the worktree and triage the findings
 - `/docs`: write a document, proposal, report or tracker on the local docs site

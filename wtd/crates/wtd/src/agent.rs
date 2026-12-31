@@ -735,6 +735,9 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
         wt::write_state(dev, "session-ids", &mark, "codex")?;
         let mut v = vec!["codex".to_string()];
         v.extend(crate::codex::mode_args(&pmode));
+        if crate::isolated::name(dev).is_some() {
+            v.extend(crate::codex::KEEP_PATH.map(String::from));
+        }
         if resume && !fresh {
             v.extend(["resume".into(), "--last".into()]);
         }
