@@ -657,10 +657,21 @@ fn layout_list(f: &mut Fly, t: &Theme) -> (Vec<Op>, Vec<Hit>, f32) {
             let label = if a.provider == "codex" { format!("Codex · {who}") } else { who.to_string() };
             let known = [&a.five_hour, &a.seven_day].into_iter().flatten().any(|l| l.used.is_some());
             let note = if known { age(crate::daemon::now() - a.ts) } else { Some("no current usage".into()) };
-            let note = [Some(places.join(", ")).filter(|p| !p.is_empty()), note].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+            let mut x1 = right;
+            for (x0, y0, bx1, y1, r, c) in places.iter().rev().filter_map(|p| place_icon(p)).flat_map(|icon| {
+                x1 -= PLACE_ICON;
+                let (x, y) = (x1, y + 2.0);
+                x1 -= 5.0;
+                icon.iter().map(move |b| (x + b.0, y + b.1, x + b.2, y + b.3, b.4, b.5))
+            }) {
+                ops.push(Op::Round { x0, y0, x1: bx1, y1, r, c, clip: false });
+            }
+            // other computers go by name
+            let names = places.iter().filter(|p| place_icon(p).is_none()).cloned();
+            let note = names.chain(note).collect::<Vec<_>>().join(" · ");
             let nw = if note.is_empty() { 0.0 } else { text_width(f, Font::Small, &note) + 8.0 };
-            txt(&mut ops, PAD, y, right - nw, y + 16.0, &label, Font::Body, t.text, DT_LEFT | DT_END_ELLIPSIS);
-            txt(&mut ops, right - nw, y, right, y + 16.0, &note, Font::Small, t.muted, DT_RIGHT);
+            txt(&mut ops, PAD, y, x1 - nw, y + 16.0, &label, Font::Body, t.text, DT_LEFT | DT_END_ELLIPSIS);
+            txt(&mut ops, x1 - nw, y, x1, y + 16.0, &note, Font::Small, t.muted, DT_RIGHT);
             y += 16.0;
             if !known {
                 y += 6.0;
@@ -808,6 +819,34 @@ fn resource_line(m: &Metrics) -> (String, String, bool) {
     }
     let sys = if m.interval_ms > 0 { format!("system {:.0}%", m.sys_cpu_pct) } else { String::new() };
     (parts.join(" · "), sys, cpu >= 50.0)
+}
+
+/// Where a login is signed in, as rounded boxes on a 12 x 12 grid: x0, y0, x1, y1, radius, colour.
+/// The sidebar draws the same ones (`PLATS` in extension.js).
+const WINDOWS_ICON: &[(f32, f32, f32, f32, f32, Rgb)] = &[
+    (0.5, 0.5, 5.6, 5.6, 0.4, Rgb(0x2b, 0x9a, 0xf3)),
+    (6.4, 0.5, 11.5, 5.6, 0.4, Rgb(0x2b, 0x9a, 0xf3)),
+    (0.5, 6.4, 5.6, 11.5, 0.4, Rgb(0x2b, 0x9a, 0xf3)),
+    (6.4, 6.4, 11.5, 11.5, 0.4, Rgb(0x2b, 0x9a, 0xf3)),
+];
+const WSL_ICON: &[(f32, f32, f32, f32, f32, Rgb)] = &[
+    (3.3, 0.3, 8.7, 7.0, 2.7, Rgb(0x66, 0x71, 0x7f)),
+    (2.0, 3.8, 10.0, 11.0, 3.4, Rgb(0x66, 0x71, 0x7f)),
+    (3.7, 5.2, 8.3, 10.6, 2.2, Rgb(0xff, 0xff, 0xff)),
+    (4.2, 1.9, 5.6, 3.7, 0.7, Rgb(0xff, 0xff, 0xff)),
+    (6.4, 1.9, 7.8, 3.7, 0.7, Rgb(0xff, 0xff, 0xff)),
+    (4.9, 3.4, 7.1, 4.7, 0.6, Rgb(0xf5, 0xa6, 0x23)),
+    (1.9, 10.2, 5.4, 11.7, 0.7, Rgb(0xf5, 0xa6, 0x23)),
+    (6.6, 10.2, 10.1, 11.7, 0.7, Rgb(0xf5, 0xa6, 0x23)),
+];
+const PLACE_ICON: f32 = 12.0;
+
+fn place_icon(place: &str) -> Option<&'static [(f32, f32, f32, f32, f32, Rgb)]> {
+    match place {
+        "Windows" => Some(WINDOWS_ICON),
+        "WSL" => Some(WSL_ICON),
+        _ => None,
+    }
 }
 
 /// How old numbers are, once that's worth knowing.

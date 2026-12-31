@@ -1724,6 +1724,7 @@ class DevSummaryProvider {
   .row .sub{color:var(--vscode-descriptionForeground);font-size:12px;margin-left:4px;}
   .row .git{flex:none;color:var(--vscode-descriptionForeground);font-size:12px;font-variant-numeric:tabular-nums;display:flex;gap:4px;}
   .ahead{color:var(--vscode-charts-blue,#4aa3ff);} .dirty{color:var(--vscode-charts-yellow,#d2a000);}
+  .plat{flex:none;display:inline-flex;align-items:center;} .plat svg{width:12px;height:12px;display:block;}
   .badge.lost{background:var(--vscode-inputValidation-warningBackground,#6b5300);color:var(--vscode-foreground);}
   .badge{flex:none;font-size:10px;padding:0 5px;border-radius:8px;line-height:15px;background:var(--vscode-badge-background);color:var(--vscode-badge-foreground);}
   .rb{flex:none;font-size:11px;color:var(--vscode-descriptionForeground);opacity:.85;}
@@ -1839,6 +1840,14 @@ class DevSummaryProvider {
   function agoTxt(s){ const m=Math.floor(s/60); return m>=60?(Math.floor(m/60)+'h'+(m%60)+'m'):(m>0?(m+'m'):(s+'s')); }
   const ico=(name,extra)=>'<i class="codicon codicon-'+name+(extra?' '+extra:'')+'"></i>';
 
+  // Windows and WSL as pictures, any other computer by name; the tray draws the same ones (flyout.rs)
+  const PLATS={Windows:[[0.5,0.5,5.6,5.6,0.4,'#2b9af3'],[6.4,0.5,11.5,5.6,0.4,'#2b9af3'],[0.5,6.4,5.6,11.5,0.4,'#2b9af3'],[6.4,6.4,11.5,11.5,0.4,'#2b9af3']],
+    '🐧 WSL':[[3.3,0.3,8.7,7,2.7,'#66717f'],[2,3.8,10,11,3.4,'#66717f'],[3.7,5.2,8.3,10.6,2.2,'#ffffff'],[4.2,1.9,5.6,3.7,0.7,'#ffffff'],[6.4,1.9,7.8,3.7,0.7,'#ffffff'],[4.9,3.4,7.1,4.7,0.6,'#f5a623'],[1.9,10.2,5.4,11.7,0.7,'#f5a623'],[6.6,10.2,10.1,11.7,0.7,'#f5a623']]};
+  function platIcon(text,tip){ const p=PLATS[text];
+    if(!p) return '<span class="badge" title="'+esc(tip||text)+'">'+esc(text)+'</span>';
+    const t=esc(tip||text.replace('🐧 ',''));
+    return '<span class="plat" role="img" aria-label="'+t+'" title="'+t+'"><svg viewBox="0 0 12 12">'+p.map(b=>'<rect x="'+b[0]+'" y="'+b[1]+'" width="'+(b[2]-b[0]).toFixed(2)+'" height="'+(b[3]-b[1]).toFixed(2)+'" rx="'+b[4]+'" fill="'+b[5]+'"/>').join('')+'</svg></span>'; }
+
   function bar(lbl,p,resets){ const has=typeof p==='number'; const w=has?Math.min(100,Math.max(0,p)):0;
     return '<div class="bar" title="'+lbl+' limit '+(has?w+'%':'unknown')+(resets?(' · resets in '+rel(resets)):'')+'">'
       +'<span class="lbl">'+lbl+'</span><div class="track"><div class="fill" style="width:'+w+'%;background:'+col(w)+'"></div></div>'
@@ -1853,7 +1862,7 @@ class DevSummaryProvider {
       const label = (a.provider==='codex'?'Codex · ':'') + (a.email ? a.email+(same?' ('+a.name+')':'') : a.name);
       const mine = cur && (a.ids||[]).some(i=>i.peer===(cur.peer||'') && i.name===(cur.account||'default'));
       const head = '<div class="acct'+(mine?' mine':'')+'" title="'+esc(label)+(mine?' · the selected session runs on this login':'')+'"><span class="who">'+esc(label)+'</span>'
-        + (places?(a.places||[]).map(p=>'<span class="badge">'+esc(p)+'</span>').join(''):'')+'</div>';
+        + (places?(a.places||[]).map(p=>platIcon(p)).join(''):'')+'</div>';
       if(a.nologin) return '<div class="acctblk">'+head+'<div class="none">not logged in</div></div>';
       const f=a.five_hour||{}, s=a.seven_day||{};
       if(typeof f.used!=='number' && typeof s.used!=='number') return '<div class="acctblk">'+head+'<div class="none" title="Its last numbers are from a period that is over. They return once a session runs on this login, or you sign in again.">no current usage</div></div>';
@@ -1922,7 +1931,7 @@ class DevSummaryProvider {
       : (multiAcct && w.active && w.account && w.account!=='default') ? '<span class="badge" title="Claude account">'+esc(w.account)+'</span>' : '';
     const role = w.kind==='delegate' ? '<span class="badge" title="Delegator for '+esc(w.name)+': keeps its docs and research, and starts worktrees">delegator</span>' : '';
     const distro = (w.platform||'').indexOf('wsl:')===0 ? w.platform.slice(4) : '';
-    const plat = w.badge ? '<span class="badge" title="'+esc(w.badge.tip)+'">'+esc(w.badge.text)+'</span>' : distro ? '<span class="badge" title="Runs in WSL ('+esc(distro)+')">🐧 WSL</span>' : '';
+    const plat = w.badge ? platIcon(w.badge.text,w.badge.tip) : distro ? platIcon('🐧 WSL','Runs in WSL ('+distro+')') : '';
     const lim = w.status==='limited' ? limTxt(w.limitResetsAt,w.resumeAt) : '';
     const tip = w.slug+'/'+w.name+' — '+s[1]+(w.status==='merged'&&w.pr?' · PR #'+w.pr.number:'')+(lim?' · '+lim:'')+(distro?' · WSL '+distro:'')+(w.active?' · live session':'')+(w.branch?' · '+w.branch:'')+(w.plan?'\\n'+w.plan:'')+'\\nclick to open';
     const drag = groupsData && canEditGroups;
