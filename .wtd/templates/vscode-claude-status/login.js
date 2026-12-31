@@ -5,6 +5,7 @@
 const cp = require('child_process');
 const fs = require('fs');
 const path = require('path');
+const { key: accountKey } = require('./accountsides.js');
 
 // terminal links (OSC 8, which repeat the URL) and colours
 const plain = (s) => String(s || '').replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
@@ -80,11 +81,12 @@ async function installedPlaces() {
 // The sign-ins under way, one per account. `post({ key, state, … })` tells the page:
 // starting → ready (url, code?) → checking → done | failed (error)
 class Logins {
-  // deps: { exe(), post(m), openDefault(url), copy(text), done() }
+  // deps: { command(provider, name, peer) → [exe, args], post(m), openDefault(url), copy(text), done() }
   constructor(deps) { this.d = deps; this.runs = new Map(); this.places = null; }
 
-  async start(provider, name) {
-    const key = provider + ':' + name;
+  // `peer`: the linked install to sign in on, '' = here
+  async start(provider, name, peer) {
+    const key = accountKey(provider, name, peer);
     this.cancel(key);
     const run = { provider, text: '', since: 0, state: 'starting' };
     this.runs.set(key, run);
@@ -93,7 +95,8 @@ class Logins {
     say('starting');
     const places = (await this.places).map((p) => ({ id: p.id, label: p.label }));
     if (this.runs.get(key) !== run) return;
-    const p = cp.spawn(this.d.exe(), ['account', 'login', provider, name, '--paste'], { windowsHide: true, env: Object.assign({}, process.env, { WTD_WORKTREE: '', CLAUDECODE: '' }) });
+    const [exe, args] = this.d.command(provider, name, peer);
+    const p = cp.spawn(exe, args, { windowsHide: true, env: Object.assign({}, process.env, { WTD_WORKTREE: '', CLAUDECODE: '' }) });
     run.p = p;
     const ready = (error) => say('ready', { url: run.url, code: run.code, error, places });
     const heard = (b) => {
