@@ -54,7 +54,7 @@ class SharedShells {
     const here = this._live().filter((e) => e.place === place.id);
     let e = here.find((x) => x.key === key);
     if (e) return e.term;
-    const cd = ' cd ' + q(place.cd);
+    const cd = ' cd ' + q(place.cd) + ' && clear';   // a clean screen, unless the cd failed
     e = here.find((x) => this.idle(x));
     if (e) {
       e.key = key;
@@ -64,7 +64,7 @@ class SharedShells {
       fs.mkdirSync(this.d.dir, { recursive: true });
       e = { id, place: place.id, key, at: this.d.now(), sent: new Set(), term: this.d.create('shell · ' + id, place) };
       this.all.push(e);
-      e.term.sendText(this._type(e, hookLine(this._file(id, '.state'), place.wsl) + ';' + cd + '; clear'));
+      e.term.sendText(this._type(e, hookLine(this._file(id, '.state'), place.wsl) + ';' + cd));
     }
     this._save(e);
     return e.term;
