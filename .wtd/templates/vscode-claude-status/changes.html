@@ -110,7 +110,7 @@
   #meta .more .a { color: var(--dim); display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
   #meta .copy { font-family: var(--mono); cursor: pointer; }
   #meta .copy:hover { color: var(--link); }
-  #tree .row { padding-left: calc(12px + var(--i, 0) * 14px); }
+  #tree .row { padding-left: calc(10px + var(--i, 0) * 10px); gap: 4px; height: 18px; line-height: 18px; }
   #tree .row.dir { color: var(--dim); }
   #tree .row.dir .codicon { transition: transform .1s; }
   #tree .row.dir.folded .chev { transform: rotate(-90deg); }
@@ -119,6 +119,7 @@
   .st { font-family: var(--mono); font-size: 11px; font-weight: 700; width: 14px; text-align: center; flex: none; }
   .fi { width: 20px; flex: none; display: inline-flex; justify-content: center; }
   .fi svg { display: block; max-width: 20px; }
+  #tree .nm.st-D { text-decoration: line-through; } .focus .row.sel .nm { color: inherit; }
   .st-M { color: var(--mod-fg); } .st-A { color: var(--add-fg); } .st-U { color: var(--unt-fg); } .st-D { color: var(--del-fg); } .st-R { color: var(--ren-fg); }
 
   #sash { flex: none; height: 4px; cursor: row-resize; background: var(--divider); position: relative; z-index: 6; }
@@ -543,8 +544,8 @@
     };
     const drawFile = (f, depth) => {
       const L = letter(f);
-      h += '<div class="row' + (f.path === file ? ' sel' : '') + '" style="--i:' + depth + '" data-path="' + esc(f.path) + '" title="' + esc(f.path + (f.from ? '\nrenamed from ' + f.from : '')) + '">'
-        + '<span class="st st-' + L + '">' + L + '</span><span class="fi">' + fileIcon(baseOf(f.path)) + '</span><span class="nm">' + esc(baseOf(f.path)) + '</span>' + counts(f) + '</div>';
+      h += '<div class="row' + (f.path === file ? ' sel' : '') + '" style="--i:' + depth + '" data-path="' + esc(f.path) + '" title="' + esc(f.path + '\n' + ({ A: 'Added', M: 'Modified', D: 'Deleted', U: 'New, not in git yet' }[L] || 'Renamed') + (f.from ? ' from ' + f.from : '')) + '">'
+        + '<span class="fi">' + fileIcon(baseOf(f.path)) + '</span><span class="nm st-' + L + '">' + esc(baseOf(f.path)) + '</span>' + counts(f) + '</div>';
     };
     draw(buildTree(), 0);
     treeEl.innerHTML = h;
