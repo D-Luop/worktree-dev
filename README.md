@@ -154,9 +154,9 @@ its commits and diff:
 - It updates live as the agent edits files, and follows whichever session you focus.
 - Commit SHAs printed in a session's terminal open that commit here.
 - **Whole branch** shows everything the branch changes in one diff, as its PR would.
-- You can filter files by path, hide test files, or open any file in VS Code's own diff editor (a WSL
-  worktree's files too, to read and edit). Generated
-  files are hidden until you ask for them. Lines that are only a comment can be hidden, and long lines wrapped.
+- You can filter files by path, or open any file in VS Code's own diff editor (a WSL worktree's files too, to
+  read and edit). The **generated** and **tests** switches above the files hide or show those; generated files,
+  recognised the way GitHub does (`linguist-generated` included), start hidden. Lines that are only a comment can be hidden, and long lines wrapped.
 - The branch is compared with its PR's base, else the branch it was started from (or last reset to), else the
   repo's setting. Click the base above the commits to choose another; that is kept in the worktree's
   `.claude-base`. `wtd changes`, `wtd pr` and `wtd review --main` go by the same branch.
