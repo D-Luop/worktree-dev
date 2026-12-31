@@ -13,6 +13,7 @@ const { ResourcesPanel } = require('./resources.js'); // per-session CPU / memor
 const { Boards } = require('./boards.js');   // roster sections from GitHub projects
 const peers = require('./peers.js');
 const { SharedShells } = require('./sharedshell.js');
+const openreq = require('./openreq.js');
 const wslfs = require('./wslfs.js');                  // files of a WSL worktree in the editor
 const { Costs } = require('./costs.js');            // token cost per worktree
 const termlog = require('./termlog.js');   // the session shell, recorded for `wtd term`
@@ -2768,12 +2769,15 @@ function activate(context) {
   });
   { const k = dev._terminalKey(vscode.window.activeTerminal);
     if (k) { const j = k.indexOf('\x01'); dev.gitView.follow(k.slice(0, j), k.slice(j + 1)); dev.changes.follow(k.slice(0, j), k.slice(j + 1)); } }
-  // the tray: `wtd open <id> --in vscode` → …/open?slug=&name= · New session ▸ VS Code → …/new
+  // the tray: `wtd open <id> --in vscode` and New session ▸ VS Code. The links are for a window that hasn't taken the request
   context.subscriptions.push(vscode.window.registerUriHandler({ handleUri(uri) {
     const q = new URLSearchParams(uri.query), slug = q.get('slug'), name = q.get('name');
     if (uri.path === '/open' && slug && name) dev.openOrFocus(slug, name);
     else if (uri.path === '/new') dev.newAgent();
   } }));
+  context.subscriptions.push({ dispose: openreq.watch(path.join(WTD, 'state', 'open'),
+    () => openreq.hasFolder((vscode.workspace.workspaceFolders || []).map((f) => f.uri.fsPath), DEV),
+    (r) => { if (r.new) dev.newAgent(); else if (r.slug && r.name) dev.openOrFocus(r.slug, r.name); }) });
   // ctrl+v in a focused session → image-aware paste (see DevSummaryProvider.smartPaste)
   context.subscriptions.push(vscode.commands.registerCommand('claudeStatus.smartPaste', (args) => dev.smartPaste(args)));
   context.subscriptions.push(vscode.commands.registerCommand('claudeStatus.reopenArchived', async () => {
