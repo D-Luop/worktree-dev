@@ -13,6 +13,7 @@ pub mod console;
 #[cfg(windows)]
 pub mod flyout;
 pub mod flyout_new;
+pub mod flyout_update;
 pub mod fleet;
 pub mod daemon;
 pub mod daylog;

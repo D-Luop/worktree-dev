@@ -22,6 +22,7 @@ use wtd_core::model::{Account, Metrics, Worktree};
 use wtd_core::protocol::{method, Push, ServerLine};
 use wtd_core::status::Status;
 
+use crate::flyout_update as upd;
 use crate::flyout::{self, Action};
 use crate::{client::Client, paths, sys};
 
@@ -185,6 +186,11 @@ pub fn main(args: &[String]) -> Result<i32> {
         std::thread::spawn(move || watch_daemon(hwnd_val));
         // a sign-in / tray start is a safe point for an update that was waiting on live sessions
         std::thread::spawn(crate::updater::apply_at_tray_start);
+        std::thread::spawn(|| {
+            if let Some((title, text)) = upd::finished() {
+                balloon(&title, &text);
+            }
+        });
         std::thread::spawn(move || pin_to_taskbar(hwnd_val));
 
         let mut msg: MSG = std::mem::zeroed();
@@ -466,8 +472,8 @@ fn spawn_hidden(cmd: &mut Command) {
 
 /// The daemon hosts sessions that stop with it: ask first when there are any. `owner` keeps the dialog on top.
 fn confirmed(owner: HWND, action: Action) -> bool {
-    // those in WSL stop and restart with ours; an update of this side leaves them running
-    let all = !matches!(action, Action::Update);
+    // those in WSL stop and restart with ours; only a side-by-side install's update covers them too
+    let all = !matches!(action, Action::Update) || upd::is_side();
     let hosted: Vec<Worktree> = FLEET.lock().unwrap().iter().filter(|w| w.hosted && (all || w.peer.is_none())).cloned().collect();
     flyout::confirm(owner, action, &hosted)
 }
@@ -502,6 +508,37 @@ pub(crate) fn restart_daemon(owner: HWND) {
 pub(crate) fn restart_to_update(owner: HWND) {
     if confirmed(owner, Action::Update) {
         spawn_hidden(Command::new(paths::wtd_exe()).args(["update", "--apply-now", "--yes"]));
+    }
+}
+
+/// Redraws the flyout, from any thread.
+pub(crate) fn redraw() -> impl Fn() + Send + 'static {
+    let hwnd = hwnd() as isize;
+    move || unsafe {
+        PostMessageW(hwnd as HWND, WM_METRICS, 0, 0);
+    }
+}
+
+pub(crate) fn check_update() {
+    if !upd::check(redraw()) {
+        wtd_detached(&["update"]);
+    }
+}
+
+pub(crate) fn update_now(owner: HWND) {
+    if !upd::is_side() {
+        restart_to_update(owner);
+    } else if confirmed(owner, Action::Update) {
+        upd::run(redraw(), |title, text| {
+            balloon(title, text);
+        });
+    }
+}
+
+pub(crate) fn open_notes() {
+    let u = upd::status(UPDATE.lock().unwrap().clone());
+    if let Some(url) = u["notes_url"].as_str().filter(|u| u.starts_with("https://")) {
+        spawn_hidden(Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]));
     }
 }
 

@@ -23,6 +23,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use wtd_core::model::{Account, Metrics, Worktree, WorktreeKind};
 use wtd_core::status::Status;
 
+use crate::flyout_update::{self as upd, Do, Line};
 use crate::flyout_new::{self as new, Choice, Field, Form, IssueOpt, Kind, PlatformOpt, RepoOpt};
 use crate::frontend::{self, Frontend};
 use crate::{paths, tray, sys};
@@ -164,6 +165,7 @@ enum Act {
     Restart,
     Daemon,
     VsCode,
+    Update(Do),
     Row(String),
     New,
     Gear,
@@ -383,6 +385,7 @@ fn show() {
             f.scroll = 0.0;
         });
         tray::watch_metrics(true);
+        upd::opened(tray::redraw());
         place();
         ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);
@@ -581,6 +584,21 @@ fn layout_list(f: &mut Fly, t: &Theme) -> (Vec<Op>, Vec<Hit>, f32) {
         s
     };
     txt(&mut ops, PAD, y, right, y + 16.0, &summary, Font::Small, t.muted, DT_LEFT);
+    let update = upd::line(&upd::status(tray::UPDATE.lock().unwrap().clone()), &upd::now(), crate::daemon::now());
+    // a small text link ending at `x1`; returns where it starts
+    let link = |ops: &mut Vec<Op>, hits: &mut Vec<Hit>, x1: f32, y: f32, h: f32, s: &str, act: Option<Do>| {
+        let x0 = x1 - text_width(f, Font::Small, s);
+        let act = act.map(Act::Update);
+        let c = if act.is_none() { t.muted } else if act.as_ref().is_some_and(&hov) { t.text } else { t.accent };
+        txt(ops, x0, y, x1 + 2.0, y + h, s, Font::Small, c, DT_LEFT);
+        if let Some(act) = act {
+            hits.push(Hit { r: rect(x0 - 4.0, y, x1 + 4.0, y + h), act, in_list: false });
+        }
+        x0
+    };
+    if let Some(Line::Quiet(s, act)) = &update {
+        link(&mut ops, &mut hits, right, y, 16.0, s, *act);
+    }
     y += 16.0 + 8.0;
 
     // daemon buttons: icon glyph + label
@@ -602,6 +620,28 @@ fn layout_list(f: &mut Fly, t: &Theme) -> (Vec<Op>, Vec<Hit>, f32) {
         x += w + 4.0;
     }
     y += BTN_H + 8.0;
+
+    // an update: what's new, and the button for it
+    if let Some(Line::Row { text, bad, button, notes }) = &update {
+        let mut x1 = right;
+        if let Some(label) = button {
+            let act = Act::Update(Do::Update);
+            let w = text_width(f, Font::Body, label) + 20.0;
+            let mut c = t.accent;
+            if hov(&act) {
+                c = Rgb(c.0.saturating_add(18), c.1.saturating_add(18), c.2.saturating_add(18));
+            }
+            ops.push(Op::Round { x0: x1 - w, y0: y, x1, y1: y + BTN_H, r: 4.0, c, clip: false });
+            txt(&mut ops, x1 - w, y, x1, y + BTN_H, label, Font::Body, t.on_accent, DT_CENTER);
+            hits.push(Hit { r: rect(x1 - w, y, x1, y + BTN_H), act, in_list: false });
+            x1 -= w + 10.0;
+        }
+        if *notes {
+            x1 = link(&mut ops, &mut hits, x1, y, BTN_H, "What's new", Some(Do::Notes)) - 8.0;
+        }
+        txt(&mut ops, PAD, y, x1, y + BTN_H, text, Font::Body, if *bad { t.danger } else { t.text }, DT_LEFT | DT_END_ELLIPSIS);
+        y += BTN_H + 8.0;
+    }
 
     let divider = |ops: &mut Vec<Op>, y: f32| ops.push(Op::Round { x0: 0.0, y0: y, x1: WIDTH, y1: y + 1.0, r: 0.0, c: t.divider, clip: false });
 
@@ -1201,6 +1241,12 @@ fn run(hwnd: HWND, act: Act, right_click: bool) {
             hide();
             tray::open_vscode();
         }
+        Act::Update(Do::Check) => tray::check_update(),
+        Act::Update(Do::Update) => tray::update_now(hwnd),
+        Act::Update(Do::Notes) => {
+            hide();
+            tray::open_notes();
+        }
         Act::Row(id) => {
             let choice = if right_click { row_menu(hwnd, &id, def) } else { Some(MI_OPEN + Frontend::ALL.iter().position(|f| *f == def).unwrap_or(0)) };
             match choice {
@@ -1645,8 +1691,8 @@ fn gear_menu(hwnd: HWND, def: Frontend) {
             }
         }
         Some(MI_LOGON) => tray::set_start_at_logon(!tray::start_at_logon()),
-        Some(MI_UPD_APPLY) => tray::restart_to_update(hwnd),
-        Some(MI_UPD_CHECK) => tray::wtd_detached(&["update"]),
+        Some(MI_UPD_APPLY) => tray::update_now(hwnd),
+        Some(MI_UPD_CHECK) => tray::check_update(),
         Some(MI_UPD_AUTO) => {
             let on = !crate::updater::Settings::load().auto;
             tray::wtd_detached(&["update", "config", "--auto", if on { "on" } else { "off" }]);
@@ -1660,7 +1706,8 @@ fn gear_menu(hwnd: HWND, def: Frontend) {
 
 /// The ⚙ menu's update section: where the updater is at, "Restart to update", and its settings.
 unsafe fn update_items(m: HMENU) {
-    let u = tray::UPDATE.lock().unwrap().clone().unwrap_or_else(|| crate::updater::status_json("idle", None));
+    let daemon = tray::UPDATE.lock().unwrap().clone();
+    let u = Some(upd::status(daemon)).filter(|u| !u.is_null()).unwrap_or_else(|| crate::updater::status_json("idle", None));
     let ver = u["version"].as_str().unwrap_or("?");
     let item = |flags: u32, id: usize, text: &str| AppendMenuW(m, flags, id, sys::wide(text).as_ptr());
     if u["mode"] == "dev" {
