@@ -436,7 +436,8 @@ fn place() {
         Some((f.hwnd, x, y, w, h))
     });
     if let Some((hwnd, x, y, w, h)) = pos {
-        unsafe { SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE) };
+        // also runs while a menu or dialog of ours is open: keep the order, or we'd cover it
+        unsafe { SetWindowPos(hwnd, std::ptr::null_mut(), x, y, w, h, SWP_NOACTIVATE | SWP_NOZORDER) };
     }
 }
 

@@ -53,15 +53,52 @@ pub fn set_default_frontend(dev: &Path, f: Frontend) -> Result<()> {
     settings::update_config(dev, |cfg| cfg["frontend"] = Value::from(f.key()))
 }
 
+/// The VS Code extension of this install: a side-by-side one has its own.
+pub fn extension_id(dev: &Path) -> String {
+    match crate::isolated::name(dev) {
+        Some(n) => format!("local.claude-status-{n}"),
+        None => "local.claude-status".into(),
+    }
+}
+
+/// Bring up the window that has the dev root open (or open one) and have its extension do `what`. The request
+/// is a file, since a `vscode://` link goes to whichever window was used last; `url` is for an extension that
+/// doesn't take it (an older one, until its window reloads).
+fn in_vscode(dev: &Path, mut what: Value, url: &str) -> Result<()> {
+    what["at"] = Value::from(crate::daemon::now());
+    let req = write_request(&paths::state_dir(dev).join("open"), &what)?;
+    let _ = sys::code_command().arg(dev).stdin(Stdio::null()).stdout(Stdio::null()).status();
+    for _ in 0..150 {
+        if !req.exists() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    if std::fs::remove_file(&req).is_ok() {
+        sys::code_command().arg("--open-url").arg(url).spawn()?;
+    }
+    Ok(())
+}
+
+fn write_request(dir: &Path, what: &Value) -> Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    let id = crate::agent::uuid4();
+    let (tmp, req) = (dir.join(format!("{id}.tmp")), dir.join(format!("{id}.json")));
+    std::fs::write(&tmp, what.to_string())?;
+    std::fs::rename(&tmp, &req)?;
+    Ok(req)
+}
+
+fn open_url(dev: &Path, slug: &str, name: &str) -> String {
+    format!("vscode://{}/open?slug={}&name={}", extension_id(dev), pct(slug), pct(name))
+}
+
 /// Open worktree `id` (`<slug>/<name>`) in `f`, starting its session if none is live.
 pub fn open(dev: &Path, id: &str, f: Frontend) -> Result<()> {
     let (slug, name) = id.split_once('/').ok_or_else(|| anyhow!("expected <slug>/<name>, got '{id}'"))?;
     match f {
         Frontend::VsCode => {
-            // focus the dev-root window first so the URI lands in it, then the extension opens the row
-            let _ = sys::code_command().arg(dev).status();
-            let url = format!("vscode://local.claude-status/open?slug={}&name={}", pct(slug), pct(name));
-            sys::code_command().arg("--open-url").arg(url).spawn()?;
+            in_vscode(dev, serde_json::json!({ "slug": slug, "name": name }), &open_url(dev, slug, name))?;
         }
         Frontend::Zed => {
             let wt = paths::worktree_root(dev, id);
@@ -85,9 +122,7 @@ pub fn open(dev: &Path, id: &str, f: Frontend) -> Result<()> {
 /// Start the New Session flow in `f`: VS Code's wizard, the TUI's form, or `wtd new` then Zed.
 pub fn new_session(dev: &Path, f: Frontend) -> Result<()> {
     if f == Frontend::VsCode {
-        let _ = sys::code_command().arg(dev).status();
-        sys::code_command().args(["--open-url", "vscode://local.claude-status/new"]).spawn()?;
-        return Ok(());
+        return in_vscode(dev, serde_json::json!({ "new": true }), &format!("vscode://{}/new", extension_id(dev)));
     }
     let args: Vec<String> = if f == Frontend::Zed { vec!["new".into(), "--in".into(), "zed".into()] } else { vec!["tui".into(), "--new".into()] };
     console(dev, "New session", &args)
@@ -235,6 +270,16 @@ mod tests {
     #[test]
     fn pct_encodes_slashes_and_spaces() {
         assert_eq!(pct("feat/big changes"), "feat%2Fbig%20changes");
+    }
+
+    #[test]
+    fn links_go_to_this_installs_extension() {
+        let dev = std::env::temp_dir().join(format!("wtd-url-{}", std::process::id()));
+        std::fs::create_dir_all(dev.join(".wtd")).unwrap();
+        assert_eq!(open_url(&dev, "r", "feat/x"), "vscode://local.claude-status/open?slug=r&name=feat%2Fx");
+        std::fs::write(crate::isolated::marker(&dev), "next\n").unwrap();
+        assert_eq!(open_url(&dev, "r@ubuntu-next", "feat/x"), "vscode://local.claude-status-next/open?slug=r%40ubuntu-next&name=feat%2Fx");
+        let _ = std::fs::remove_dir_all(dev);
     }
 
     #[test]
