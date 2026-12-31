@@ -156,6 +156,14 @@
   /* ---------- Approvals: agent messages waiting for the user's decision ---------- */
   #ap { flex: 1; min-height: 0; display: flex; flex-direction: column; }
   #ap[hidden] { display: none; }
+  #find { flex: none; display: flex; align-items: center; gap: 4px; padding: 4px 8px; border-bottom: 1px solid var(--border); }
+  #find[hidden] { display: none; }
+  #find input { flex: 0 1 260px; min-width: 60px; background: var(--vscode-input-background); color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border, transparent); border-radius: 3px; padding: 3px 6px; font: inherit; }
+  #find input:focus { outline: 1px solid var(--focus); outline-offset: -1px; }
+  #find .n { color: var(--dim); min-width: 70px; white-space: nowrap; }
+  #find.none .n { color: var(--vscode-errorForeground, #f48771); }
+  ::highlight(found) { background-color: var(--vscode-editor-findMatchHighlightBackground, #ea5c0055); }
+  ::highlight(found-now) { background-color: var(--vscode-editor-findMatchBackground, #9e6a03); color: var(--vscode-editor-findMatchForeground, #fff); }
   #apList { flex: 1; min-height: 0; overflow: auto; padding: 8px 12px 16px; font-family: var(--vscode-font-family); }
   .tab .n { background: var(--vscode-badge-background); color: var(--vscode-badge-foreground); border-radius: 8px; padding: 0 5px; font-size: 10px; line-height: 15px; }
   .tab.warn .codicon { color: var(--vscode-editorWarning-foreground, #d2a000); }
@@ -291,6 +299,13 @@
   <div id="sash" title="Drag to resize"></div>
   <div id="tabs" role="tablist"></div>
   <div id="pane">
+    <div id="find" role="search" hidden>
+      <input id="findText" placeholder="Find" aria-label="Find in this tab" spellcheck="false">
+      <span class="n" id="findN" aria-live="polite"></span>
+      <button class="icon" id="findPrev" title="Previous match (Shift+Enter)"><span class="codicon codicon-arrow-up"></span></button>
+      <button class="icon" id="findNext" title="Next match (Enter)"><span class="codicon codicon-arrow-down"></span></button>
+      <button class="icon" id="findClose" title="Close (Escape)"><span class="codicon codicon-close"></span></button>
+    </div>
     <div id="dv"></div>
     <div id="doc" hidden>
       <div class="fh" id="dh"></div>
@@ -374,6 +389,8 @@
   // ⋯ menu: the toolbar actions that don't need to be one click away
   const menuEl = $('menu');
   const MENU = () => [
+    { icon: 'search', label: 'Find in this tab', key: 'Ctrl F', run: () => find.open() },
+    '-',
     { icon: 'zoom-in', label: 'Larger code', key: 'Ctrl =', run: () => setFont(st.fs + 1), keep: true },
     { icon: 'zoom-out', label: 'Smaller code', key: 'Ctrl -', run: () => setFont(st.fs - 1), keep: true },
     { icon: 'text-size', label: 'Reset code size', key: 'Ctrl 0', run: () => setFont(11) },
@@ -851,6 +868,91 @@
     if (a === 'approve' || a === 'deny') vs.postMessage({ cmd: 'decide', id, approve: a === 'approve' });
   }
   apHead.addEventListener('click', apAct); apList.addEventListener('click', apAct);
+
+  // ---------- find: VS Code's own only works in editor tabs, not in a side panel ----------
+  const find = (() => {
+    const bar = $('find'), box = $('findText'), prev = $('findPrev'), next = $('findNext');
+    const BLOCK = 'td,th,p,li,pre,h1,h2,h3,h4,h5,h6,div';
+    let hits = [], at = -1, from = 0, shown = '', back = null;
+    const area = () => (tab === 'diff' ? $('fb') : tab === 'approvals' ? apList : mdEl.hidden ? null : mdEl);
+    const topOf = (el, r) => r.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop;
+    // a match can run over coloured words, so a line's text is searched as one
+    function search(el, q) {
+      const re = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), out = [];
+      const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      let block = null, nodes = [], text = '';
+      const flush = () => {
+        if (!text || block.matches('.ln, .mk') || !block.checkVisibility()) return;
+        let i = 0;
+        const place = (pos, end) => { while (pos > nodes[i].start + nodes[i].n.length - (end ? 0 : 1)) i++; return [nodes[i].n, pos - nodes[i].start]; };
+        for (const m of text.matchAll(re)) {
+          const r = document.createRange(); r.setStart(...place(m.index)); r.setEnd(...place(m.index + m[0].length, true)); out.push(r);
+        }
+      };
+      for (let n; (n = walk.nextNode());) {
+        const b = n.parentElement.closest(BLOCK);
+        if (b !== block) { flush(); block = b; nodes = []; text = ''; }
+        if (n.length) { nodes.push({ n, start: text.length }); text += n.data; }
+      }
+      flush();
+      return out;
+    }
+    function paint() {
+      const all = new Highlight(), now = new Highlight(); now.priority = 1;
+      hits.forEach((r, i) => (i === at ? now : all).add(r));
+      CSS.highlights.set('found', all); CSS.highlights.set('found-now', now);
+      const q = box.value;
+      $('findN').textContent = !q ? '' : !area() ? 'Can’t search a mockup' : hits.length ? (at + 1) + ' of ' + hits.length : 'No results';
+      bar.classList.toggle('none', !!q && !hits.length);
+      prev.disabled = next.disabled = !hits.length;
+    }
+    function reveal() {
+      const el = area(), r = hits[at]; if (!r) return;
+      const a = el.getBoundingClientRect(), b = r.getBoundingClientRect();
+      if (b.top < a.top || b.bottom > a.top + el.clientHeight) el.scrollTop += b.top - a.top - el.clientHeight / 2;
+      if (b.left < a.left || b.right > a.left + el.clientWidth) el.scrollLeft += b.left - a.left - el.clientWidth / 2;
+    }
+    // go: move to the first match from where you were; else what's on screen changed under the same search
+    function run(go) {
+      const el = area(), key = tab + '\n' + (tab === 'diff' ? sel + '\n' + file : '');
+      if (key !== shown) { shown = key; from = 0; go = true; }
+      hits = el && box.value ? search(el, box.value) : [];
+      if (go) { at = hits.findIndex((r) => topOf(el, r) >= from); if (at < 0) at = hits.length ? 0 : -1; reveal(); }
+      else at = Math.min(Math.max(at, 0), hits.length - 1);
+      paint();
+    }
+    function step(d) {
+      if (!hits.length) return;
+      at = (at + d + hits.length) % hits.length; reveal(); from = topOf(area(), hits[at]); paint();
+    }
+    const seen = new MutationObserver(() => run(false));
+    function open() {
+      const s = String(getSelection()).trim(), el = area();
+      if (bar.hidden) {
+        back = document.activeElement; bar.hidden = false;
+        for (const x of [dvEl, docEl, apEl]) seen.observe(x, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'class'] });
+      }
+      if (document.activeElement !== box) from = el ? el.scrollTop : 0;
+      if (s && !s.includes('\n') && s.length < 200 && document.activeElement !== box) box.value = s;
+      box.focus(); box.select(); run(true);
+    }
+    function close() {
+      bar.hidden = true; seen.disconnect(); hits = []; at = -1; shown = '';
+      CSS.highlights.delete('found'); CSS.highlights.delete('found-now');
+      if (back && back.isConnected) back.focus(); else box.blur();
+    }
+    box.addEventListener('input', () => run(true));
+    prev.addEventListener('click', () => step(-1)); next.addEventListener('click', () => step(1)); $('findClose').addEventListener('click', close);
+    bar.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); close(); }
+      else if (e.key === 'Enter' && e.target === box) { e.preventDefault(); step(e.shiftKey ? -1 : 1); }
+    });
+    document.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f' && list) { e.preventDefault(); closeMenu(); open(); }
+      else if (e.key === 'F3' && !bar.hidden) { e.preventDefault(); step(e.shiftKey ? -1 : 1); }
+    });
+    return { open };
+  })();
 
   // ---------- the plan and previews ----------
   function clearDoc() { pvShown = null; dhEl.innerHTML = ''; mdEl.innerHTML = ''; mdEl.hidden = false; pvEl.hidden = true; pvEl.removeAttribute('srcdoc'); }

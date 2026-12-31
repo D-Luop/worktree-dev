@@ -160,6 +160,7 @@ its commits and diff:
 - The branch is compared with its PR's base, else the branch it was started from (or last reset to), else the
   repo's setting. Click the base above the commits to choose another; that is kept in the worktree's
   `.claude-base`. `wtd changes`, `wtd pr` and `wtd review --main` go by the same branch.
+- **Ctrl+F** searches the file or document on show; Enter and Shift+Enter step through the matches.
 
 Beside the diff it has a tab for the **plan** and one per **preview**, both plain markdown files in the
 worktree, rendered and refreshed as they change:
