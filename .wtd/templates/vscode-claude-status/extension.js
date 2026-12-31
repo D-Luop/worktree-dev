@@ -1597,7 +1597,8 @@ class DevSummaryProvider {
       return;
     }
     this._daemonBusy = true; this._postDaemon();
-    cp.execFile(wtdExe(), start ? ['daemon', 'start'] : ['daemon', 'stop', '--force'], { timeout: 90000, windowsHide: true }, (e, so, se) => {
+    cp.execFile(wtdExe(), start ? ['daemon', 'start'] : ['daemon', 'stop', '--force'], { timeout: start ? 90000 : 300000,   // it waits for a WSL that doesn't answer
+      windowsHide: true }, (e, so, se) => {
       this._daemonBusy = false;
       if (e) vscode.window.showErrorMessage('wtd daemon ' + (start ? 'start' : 'stop') + ' failed: ' + ((se || '').trim() || e.message));
       this._postDaemon();

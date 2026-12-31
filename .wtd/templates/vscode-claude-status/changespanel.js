@@ -285,6 +285,21 @@ class ChangesPanel {
     if (raw != null) m.html = d.kind === 'md' ? render(raw, { tasks: id === 'plan', start: id === 'plan' }) : previewDoc(raw, this._nonce);
     this._post(m);
   }
+  // a markdown file of the diff, rendered whole as the selected row has it (a deleted one: as it was)
+  async _sendMdView(t, sel, f) {
+    const m = { type: 'mdView', target: { slug: t.slug, name: t.name }, sel, path: f.path };
+    const [from, to] = this._revs(sel), gone = f.status === 'deleted';
+    let text = null;
+    if (sel === WORKING && !gone) {
+      const fp = path.join(t.wt, f.path);
+      try { text = t.docs ? await wslFiles.read(t.wt, f.path) : fs.lstatSync(fp).isFile() ? fs.readFileSync(fp, 'utf8') : null; } catch {}
+    } else text = await git(t.wt, ['show', (gone ? from : to) + ':' + f.path]);
+    if (t !== this.target) return;
+    if (text == null) m.note = 'Could not read ' + f.path + '.';
+    else if (text.length > MAX_MD) m.note = 'Too large to show here. Open the file instead.';
+    else m.html = render(text) || '<p></p>';
+    this._post(m);
+  }
   // live-refresh: a new/removed tab, or the shown document changed
   async _pollPreviews() {
     const t = this.target;
@@ -460,7 +475,7 @@ class ChangesPanel {
       case 'hideDoc': await this._hidePreview(m.id); break;
       case 'openDoc': { const d = this._doc(m.id); if (d && wsl.there(d.file)) await this._open(fileUri(d.file), d.rel); break; }
       case 'openRef': {
-        const d = this._doc(m.id); if (!d || !m.file) break;
+        const d = m.from ? { file: path.join(t.wt, String(m.from)) } : this._doc(m.id); if (!d || !m.file) break;
         const fp = pvs.resolveFile(t.wt, d.file, String(m.file));
         if (fp) await this._open(fileUri(fp), String(m.file), +m.line || 0);
         else vscode.window.setStatusBarMessage('$(info) ' + m.file + ' is not in this worktree', 4000);
@@ -482,6 +497,7 @@ class ChangesPanel {
         if (this.dev.gitView) this.dev.gitView.testsToggled();
         break;
       }
+      case 'mdView': if (t && m.file) await this._sendMdView(t, m.sel, m.file); break;
       case 'openFile': if (t && m.file) await this._openFile(m.sel, m.file); break;
       case 'openNative': {
         if (!t || !m.file) return;
