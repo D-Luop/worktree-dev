@@ -110,8 +110,9 @@
   #meta .more .a { color: var(--dim); display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
   #meta .copy { font-family: var(--mono); cursor: pointer; }
   #meta .copy:hover { color: var(--link); }
-  #tree .row { padding-left: calc(10px + var(--i, 0) * 10px); gap: 4px; height: 18px; line-height: 18px; }
+  #tree .row { padding-left: calc(10px + var(--i, 0) * 12px); gap: 5px; height: 20px; line-height: 20px; }
   #tree .row.dir { color: var(--dim); }
+  #tree .row.dir:not(:first-child), #tree .row.after { margin-top: 4px; }
   #tree .row.dir .codicon { transition: transform .1s; }
   #tree .row.dir.folded .chev { transform: rotate(-90deg); }
   #tree .row .nm { overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; }
@@ -170,34 +171,35 @@
   .apnone { color: var(--dim); text-align: center; padding: 30px 10px; }
 
   /* ---------- rendered markdown (markdown.js): the plan and previews ---------- */
-  #md { flex: 1; min-height: 0; overflow: auto; padding: 14px 22px 40px; line-height: 1.55; overflow-wrap: break-word; outline: none; }
-  #md > :first-child { margin-top: 0; }
-  #md h1, #md h2, #md h3, #md h4, #md h5, #md h6 { margin: 1.4em 0 .5em; line-height: 1.3; font-weight: 600; }
-  #md h1 { font-size: 1.5em; } #md h2 { font-size: 1.2em; border-bottom: 1px solid var(--border); padding-bottom: .25em; } #md h3 { font-size: 1.05em; }
-  #md h4, #md h5, #md h6 { font-size: 1em; color: var(--dim); }
-  #md p { margin: .6em 0; } #md ul, #md ol { margin: .5em 0; padding-left: 1.7em; } #md li { margin: .25em 0; } #md li ul, #md li ol { margin: .2em 0; }
-  #md a { color: var(--link); text-decoration: none; } #md a:hover { text-decoration: underline; }
-  #md hr { border: 0; border-top: 1px solid var(--border); margin: 1.4em 0; }
-  #md code { font-family: var(--mono); font-size: .92em; background: var(--vscode-textCodeBlock-background, rgba(127,127,127,.14)); padding: 1px 4px; border-radius: 3px; }
-  #md pre { background: var(--vscode-textCodeBlock-background, rgba(127,127,127,.12)); padding: 9px 12px; border-radius: 4px; overflow: auto; margin: .8em 0; line-height: 1.45; }
-  #md pre code { background: none; padding: 0; white-space: pre; overflow-wrap: normal; }
-  #md pre .a { color: var(--add-fg); } #md pre .d { color: var(--del-fg); }
-  #md del { background: none; text-decoration: line-through; color: var(--dim); }
-  body.vscode-dark #md, body.vscode-high-contrast:not(.vscode-high-contrast-light) #md { color-scheme: dark; }
-  #md blockquote { margin: .8em 0; padding: .1em 12px; border-left: 3px solid var(--divider); color: var(--dim); }
-  #md .md-tw { overflow-x: auto; margin: .8em 0; }
-  #md table { border-collapse: collapse; } #md th, #md td { border: 1px solid var(--border); padding: 4px 10px; text-align: left; vertical-align: top; }
-  #md th { background: var(--hdr-bg); font-weight: 600; } #md .center { text-align: center; } #md .right { text-align: right; }
-  #md .md-note { color: var(--dim); font-size: 12px; margin: .8em 0 -.5em; }
-  #md li.task { list-style: none; margin-left: -1.7em; display: flex; align-items: flex-start; gap: 8px; }
-  #md li.task > input { flex: none; margin: .28em 0 0; width: 14px; height: 14px; accent-color: var(--vscode-button-background, var(--focus)); }
-  #md li.task > input[data-line] { cursor: pointer; }
-  #md li.task > .tx { flex: 1; min-width: 0; }
-  #md li.task.done > .tx { opacity: .6; } #md li.task li.task.done > .tx { opacity: 1; }
-  #md .go { margin-left: 8px; font-size: 11px; padding: 0 7px; opacity: 0; }
-  #md li.task:hover > .tx > .go, #md .go:focus-visible { opacity: 1; }
-  #md .none { color: var(--dim); display: flex; flex-direction: column; align-items: center; text-align: center; gap: 8px; padding: 40px 20px; }
-  #md .none .codicon { font-size: 28px !important; opacity: .5; }
+  .md { flex: 1; min-height: 0; overflow: auto; padding: 14px 22px 40px; line-height: 1.55; overflow-wrap: break-word; outline: none; }
+  #fb.md { font-family: var(--vscode-font-family); font-size: inherit; padding: 14px 22px 40px; line-height: 1.55; }
+  .md > :first-child { margin-top: 0; }
+  .md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { margin: 1.4em 0 .5em; line-height: 1.3; font-weight: 600; }
+  .md h1 { font-size: 1.5em; } .md h2 { font-size: 1.2em; border-bottom: 1px solid var(--border); padding-bottom: .25em; } .md h3 { font-size: 1.05em; }
+  .md h4, .md h5, .md h6 { font-size: 1em; color: var(--dim); }
+  .md p { margin: .6em 0; } .md ul, .md ol { margin: .5em 0; padding-left: 1.7em; } .md li { margin: .25em 0; } .md li ul, .md li ol { margin: .2em 0; }
+  .md a { color: var(--link); text-decoration: none; } .md a:hover { text-decoration: underline; }
+  .md hr { border: 0; border-top: 1px solid var(--border); margin: 1.4em 0; }
+  .md code { font-family: var(--mono); font-size: .92em; background: var(--vscode-textCodeBlock-background, rgba(127,127,127,.14)); padding: 1px 4px; border-radius: 3px; }
+  .md pre { background: var(--vscode-textCodeBlock-background, rgba(127,127,127,.12)); padding: 9px 12px; border-radius: 4px; overflow: auto; margin: .8em 0; line-height: 1.45; }
+  .md pre code { background: none; padding: 0; white-space: pre; overflow-wrap: normal; }
+  .md pre .a { color: var(--add-fg); } .md pre .d { color: var(--del-fg); }
+  .md del { background: none; text-decoration: line-through; color: var(--dim); }
+  body.vscode-dark .md, body.vscode-high-contrast:not(.vscode-high-contrast-light) .md { color-scheme: dark; }
+  .md blockquote { margin: .8em 0; padding: .1em 12px; border-left: 3px solid var(--divider); color: var(--dim); }
+  .md .md-tw { overflow-x: auto; margin: .8em 0; }
+  .md table { border-collapse: collapse; } .md th, .md td { border: 1px solid var(--border); padding: 4px 10px; text-align: left; vertical-align: top; }
+  .md th { background: var(--hdr-bg); font-weight: 600; } .md .center { text-align: center; } .md .right { text-align: right; }
+  .md .md-note { color: var(--dim); font-size: 12px; margin: .8em 0 -.5em; }
+  .md li.task { list-style: none; margin-left: -1.7em; display: flex; align-items: flex-start; gap: 8px; }
+  .md li.task > input { flex: none; margin: .28em 0 0; width: 14px; height: 14px; accent-color: var(--vscode-button-background, var(--focus)); }
+  .md li.task > input[data-line] { cursor: pointer; }
+  .md li.task > .tx { flex: 1; min-width: 0; }
+  .md li.task.done > .tx { opacity: .6; } .md li.task li.task.done > .tx { opacity: 1; }
+  .md .go { margin-left: 8px; font-size: 11px; padding: 0 7px; opacity: 0; }
+  .md li.task:hover > .tx > .go, .md .go:focus-visible { opacity: 1; }
+  .md .none { color: var(--dim); display: flex; flex-direction: column; align-items: center; text-align: center; gap: 8px; padding: 40px 20px; }
+  .md .none .codicon { font-size: 28px !important; opacity: .5; }
 
   /* syntax.js; a webview isn't told the theme's own code colors, so these are VS Code's default dark and light ones */
   .hl-k { color: #569cd6; } .hl-b { color: #569cd6; } .hl-t { color: #4ec9b0; } .hl-f { color: #dcdcaa; } .hl-p { color: #9cdcfe; }
@@ -281,7 +283,7 @@
     <div id="dv"></div>
     <div id="doc" hidden>
       <div class="fh" id="dh"></div>
-      <div id="md" tabindex="0"></div>
+      <div id="md" class="md" tabindex="0"></div>
       <iframe id="pv" hidden sandbox="allow-scripts" title="Mockup"></iframe>
     </div>
     <div id="ap" hidden>
@@ -296,7 +298,7 @@
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   const WORKING = '~working', BRANCH = '~branch';
-  const st = Object.assign({ topH: 0, mode: 'unified', fs: 11, tabs: {}, wrap: false, hideGen: true, hideCmt: false }, vs.getState() || {});
+  const st = Object.assign({ topH: 0, mode: 'unified', fs: 11, tabs: {}, wrap: false, hideGen: true, hideCmt: false, mdView: false }, vs.getState() || {});
   const save = () => vs.setState(st);
   // code font size: persisted, 8–20px
   function setFont(px) {
@@ -540,11 +542,11 @@
           + '<span class="codicon codicon-chevron-down chev"></span><span class="nm">' + esc(d.label) + '</span></div>';
         if (!folded[d.path]) draw(d, depth + 1);
       }
-      n.files.forEach((f) => drawFile(f, depth));
+      n.files.forEach((f, i) => drawFile(f, depth, !i && n.dirs.length));   // set apart from the folders above
     };
-    const drawFile = (f, depth) => {
+    const drawFile = (f, depth, after) => {
       const L = letter(f);
-      h += '<div class="row' + (f.path === file ? ' sel' : '') + '" style="--i:' + depth + '" data-path="' + esc(f.path) + '" title="' + esc(f.path + '\n' + ({ A: 'Added', M: 'Modified', D: 'Deleted', U: 'New, not in git yet' }[L] || 'Renamed') + (f.from ? ' from ' + f.from : '')) + '">'
+      h += '<div class="row' + (after ? ' after' : '') + (f.path === file ? ' sel' : '') + '" style="--i:' + depth + '" data-path="' + esc(f.path) + '" title="' + esc(f.path + '\n' + ({ A: 'Added', M: 'Modified', D: 'Deleted', U: 'New, not in git yet' }[L] || 'Renamed') + (f.from ? ' from ' + f.from : '')) + '">'
         + '<span class="fi">' + fileIcon(baseOf(f.path)) + '</span><span class="nm st-' + L + '">' + esc(baseOf(f.path)) + '</span>' + counts(f) + '</div>';
     };
     draw(buildTree(), 0);
@@ -584,6 +586,7 @@
     const k = e.key.toLowerCase();
     if (k === 'j' || k === 'n') { e.preventDefault(); step(1); }
     else if (k === 'k' || k === 'p') { e.preventDefault(); step(-1); }
+    else if (k === 'm' && tab === 'diff' && isMd(currentFile())) { e.preventDefault(); flip('mdView'); $('fb').scrollTop = 0; }
   });
   const plainFile = (f) => ({ path: f.path, from: f.from, status: f.status, untracked: !!f.untracked });
   function post(cmd, f) { if (f) vs.postMessage({ cmd, sel, file: plainFile(f) }); }
@@ -678,6 +681,17 @@
     return (st.mode === 'split' ? splitTable(rows) : unifiedTable(rows))
       + (f.truncated ? '<div class="msg">' + f.truncated + ' more lines not shown<button data-act="native">Open full diff</button></div>' : '');
   }
+  // a markdown file shown as a document instead of its diff; the host renders it, as of the selected row
+  const isMd = (f) => !!f && !f.binary && /\.(md|markdown)$/i.test(f.path);
+  let mdDoc = null;   // the last one: { sel, path, html, note, fresh }
+  function mdBody(f) {
+    const have = mdDoc && mdDoc.sel === sel && mdDoc.path === f.path;
+    if (!have || !mdDoc.fresh) {
+      if (have) mdDoc.fresh = true; else mdDoc = { sel, path: f.path, fresh: true };
+      post('mdView', f);
+    }
+    return mdDoc.html != null ? mdDoc.html : '<div class="none">' + esc(mdDoc.note || 'Reading ' + baseOf(f.path) + '…') + '</div>';
+  }
   // only the selected file's diff is ever in the DOM, so a big commit costs one file's render
   function renderDiff(keepScroll) {
     if (tab !== 'diff' || !list) return;
@@ -691,7 +705,7 @@
       dvEl.innerHTML = '<div class="msg">' + (diff.files.length ? 'No file selected.' : sel === WORKING ? 'Working tree clean.' : 'This commit has no file changes.') + '</div>';
       return;
     }
-    const nav = navFiles(), i = nav.indexOf(f), L = letter(f), d = dirOf(f.path);
+    const nav = navFiles(), i = nav.indexOf(f), L = letter(f), d = dirOf(f.path), asDoc = st.mdView && isMd(f);
     dvEl.innerHTML = '<div class="fh" title="' + esc(f.path + (f.from ? '\nrenamed from ' + f.from : '')) + '">'
       + '<span class="st st-' + L + '">' + L + '</span><span class="fi">' + fileIcon(baseOf(f.path)) + '</span><span class="name">' + esc(baseOf(f.path)) + '</span>'
       + '<span class="dir">&lrm;' + esc(d) + (f.from ? ' ← ' + esc(f.from) : '') + '&lrm;</span>'
@@ -699,18 +713,22 @@
       + '<span class="nav"><button class="icon" data-act="prev" title="Previous file (K)"' + (i <= 0 ? ' disabled' : '') + '><span class="codicon codicon-chevron-left"></span></button>'
       + '<span class="pos">' + (i + 1) + '/' + nav.length + '</span>'
       + '<button class="icon" data-act="next" title="Next file (J)"' + (i >= nav.length - 1 ? ' disabled' : '') + '><span class="codicon codicon-chevron-right"></span></button></span>'
-      + '<button class="icon' + (st.hideCmt ? '' : ' on') + '" data-act="cmt" title="' + (st.hideCmt ? 'Comments are hidden · click to show them' : 'Showing comments · click to hide lines that are only a comment') + '"' + (comments.known(f.path) ? '' : ' disabled') + '><span class="codicon codicon-comment"></span></button>'
-      + '<button class="icon' + (st.wrap ? ' on' : '') + '" data-act="wrap" title="' + (st.wrap ? 'Wrapping long lines · click to scroll them instead' : 'Wrap long lines') + '"><span class="codicon codicon-word-wrap"></span></button>'
+      + (isMd(f) ? '<button class="icon' + (asDoc ? ' on' : '') + '" data-act="md" title="' + (asDoc ? 'Showing the whole file as a preview · click for the diff' : 'Preview the whole file (M)') + '"><span class="codicon codicon-open-preview"></span></button>' : '')
+      + (asDoc ? '' : '<button class="icon' + (st.hideCmt ? '' : ' on') + '" data-act="cmt" title="' + (st.hideCmt ? 'Comments are hidden · click to show them' : 'Showing comments · click to hide lines that are only a comment') + '"' + (comments.known(f.path) ? '' : ' disabled') + '><span class="codicon codicon-comment"></span></button>'
+        + '<button class="icon' + (st.wrap ? ' on' : '') + '" data-act="wrap" title="' + (st.wrap ? 'Wrapping long lines · click to scroll them instead' : 'Wrap long lines') + '"><span class="codicon codicon-word-wrap"></span></button>')
       + '<button class="icon" data-act="native" title="Open in the diff editor"><span class="codicon codicon-diff"></span></button>'
       + (f.status === 'deleted' ? '<button class="tgl" data-act="open" title="Open the version before it was deleted (read-only)">Open old version</button>'
         : '<button class="tgl" data-act="open" title="Open file (a file no longer on disk opens this commit\'s version, read-only)">Open file</button>')
-      + '</div><div id="fb" data-path="' + esc(f.path) + '">' + fileBody(f) + '</div>';
+      + '</div><div id="fb"' + (asDoc ? ' class="md"' : '') + ' data-path="' + esc(f.path) + '">' + (asDoc ? mdBody(f) : fileBody(f)) + '</div>';
     const fb = $('fb'); fb.scrollTop = y; fb.scrollLeft = x;
   }
   dvEl.addEventListener('click', (e) => {
+    const ref = e.target.closest('#fb.md a[data-file]');
+    if (ref) { e.preventDefault(); vs.postMessage({ cmd: 'openRef', from: file, file: ref.dataset.file, line: +ref.dataset.line || 0 }); return; }
     const act = e.target.closest('[data-act]'); if (!act) return;
     const a = act.dataset.act;
-    if (a === 'cmt' || a === 'wrap') flip(a === 'cmt' ? 'hideCmt' : 'wrap');
+    if (a === 'md') { flip('mdView'); $('fb').scrollTop = 0; }
+    else if (a === 'cmt' || a === 'wrap') flip(a === 'cmt' ? 'hideCmt' : 'wrap');
     else if (a === 'prev' || a === 'next') step(a === 'next' ? 1 : -1);
     else post(a === 'open' ? 'openFile' : 'openNative', currentFile());
   });
@@ -892,7 +910,13 @@
       const sig = JSON.stringify([m.files, m.meta, m.omitted, m.error, m.base]);
       if (same && sig === diffSig) { busy(false); return; }
       diffSig = sig;
+      if (mdDoc) mdDoc.fresh = false;
       diff = m; busy(false); renderSide(); renderDiff(same);
+    }
+    else if (m.type === 'mdView') {
+      if (!forUs(m.target) || !mdDoc || mdDoc.sel !== m.sel || mdDoc.path !== m.path) return;
+      mdDoc.html = m.html; mdDoc.note = m.note;
+      renderDiff(true);
     }
     else if (m.type === 'previews') {
       if (!forUs(m.target)) return;

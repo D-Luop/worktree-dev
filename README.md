@@ -34,7 +34,7 @@ wtd peer add windows       # or the name `detect` gave
 
 On Windows, Settings → *WSL* has a switch per distro instead (`wtd peer on <distro>`, `wtd peer off <name>`).
 Turning it on installs WorkTreeDev there if needed. From then on its daemon starts, stops, restarts and
-updates with the Windows one; `wtd daemon stop --here` leaves it running. Stopping it from inside WSL doesn't
+updates with the Windows one (a stop keeps trying for three minutes while WSL doesn't answer); `wtd daemon stop --here` leaves it running. Stopping it from inside WSL doesn't
 touch Windows.
 
 From WSL, Settings → *Other side* does the same as the commands above. The other side's worktrees show up with a badge, as

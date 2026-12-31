@@ -134,6 +134,18 @@ pub fn running_distros() -> Vec<String> {
     list(&["--running"])
 }
 
+/// Whether a distro is up; `None` when WSL itself doesn't say (it hangs, or answers with a service error).
+/// With no distro running the listing fails too, but without an error code.
+pub fn is_running(distro: &str) -> Option<bool> {
+    let mut c = Command::new(wsl_exe());
+    c.args(["-l", "-q", "--running"]);
+    let (ok, out) = crate::platforms::output_within(c, std::time::Duration::from_secs(10)).ok()?;
+    if !ok && decode(&out).contains("Wsl/Service") {
+        return None;
+    }
+    Some(ok && crate::platforms::parse_distros(&out).iter().any(|r| r.eq_ignore_ascii_case(distro)))
+}
+
 /// Running distros, re-asked at most every 15 s (the daemon's scans and git sweeps both ask).
 pub fn running_cached() -> Vec<String> {
     static CACHE: std::sync::Mutex<Option<(std::time::Instant, Vec<String>)>> = std::sync::Mutex::new(None);

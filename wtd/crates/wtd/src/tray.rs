@@ -478,8 +478,18 @@ pub(crate) fn toggle_daemon(owner: HWND) {
         return;
     }
     // we may be wtd-tray.exe: daemon control lives in the console CLI next to us
-    let args: &[&str] = if running { &["daemon", "stop", "--force"] } else { &["daemon", "start"] };
-    spawn_hidden(Command::new(paths::wtd_exe()).args(args));
+    if !running {
+        return spawn_hidden(Command::new(paths::wtd_exe()).args(["daemon", "start"]));
+    }
+    let mut c = Command::new(paths::wtd_exe());
+    c.args(["daemon", "stop", "--force"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    if let Ok(mut child) = sys::no_window(&mut c).spawn() {
+        std::thread::spawn(move || {
+            if child.wait().is_ok_and(|s| !s.success()) {
+                balloon("Not everything stopped", "The daemon here or in WSL didn't stop. Start and stop it again, or run `wtd daemon stop --force` in a terminal to see why.");
+            }
+        });
+    }
 }
 
 pub(crate) fn restart_daemon(owner: HWND) {

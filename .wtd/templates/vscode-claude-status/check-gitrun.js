@@ -48,6 +48,14 @@ require('./wslpath.js').there = () => true;   // the \\\\wsl.localhost path is o
     assert(Date.now() - at < 8000, 'a call that hangs doesn’t hold it up'); assert.strictEqual(calls() - n, 3, 'one call for everything, its second try, and the commits');
     clearTimeout(p._deb);
 
+    // a markdown file as a preview: the working copy, a commit's version, a deleted one as it was
+    fs.writeFileSync(wt + '/d é.md', '# Old\n'); g('add', 'd é.md'); g('commit', '-q', '-m', 'three'); fs.writeFileSync(wt + '/d é.md', '# New\n');
+    p = panel(); const f = { path: 'd é.md', status: 'modified' }, sha = g('rev-parse', 'HEAD').toString().trim();
+    const view = async (sel, x, docs) => { p.out = []; p.target.docs = docs; await p._onMsg({ cmd: 'mdView', sel, file: Object.assign({}, f, x) }); return p.out[0].html || p.out[0].note; };
+    assert.strictEqual(await view(sha), '<h1>Old</h1>'); assert.strictEqual(await view('~working', {}, {}), '<h1>New</h1>');
+    p.target.wt = wt; assert.strictEqual(await view('~working', {}, null), '<h1>New</h1>'); assert.strictEqual(await view('~working', { status: 'deleted' }, null), '<h1>Old</h1>');
+    assert(/^Could not read/.test(await view('~working', { path: 'none.md' }, null)));
+
     fs.writeFileSync(t + '/down', ''); p = panel(); await p._loadList(); clearTimeout(p._deb);
     assert.deepStrictEqual(p.out.map((m) => m.type), ['loading'], 'no answer isn’t "no changes"');
     console.log('gitrun: ok');
