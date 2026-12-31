@@ -29,7 +29,7 @@ function command(place, platform) {
 // npm's reason, without its prefixes and the pointer to its log
 function reason(out) {
   const l = out.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\0/g, '').split(/[\r\n]+/)
-    .map((x) => x.trim().replace(/^npm (error|ERR!)\s*/, '')).filter((x) => x && !/^(npm |code |errno |syscall |path |A complete log)/.test(x));
+    .map((x) => x.trim().replace(/^npm (error|ERR!)\s*/, '')).filter((x) => x && !/^(npm (warn|notice|WARN)|code |errno |syscall |path |A complete log)/.test(x));
   return (l.find((x) => /^Error: |EACCES|not recognized|isn't installed/.test(x)) || l.pop() || '').slice(0, 300);
 }
 
