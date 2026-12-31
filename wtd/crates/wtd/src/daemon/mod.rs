@@ -1213,7 +1213,7 @@ fn stop_sessions(d: &Daemon, id: &str) -> u64 {
 
 /// Run due scheduled jobs (`wtd <kind> <args…>`, output to a log next to the worktree). A job that
 /// came due while the daemon was stopped runs on the next start.
-/// Keep live worktrees' `.claude-ticket.md` current (issue comments, PR reviews arrive while they work).
+/// Keep live worktrees' `github-issue-spec.md` current (issue comments, PR reviews arrive while they work).
 async fn tickets_loop(d: Arc<Daemon>) {
     let mut t = tokio::time::interval(Duration::from_secs(300));
     t.tick().await;

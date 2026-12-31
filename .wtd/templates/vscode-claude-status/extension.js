@@ -735,13 +735,13 @@ class DevSummaryProvider {
   _showPreviewByKey(key) { const i = key.indexOf('\x01'); if (i >= 0) this.showPreview(key.slice(0, i), key.slice(i + 1)); }
 
   // the worktree key of the currently-focused session (null for assistant/terminal/non-worktree)
-  // ---- the linked ticket (.claude-ticket.md) ----
+  // ---- the linked ticket (github-issue-spec.md) ----
   async ticketMenu(slug, name) {
     const id = slug + '/' + name;
     const info = await wtdJson(['ticket', 'show', id]).catch(() => ({}));
     const link = info && info.link;
     const items = [];
-    if (info && info.exists) items.push({ label: '$(go-to-file) Open .claude-ticket.md', act: 'open' });
+    if (info && info.exists) items.push({ label: '$(go-to-file) Open github-issue-spec.md', act: 'open' });
     items.push({ label: '$(link) ' + (link ? 'Link a different issue or PR…' : 'Link an issue or PR…'),
       description: link ? 'now ' + link.repo + '#' + link.number : 'the PR for the branch is picked up automatically', act: 'link' });
     items.push({ label: '$(refresh) Refresh from GitHub', act: 'sync' });
@@ -754,10 +754,10 @@ class DevSummaryProvider {
       items.unshift({ label: '$(project) ' + (row.item ? 'Change the' : 'Link a') + ' project item…', description: board.key, act: 'item' });
     }
     if (row && row.pr) items.unshift({ label: '$(github) Open PR #' + row.pr.number + ' on GitHub', description: row.pr.state.toLowerCase(), act: 'pr' });
-    const it = await vscode.window.showQuickPick(items, { title: 'Ticket · ' + id, placeHolder: 'The agent reads .claude-ticket.md instead of querying GitHub' });
+    const it = await vscode.window.showQuickPick(items, { title: 'Ticket · ' + id, placeHolder: 'The agent reads github-issue-spec.md instead of querying GitHub' });
     if (!it) return;
     const row0 = this._row(slug, name);
-    const file = info && info.path && (row0 && row0.peer ? row0.path && path.join(row0.path, '.claude-ticket.md') : info.path);   // the peer names it its own way
+    const file = info && info.path && (row0 && row0.peer ? row0.path && path.join(row0.path, info.path.split(/[\\/]/).pop()) : info.path);   // the peer names it its own way
     const openIt = () => file && wsl.there(file) && vscode.window.showTextDocument(wslfs.fileUri(file), { viewColumn: vscode.ViewColumn.Two, preview: true });
     if (it.act === 'open') return openIt();
     if (it.act === 'pr') return vscode.env.openExternal(vscode.Uri.parse(row.pr.url));
@@ -1437,7 +1437,7 @@ class DevSummaryProvider {
     }
   }
 
-  // daemon mode: rows straight from the pushed fleet state (no git, no registry reads; only a stat of each .claude-ticket.md)
+  // daemon mode: rows straight from the pushed fleet state (no git, no registry reads; only a stat of each github-issue-spec.md)
   _daemonRows() {
     const rows = []; const live = new Set();
     const pendingFrom = {};
@@ -2250,12 +2250,14 @@ async function docsNew() {
   } catch (e) { vscode.window.showErrorMessage('Docs: ' + e.message); }
 }
 
-// what a worktree's .claude-ticket.md is about, from the header `wtd ticket sync` writes → {kind,n,title,state} | null
+// what a worktree's github-issue-spec.md is about, from the header `wtd ticket sync` writes → {kind,n,title,state} | null
 const _tickets = new Map();
 function ticketOf(wtPath) {
   if (!wtPath) return null;
-  const file = path.join(wtPath, '.claude-ticket.md');
-  let mtime; try { mtime = fs.statSync(file).mtimeMs; } catch { _tickets.delete(file); return null; }
+  const at = (f) => { const p = path.join(wtPath, f); try { return { file: p, mtime: fs.statSync(p).mtimeMs }; } catch { _tickets.delete(p); return null; } };
+  const found = at('github-issue-spec.md') || at('.claude-ticket.md');   // the second is its name in older versions
+  if (!found) return null;
+  const { file, mtime } = found;
   const hit = _tickets.get(file);
   if (hit && hit.mtime === mtime) return hit.t;
   let t = null;

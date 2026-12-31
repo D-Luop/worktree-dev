@@ -2,16 +2,17 @@
 const { many, git } = require('./gitrun.js');
 
 const FILE = '.claude-base';
+const TICKET = ['github-issue-spec.md', '.claude-ticket.md'];   // the second is its name in older versions
 
 const plain = (r) => String(r || '').trim().replace(/^["']|["']$/g, '').replace(/^refs\/(remotes|heads)\//, '').replace(/^origin\//, '');
 
-// `git grep` lines "<file>:<text>" of the two files → { own, pr }: what .claude-base says, and the base of
+// `git grep` lines "<file>:<text>" of those files → { own, pr }: what .claude-base says, and the base of
 // the linked PR ("- OPEN · `head` → `base` · by @x", written by `wtd ticket sync`)
 function parseFiles(out, branch) {
   const r = { own: '', pr: '' }, head = '`' + branch + '` → `';
   for (const l of (out || '').split('\n')) {
     if (l.startsWith(FILE + ':')) r.own = r.own || plain(l.slice(FILE.length + 1));
-    else if (l.startsWith('.claude-ticket.md:- ') && !r.pr) { const i = l.indexOf(head); if (i >= 0) r.pr = l.slice(i + head.length).split('`')[0]; }
+    else if (TICKET.some((f) => l.startsWith(f + ':- ')) && !r.pr) { const i = l.indexOf(head); if (i >= 0) r.pr = l.slice(i + head.length).split('`')[0]; }
   }
   return r;
 }
@@ -33,7 +34,7 @@ const reflog = (ref) => ['log', '-g', '--max-count=500', '--format=%gs', ref, '-
 const ASK = [
   ['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes/origin'],
   // read by git, so it works where VS Code won't let us into \\wsl.localhost
-  ['grep', '--no-index', '--no-color', '-e', '.', '--', FILE, '.claude-ticket.md'],
+  ['grep', '--no-index', '--no-color', '-e', '.', '--', FILE].concat(TICKET),
   reflog('HEAD'),
   ['symbolic-ref', '-q', 'refs/remotes/origin/HEAD'],
 ];

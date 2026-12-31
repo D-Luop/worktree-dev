@@ -4,7 +4,8 @@
 //!   stdin JSON), pointing at `wtd hook`. Ours are replaced in place; the user's own are kept. Codex
 //!   asks the user to trust new/changed hooks once (`/hooks`) — we deliberately don't bypass that.
 //! - config.toml: the `wtd` MCP server (fleet tools), and the worktree marked as a trusted project so
-//!   Codex doesn't stop at a trust prompt in every new worktree.
+//!   Codex doesn't stop at a trust prompt in every new worktree. Skill descriptions are switched on: by
+//!   default Codex only tells the model their names, too little to know when one applies.
 
 use std::path::{Path, PathBuf};
 
@@ -29,6 +30,7 @@ pub fn prepare_for(codex_home: &Path, project: &str, exe: &Path) -> Result<()> {
     let mut text = std::fs::read_to_string(&cfg).unwrap_or_default();
     let before = text.clone();
     set_mcp(&mut text, exe);
+    show_skill_descriptions(&mut text);
     let key = format!("[projects.{}]", toml_lit(project));
     if !text.contains(&key) {
         push_block(&mut text, &format!("{key}\ntrust_level = \"trusted\"\n"));
@@ -51,6 +53,26 @@ fn set_mcp(text: &mut String, exe: &Path) {
             text.replace_range(r, &format!("{block}{sep}"));
         }
         None => push_block(text, &block),
+    }
+}
+
+const SKILL_DESCRIPTIONS: &str = "omit_skill_descriptions";
+
+/// `[features] omit_skill_descriptions = false`, unless the user set it either way.
+fn show_skill_descriptions(text: &mut String) {
+    let line = format!("{SKILL_DESCRIPTIONS} = false\n");
+    if text.lines().any(|l| !l.trim_start().starts_with('#') && l.contains(SKILL_DESCRIPTIONS)) {
+        return;
+    }
+    let root = text.split_inclusive('\n').take_while(|l| !l.trim_start().starts_with('[')).collect::<String>();
+    let key = |l: &str| l.trim_start().strip_prefix("features").map(|r| r.trim_start().chars().next());
+    match text.split_inclusive('\n').scan(0, |at, l| { *at += l.len(); Some((*at, l)) })
+        .find(|(_, l)| l.split('#').next().unwrap_or("").trim() == "[features]") {
+        Some((end, l)) => text.insert_str(end, &if l.ends_with('\n') { line } else { format!("\n{line}") }),
+        // `features.x = …` or `features = { … }` at the top: a [features] table as well would be invalid
+        None if root.lines().any(|l| matches!(key(l), Some(Some('=')))) => {}
+        None if root.lines().any(|l| matches!(key(l), Some(Some('.')))) => text.insert_str(0, &format!("features.{line}")),
+        None => push_block(text, &format!("[features]\n{line}")),
     }
 }
 
@@ -300,6 +322,25 @@ mod tests {
         assert!(stop[0]["hooks"][0]["command"] == "notify-send done");
         assert_eq!(hooks["hooks"]["PreToolUse"].as_array().unwrap().len(), 3);
         std::fs::remove_dir_all(&t).ok();
+    }
+
+    #[test]
+    fn skill_descriptions_on() {
+        let f = |t: &str| {
+            let mut s = t.to_string();
+            show_skill_descriptions(&mut s);
+            let once = s.clone();
+            show_skill_descriptions(&mut s);
+            assert_eq!(s, once, "idempotent");
+            s
+        };
+        assert_eq!(f("model = \"x\"\n"), "model = \"x\"\n\n[features]\nomit_skill_descriptions = false\n");
+        assert_eq!(f("[features]\nhooks = true\n[tui]\na = 1\n"), "[features]\nomit_skill_descriptions = false\nhooks = true\n[tui]\na = 1\n");
+        assert_eq!(f("[features] # mine"), "[features] # mine\nomit_skill_descriptions = false\n");
+        assert_eq!(f("features.hooks = true\n[tui]\n"), "features.omit_skill_descriptions = false\nfeatures.hooks = true\n[tui]\n");
+        for theirs in ["[features]\nomit_skill_descriptions = true\n", "features = { hooks = true }\n"] {
+            assert_eq!(f(theirs), theirs);
+        }
     }
 
     #[test]

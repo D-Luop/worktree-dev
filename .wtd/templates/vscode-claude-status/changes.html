@@ -449,6 +449,8 @@
     if (!list.changes && !list.commits.length) h += '<div class="row note">No changes</div>';
     listEl.innerHTML = h;
   }
+  // what to open by itself: with nothing of its own yet, not the newest commit of the branch it started from
+  const nearest = (m) => (m.changes || m.fallback || !m.commits.length ? WORKING : m.commits[0].sha);
   const hasBranch = () => !!list && !!list.base && !list.fallback;
   listEl.addEventListener('click', (e) => { if (e.target.closest('[data-act=base]')) { vs.postMessage({ cmd: 'base' }); return; } const r = e.target.closest('.row[data-sel]'); if (r) select(r.dataset.sel); });
   listEl.addEventListener('keydown', (e) => {
@@ -541,7 +543,7 @@
     if (diff.error) { treeEl.innerHTML = failed(); return; }
     const nav = navFiles();
     if (!nav.length) {
-      treeEl.innerHTML = '<div class="msg">' + (diff.files.length ? (st.hideGen && diff.files.every((f) => f.gen) ? 'Only generated files changed.' : 'All files are hidden by the current filter.') : sel === WORKING ? 'Working tree clean.' : 'This commit has no file changes.') + '</div>';
+      treeEl.innerHTML = '<div class="msg">' + (diff.files.length ? (st.hideGen && diff.files.every((f) => f.gen) ? 'Only generated files changed.' : 'All files are hidden by the current filter.') : sel === WORKING ? (list && list.fallback ? 'No changes yet.' : 'Working tree clean.') : 'This commit has no file changes.') + '</div>';
       return;
     }
     let h = '';
@@ -724,7 +726,7 @@
     const f = currentFile();
     if (diff.error) { dvEl.innerHTML = ''; return; }
     if (!f) {
-      dvEl.innerHTML = '<div class="msg">' + (diff.files.length ? 'No file selected.' : sel === WORKING ? 'Working tree clean.' : 'This commit has no file changes.') + '</div>';
+      dvEl.innerHTML = '<div class="msg">' + (diff.files.length ? 'No file selected.' : sel === WORKING ? (list && list.fallback ? 'No changes yet.' : 'Working tree clean.') : 'This commit has no file changes.') + '</div>';
       return;
     }
     const nav = navFiles(), i = nav.indexOf(f), L = letter(f), d = dirOf(f.path), asDoc = st.mdView && isMd(f);
@@ -918,14 +920,14 @@
         for (const k of Object.keys(pvY)) delete pvY[k];
         for (const k of Object.keys(fileBySel)) delete fileBySel[k];
         for (const k of Object.keys(folded)) delete folded[k];
-        sel = m.sel || (m.changes ? WORKING : (m.commits[0] && m.commits[0].sha) || WORKING);
+        sel = m.sel || nearest(m);
         pendingTab = st.tabs[targetKey(m.target)] || null;
         setTab('diff'); dvEl.innerHTML = ''; metaEl.innerHTML = ''; treeEl.innerHTML = '';
       }
       else if (m.sel) sel = m.sel;
       // selection vanished (commit amended away, working tree cleaned) → nearest sensible row
-      const valid = (s) => (s === WORKING ? m.changes > 0 : s === BRANCH ? hasBranch() : m.commits.some((c) => c.sha === s));
-      if (!valid(sel)) { sel = m.changes ? WORKING : (m.commits[0] && m.commits[0].sha) || WORKING; }
+      const valid = (s) => (s === WORKING ? m.changes > 0 || m.fallback : s === BRANCH ? hasBranch() : m.commits.some((c) => c.sha === s));
+      if (!valid(sel)) sel = nearest(m);
       renderList(); renderTabs();
       if (!diff || diff.sel !== sel || diff.error || newTarget) { busy(true); vs.postMessage({ cmd: 'select', sel }); }
     }

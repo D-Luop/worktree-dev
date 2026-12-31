@@ -225,7 +225,7 @@ round: it gives you a code to enter on the page.
 
 **Linked ticket on disk:** a worktree can be linked to a GitHub issue or PR. New Session links the
 issue you pick or paste; the roster's ticket button links anything else, and the PR for the worktree's branch
-is found automatically. The linked item is written to `.claude-ticket.md` in the worktree:
+is found automatically. The linked item is written to `github-issue-spec.md` in the worktree:
 
 - its description and comments
 - the related PRs, with their reviews and **inline review comments** (`file:line`, the diff hunk, and
@@ -259,7 +259,8 @@ later item with the same name wins:
 
 Each layer can hold:
 
-- **Skills:** `skills/<name>/SKILL.md`, for Claude (`.claude/skills`) and Codex (`.agents/skills`)
+- **Skills:** `skills/<name>/SKILL.md`, for Claude (`.claude/skills`, called with `/name`) and Codex
+  (`.agents/skills`, called with `$name` or picked from `/skills`)
 - **Subagents · commands · rules:** `agents/<name>.md` · `commands/<name>.md` · `rules/<name>.md`
 - **Tools on the session's PATH:** `tools/`
 - **CLAUDE.md additions:** `CLAUDE.md`
@@ -372,7 +373,7 @@ On Windows: `wtd help`. Each command below also works as a bare name through its
 | `wtd automation [ls]` · `set <name> on\|off` | What the daemon does by itself. See Automation above. |
 | `wtd preflight [<slug>/<name>]` | Run the repo's PR guardrails in a worktree. A pass is stamped on the commit, which `agent pr` requires. |
 | `wtd identity ls\|set\|rm\|check\|detect\|strict …` | Git identities that must not mix ([above](#separate-git-identities)). |
-| `wtd ticket link\|unlink\|sync\|show …` | Link a worktree to an issue or PR (URL, `owner/repo#N` or `#N`), and refresh `.claude-ticket.md`. `wtd ticket link-branch`, before the first push, creates the branch on GitHub linked to its issue. |
+| `wtd ticket link\|unlink\|sync\|show …` | Link a worktree to an issue or PR (URL, `owner/repo#N` or `#N`), and refresh `github-issue-spec.md`. `wtd ticket link-branch`, before the first push, creates the branch on GitHub linked to its issue. |
 | `wtd custom ls\|effective <slug>\|new <kind> <name>\|disable\|enable <kind>/<name>\|apply …` · `wtd custom proposals\|accept\|reject <id>` | Presets: list layers, see what a repo gets, create a skill/agent/command/rule, disable an item, re-apply to open worktrees (layer flags `--repo <slug>`, `--platform <os>`) · review agents' proposals. |
 | `wtd repo set-dir <folder>\|--clear` · `wtd repo set-guardrails <slug>\|* <json>` | The repos folder, and guardrails for one repo or the defaults (`*`). |
 | `tokens` | Token usage and estimated cost per worktree. |

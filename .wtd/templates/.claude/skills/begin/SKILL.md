@@ -14,7 +14,7 @@ or push.** If a plan with unticked steps is already there, ask whether to refine
 
 ## 1. The task
 
-Read `.claude-ticket.md`: description, comments, linked PRs, review comments. Without that file, use CLAUDE.md
+Read `github-issue-spec.md`: description, comments, linked PRs, review comments. Without that file, use CLAUDE.md
 "Context / scope". Nothing there either: ask the user what the task is, and wait.
 
 Note the acceptance criteria and anything ambiguous.

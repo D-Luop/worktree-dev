@@ -648,7 +648,7 @@ function settingsHtml() {
     const builtin=((c.builtin||{}).skills||[]).map(n=>'skills/'+n).filter(i=>!off.includes(i));
     return '<div class="card"><div class="hd"><div class="ico">'+ico(os?'device-desktop':repo?'repo':'globe')+'</div><div class="main"><div class="name">'+esc(title)+'</div><div class="sub">'+sub+'</div></div>'
       + '<div class="acts"><button class="icon" title="Open the folder" data-act="customOpen"'+a+'>'+ico('folder-opened')+'</button></div></div><div class="body">'
-      + kindRow('Skills','skill',info.skills,'symbol-event','Folders with a <span class="mono">SKILL.md</span>, for Claude (<span class="mono">.claude/skills</span>) and Codex (<span class="mono">.agents/skills</span>). The same name as a built-in skill replaces it.',a)
+      + kindRow('Skills','skill',info.skills,'symbol-event','Folders with a <span class="mono">SKILL.md</span>, for Claude (<span class="mono">.claude/skills</span>) and Codex (<span class="mono">.agents/skills</span>). Call one with <span class="mono">/name</span> in Claude and <span class="mono">$name</span> in Codex. The same name as a built-in skill replaces it.',a)
       + kindRow('Subagents','agent',info.agents,'hubot','<span class="mono">agents/&lt;name&gt;.md</span> go to <span class="mono">.claude/agents</span>.',a)
       + kindRow('Commands','command',info.commands,'terminal','<span class="mono">commands/&lt;name&gt;.md</span> become slash commands in <span class="mono">.claude/commands</span>.',a)
       + kindRow('Rules','rule',info.rules,'law','<span class="mono">rules/&lt;name&gt;.md</span> go to <span class="mono">.claude/rules</span> (optionally scoped by <span class="mono">paths</span>).',a)
