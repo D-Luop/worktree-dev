@@ -191,6 +191,15 @@
   .md table { border-collapse: collapse; } .md th, .md td { border: 1px solid var(--border); padding: 4px 10px; text-align: left; vertical-align: top; }
   .md th { background: var(--hdr-bg); font-weight: 600; } .md .center { text-align: center; } .md .right { text-align: right; }
   .md .md-note { color: var(--dim); font-size: 12px; margin: .8em 0 -.5em; }
+  /* a file shown as a preview: what changed (mddiff.js) · .only leaves the rest out · .hl colors it */
+  .md .gap, .md:not(.hl) .rem, .md:not(.hl) del.x, .md.only .eq { display: none; }
+  .md.only .gap { display: block; margin: 14px 0; border-top: 1px dashed var(--divider); }
+  .md ins { background: none; text-decoration: none; }
+  .md.hl ins.x { background: var(--add-text); }
+  .md.hl del.x { background: var(--del-text); color: inherit; }
+  .md.hl .new { background: var(--add-line); box-shadow: -3px 0 0 var(--add-fg); }
+  .md.hl .rem { background: var(--del-line); box-shadow: -3px 0 0 var(--del-fg); text-decoration: line-through; opacity: .8; }
+  .md.hl > .mod:not(ul):not(ol):not(blockquote):not(.md-tw) { box-shadow: -10px 0 0 var(--vscode-editor-background, transparent), -12px 0 0 var(--mod-fg); }
   .md li.task { list-style: none; margin-left: -1.7em; display: flex; align-items: flex-start; gap: 8px; }
   .md li.task > input { flex: none; margin: .28em 0 0; width: 14px; height: 14px; accent-color: var(--vscode-button-background, var(--focus)); }
   .md li.task > input[data-line] { cursor: pointer; }
@@ -298,7 +307,7 @@
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   const WORKING = '~working', BRANCH = '~branch';
-  const st = Object.assign({ topH: 0, mode: 'unified', fs: 11, tabs: {}, wrap: false, hideGen: true, hideCmt: false, mdView: false }, vs.getState() || {});
+  const st = Object.assign({ topH: 0, mode: 'unified', fs: 11, tabs: {}, wrap: false, hideGen: true, hideCmt: false, mdView: false, mdOnly: false, mdHl: true }, vs.getState() || {});
   const save = () => vs.setState(st);
   // code font size: persisted, 8–20px
   function setFont(px) {
@@ -684,13 +693,26 @@
   // a markdown file shown as a document instead of its diff; the host renders it, as of the selected row
   const isMd = (f) => !!f && !f.binary && /\.(md|markdown)$/i.test(f.path);
   let mdDoc = null;   // the last one: { sel, path, html, note, fresh }
+  // changes left out of the document: says why there is nothing to see
+  function mdEmpty() {
+    const d = mdDoc.diff; if (!d || !st.mdOnly) return '';
+    const why = !d.changed ? 'The text reads the same: only spacing, comments or the file name changed.' : !d.added && !st.mdHl ? 'Text was only removed. Turn on Highlight to see it.' : '';
+    return why && '<div class="none">' + why + '</div>';
+  }
+  // the preview's own two switches; a file that is new or gone has nothing to compare with
+  function mdSwitches() {
+    const d = mdDoc && mdDoc.sel === sel && mdDoc.path === file && mdDoc.html != null && !mdDoc.diff ? ' disabled' : '';
+    const b = (act, on, label, tip) => '<button class="tgl' + (on && !d ? ' on' : '') + '" data-act="' + act + '" aria-pressed="' + (on && !d) + '" title="' + (d ? 'The whole file is ' + (letter(currentFile()) === 'D' ? 'deleted' : 'new') : tip) + '"' + d + '>' + label + '</button>';
+    return b('mdOnly', st.mdOnly, 'Changes only', st.mdOnly ? 'Showing just what changed · click for the whole file' : 'Showing the whole file · click for just what changed')
+      + b('mdHl', st.mdHl, 'Highlight', st.mdHl ? 'Marking what was added and removed · click to hide the marks' : 'Mark what was added and removed');
+  }
   function mdBody(f) {
     const have = mdDoc && mdDoc.sel === sel && mdDoc.path === f.path;
     if (!have || !mdDoc.fresh) {
       if (have) mdDoc.fresh = true; else mdDoc = { sel, path: f.path, fresh: true };
       post('mdView', f);
     }
-    return mdDoc.html != null ? mdDoc.html : '<div class="none">' + esc(mdDoc.note || 'Reading ' + baseOf(f.path) + '…') + '</div>';
+    return mdDoc.html != null ? mdEmpty() + mdDoc.html : '<div class="none">' + esc(mdDoc.note || 'Reading ' + baseOf(f.path) + '…') + '</div>';
   }
   // only the selected file's diff is ever in the DOM, so a big commit costs one file's render
   function renderDiff(keepScroll) {
@@ -713,13 +735,14 @@
       + '<span class="nav"><button class="icon" data-act="prev" title="Previous file (K)"' + (i <= 0 ? ' disabled' : '') + '><span class="codicon codicon-chevron-left"></span></button>'
       + '<span class="pos">' + (i + 1) + '/' + nav.length + '</span>'
       + '<button class="icon" data-act="next" title="Next file (J)"' + (i >= nav.length - 1 ? ' disabled' : '') + '><span class="codicon codicon-chevron-right"></span></button></span>'
-      + (isMd(f) ? '<button class="icon' + (asDoc ? ' on' : '') + '" data-act="md" title="' + (asDoc ? 'Showing the whole file as a preview · click for the diff' : 'Preview the whole file (M)') + '"><span class="codicon codicon-open-preview"></span></button>' : '')
+      + (asDoc ? mdSwitches() : '')
+      + (isMd(f) ? '<button class="icon' + (asDoc ? ' on' : '') + '" data-act="md" title="' + (asDoc ? 'Showing a preview · click for the diff (M)' : 'Show as a preview (M)') + '"><span class="codicon codicon-open-preview"></span></button>' : '')
       + (asDoc ? '' : '<button class="icon' + (st.hideCmt ? '' : ' on') + '" data-act="cmt" title="' + (st.hideCmt ? 'Comments are hidden · click to show them' : 'Showing comments · click to hide lines that are only a comment') + '"' + (comments.known(f.path) ? '' : ' disabled') + '><span class="codicon codicon-comment"></span></button>'
         + '<button class="icon' + (st.wrap ? ' on' : '') + '" data-act="wrap" title="' + (st.wrap ? 'Wrapping long lines · click to scroll them instead' : 'Wrap long lines') + '"><span class="codicon codicon-word-wrap"></span></button>')
       + '<button class="icon" data-act="native" title="Open in the diff editor"><span class="codicon codicon-diff"></span></button>'
       + (f.status === 'deleted' ? '<button class="tgl" data-act="open" title="Open the version before it was deleted (read-only)">Open old version</button>'
         : '<button class="tgl" data-act="open" title="Open file (a file no longer on disk opens this commit\'s version, read-only)">Open file</button>')
-      + '</div><div id="fb"' + (asDoc ? ' class="md"' : '') + ' data-path="' + esc(f.path) + '">' + (asDoc ? mdBody(f) : fileBody(f)) + '</div>';
+      + '</div><div id="fb"' + (asDoc ? ' class="md' + (st.mdOnly && (!mdDoc || mdDoc.diff) ? ' only' : '') + (st.mdHl ? ' hl' : '') + '"' : '') + ' data-path="' + esc(f.path) + '">' + (asDoc ? mdBody(f) : fileBody(f)) + '</div>';
     const fb = $('fb'); fb.scrollTop = y; fb.scrollLeft = x;
   }
   dvEl.addEventListener('click', (e) => {
@@ -727,7 +750,9 @@
     if (ref) { e.preventDefault(); vs.postMessage({ cmd: 'openRef', from: file, file: ref.dataset.file, line: +ref.dataset.line || 0 }); return; }
     const act = e.target.closest('[data-act]'); if (!act) return;
     const a = act.dataset.act;
-    if (a === 'md') { flip('mdView'); $('fb').scrollTop = 0; }
+    if (a === 'mdOnly') { flip(a); $('fb').scrollTop = 0; }
+    else if (a === 'mdHl') flip(a);
+    else if (a === 'md') { flip('mdView'); $('fb').scrollTop = 0; }
     else if (a === 'cmt' || a === 'wrap') flip(a === 'cmt' ? 'hideCmt' : 'wrap');
     else if (a === 'prev' || a === 'next') step(a === 'next' ? 1 : -1);
     else post(a === 'open' ? 'openFile' : 'openNative', currentFile());
@@ -915,7 +940,7 @@
     }
     else if (m.type === 'mdView') {
       if (!forUs(m.target) || !mdDoc || mdDoc.sel !== m.sel || mdDoc.path !== m.path) return;
-      mdDoc.html = m.html; mdDoc.note = m.note;
+      mdDoc.html = m.html; mdDoc.note = m.note; mdDoc.diff = m.diff;
       renderDiff(true);
     }
     else if (m.type === 'previews') {
