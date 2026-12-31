@@ -71,6 +71,10 @@ fn parse_probe(out: &str) -> (Option<String>, Tools) {
             user = Some(u.to_string()).filter(|u| !u.is_empty());
             continue;
         }
+        // Windows' PATH reaches into a distro, but its programs aren't usable installs there
+        if l.strip_prefix("/mnt/").is_some_and(|r| r.as_bytes().get(1) == Some(&b'/')) {
+            continue;
+        }
         match l.rsplit('/').next().unwrap_or(l) {
             "git" => t.git = true,
             "claude" => t.claude = true,
@@ -448,6 +452,8 @@ mod tests {
         assert_eq!(u.as_deref(), Some("dev"));
         assert_eq!(t, Tools { git: true, claude: true, codex: false });
         assert_eq!(hints(&t).len(), 1);
+        let (_, t) = parse_probe("user=dev\n/usr/bin/git\n/mnt/data/bin/claude\n/mnt/c/Users/dev/AppData/Roaming/npm/codex\n");
+        assert_eq!(t, Tools { git: true, claude: true, codex: false }, "Windows' copy doesn't count");
         let (u, t) = parse_probe("user=\n");
         assert_eq!(u, None);
         assert_eq!(t, Tools::default());
