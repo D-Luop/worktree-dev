@@ -9,6 +9,7 @@ pub mod health;
 mod host;
 pub mod merged;
 mod messages;
+mod mouse;
 mod peer;
 #[cfg_attr(windows, path = "pty_windows.rs")]
 #[cfg_attr(unix, path = "pty_unix.rs")]

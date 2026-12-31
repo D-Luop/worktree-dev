@@ -221,6 +221,7 @@ pub async fn attach(
         }
     });
     let mut hdr = [0u8; 5];
+    let mut mouse = super::mouse::Reports::default();
     loop {
         if rd.read_exact(&mut hdr).await.is_err() {
             break; // client detached (terminal closed / VSCode reloaded)
@@ -235,6 +236,9 @@ pub async fn attach(
         }
         match hdr[0] {
             F_DATA => {
+                if hosted.pty.numbered_mouse() {
+                    payload = mouse.numbered(payload);
+                }
                 hosted.typing.note(&payload);
                 if hosted.pty.size() != size {
                     hosted.pty.resize(size.0, size.1);
