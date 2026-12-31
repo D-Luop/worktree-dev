@@ -15,8 +15,8 @@
 //! ```text
 //!   skills/<name>/SKILL.md      → .claude/skills/ (Claude) and .agents/skills/ (Codex)
 //!   agents/<name>.md            → .claude/agents/   (subagents)
-//!   commands/<name>.md          → .claude/commands/ (slash commands)
-//!   rules/<name>.md             → .claude/rules/
+//!   commands/<name>.md          → .claude/commands/ (slash commands), and a skill of that name for Codex
+//!   rules/<name>.md             → .claude/rules/, which AGENTS.override.md points Codex to
 //!   tools/<file>                → on PATH in every session (and its shell)
 //!   CLAUDE.md                   → a marked block at the end of CLAUDE.md
 //!   AGENTS.md                   → AGENTS.override.md for Codex (the repo's AGENTS.md + this, + a pointer
@@ -225,7 +225,8 @@ fn sync_items(dev: &Path, slug: &str, wtp: &Path, os: &str, tracked: &BTreeSet<S
     let is_tracked = |rel: &str| tracked.iter().any(|t| t == rel || t.starts_with(&format!("{rel}/")));
     let mut now: Vec<String> = vec![];
     let mut kept = vec![];
-    for (key, (label, src)) in merged_items(dev, slug, os) {
+    let items = merged_items(dev, slug, os);
+    for (key, (label, src)) in &items {
         let (kind, name) = key.split_once('/').unwrap();
         for target in DIR_KINDS.iter().find(|(k, _)| *k == kind).unwrap().1 {
             let rel = format!("{target}/{name}");
@@ -233,10 +234,17 @@ fn sync_items(dev: &Path, slug: &str, wtp: &Path, os: &str, tracked: &BTreeSet<S
                 kept.push(rel);
                 continue;
             }
-            copy_item(&src, &wtp.join(&rel))?;
+            copy_item(src, &wtp.join(&rel))?;
             if label.starts_with(SHARED) {
                 unix_scripts(&wtp.join(&rel));
             }
+            now.push(rel);
+        }
+        // Codex has no commands of one's own
+        let Some(name) = name.strip_suffix(".md").filter(|n| kind == "commands" && !items.contains_key(&format!("skills/{n}"))) else { continue };
+        let rel = format!(".agents/skills/{name}");
+        if !is_tracked(&rel) {
+            command_skill(name, &std::fs::read_to_string(src)?, &wtp.join(&rel))?;
             now.push(rel);
         }
     }
@@ -263,6 +271,60 @@ fn sync_items(dev: &Path, slug: &str, wtp: &Path, os: &str, tracked: &BTreeSet<S
     }
     exclude(wtp, &now);
     Ok(kept.into_iter().map(|k| format!("kept the repo's own {k}")).collect())
+}
+
+/// A markdown file's front matter and what follows it.
+fn front_matter(text: &str) -> (String, String) {
+    let t = text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+    match t.strip_prefix("---\n").and_then(|r| r.split_once("\n---\n").or_else(|| r.strip_suffix("\n---").map(|h| (h, "")))) {
+        Some((h, b)) => (h.to_string(), b.trim_start().to_string()),
+        None => (String::new(), t),
+    }
+}
+
+/// A front matter key's values: `k: v`, `k: [a, b]`, or a list under it.
+fn field(head: &str, key: &str) -> Vec<String> {
+    let clean = |s: &str| s.trim().trim_matches(['"', '\'']).to_string();
+    let mut lines = head.lines().skip_while(|l| !l.starts_with(&format!("{key}:")));
+    let Some(v) = lines.next().map(|l| l[key.len() + 1..].trim()) else { return vec![] };
+    let under = lines.take_while(|l| l.starts_with([' ', '-']));
+    let v = match v {
+        "" => under.filter_map(|l| l.trim().strip_prefix('-')).map(clean).collect(),
+        ">" | "|" | ">-" | "|-" => vec![under.map(str::trim).collect::<Vec<_>>().join(" ")],
+        _ => match v.strip_prefix('[').and_then(|v| v.strip_suffix(']')) {
+            Some(list) => list.split(',').map(clean).collect(),
+            None => vec![clean(v)],
+        },
+    };
+    v.into_iter().filter(|s| !s.is_empty()).collect()
+}
+
+/// A Claude command as a Codex skill that runs only when the user calls it.
+fn command_skill(name: &str, text: &str, dst: &Path) -> Result<()> {
+    let (head, body) = front_matter(text);
+    let what = field(&head, "description").join(", ");
+    let what = if what.is_empty() { format!("The user's `{name}` command.") } else { what };
+    std::fs::create_dir_all(dst.join("agents"))?;
+    std::fs::write(dst.join("SKILL.md"), format!("---\nname: {name}\ndescription: {}\n---\n\n\
+        This was written as a Claude Code command. `$ARGUMENTS` is what the user wrote after `${name}`, and `$1`, `$2` its \
+        words. Where it has a command in backticks after a `!`, run that and use its output; `@path` means read that file.\n\n{body}", json!(what)))?;
+    std::fs::write(dst.join("agents/openai.yaml"), "policy:\n  allow_implicit_invocation: false\n")?;
+    Ok(())
+}
+
+/// Codex doesn't read `.claude/rules`: which are there, and the files each is for.
+fn rules_note(wtp: &Path) -> Option<String> {
+    let mut rules: Vec<_> = std::fs::read_dir(wtp.join(".claude/rules")).into_iter().flatten().flatten()
+        .filter_map(|e| Some((e.file_name().to_str()?.strip_suffix(".md")?.to_string(), std::fs::read_to_string(e.path()).ok()?)))
+        .map(|(n, t)| {
+            let paths = field(&front_matter(&t).0, "paths");
+            let all = paths.is_empty() || paths.iter().any(|p| p == "**/*" || p == "**");
+            let which = if all { "everything".to_string() } else { paths.iter().map(|p| format!("`{p}`")).collect::<Vec<_>>().join(", ") };
+            format!("- `.claude/rules/{n}.md`: {which}")
+        })
+        .collect();
+    rules.sort();
+    (!rules.is_empty()).then(|| format!("These rules apply to you too. Read each one before you work on the files it is for:\n\n{}", rules.join("\n")))
 }
 
 /// The built-in skills for Codex in a checkout of the user's own (presets aren't applied there): only
@@ -389,6 +451,7 @@ fn sync_agents_md(dev: &Path, slug: &str, wtp: &Path, os: &str) -> Result<bool> 
     if std::fs::read_dir(wtp.join(".agents/skills")).is_ok_and(|mut d| d.next().is_some()) {
         body.push(SKILLS_NOTE.to_string());
     }
+    body.extend(rules_note(wtp));
     let extra = layer_text(dev, slug, os, "AGENTS.md");
     if !extra.is_empty() {
         body.push(extra);
@@ -833,6 +896,35 @@ mod tests {
         assert!(!win.contains_key("skills/blueprint"));
         assert_eq!(merged_items(&t, "r", "wsl")["agents/helper.md"].0, "platform:wsl");
         assert!(merged_items(&t, "other", "windows").contains_key("skills/blueprint"));
+        std::fs::remove_dir_all(&t).ok();
+    }
+
+    #[test]
+    fn commands_and_rules_reach_codex() {
+        let t = tmp("customcmd");
+        let (wt, c) = (t.join("wt"), t.join(".wtd/custom"));
+        gitx::out(&["init", "-q", &gitx::s(&wt)]).unwrap();
+        for d in ["commands", "rules", "skills/both"] {
+            std::fs::create_dir_all(c.join(d)).unwrap();
+        }
+        std::fs::write(c.join("commands/ship-it.md"), "---\r\ndescription: Ship \"it\": now\r\n---\r\n\r\nShip $ARGUMENTS\r\n").unwrap();
+        std::fs::write(c.join("commands/both.md"), "command").unwrap();
+        std::fs::write(c.join("skills/both/SKILL.md"), "skill").unwrap();
+        std::fs::write(c.join("rules/go.md"), "---\npaths:\n  - \"**/*.go\"\n  - go.mod\n---\n# Go").unwrap();
+        std::fs::write(c.join("rules/all.md"), "# Always").unwrap();
+        let run = || { apply_as(&t, "r", &wt, false, platform(), &BTreeSet::new()).unwrap(); };
+        run();
+        let at = wt.join(".agents/skills/ship-it");
+        let s = std::fs::read_to_string(at.join("SKILL.md")).unwrap();
+        assert!(s.starts_with("---\nname: ship-it\ndescription: \"Ship \\\"it\\\": now\"\n---\n") && s.ends_with("\n\nShip $ARGUMENTS\n") && s.contains("after `$ship-it`"), "{s}");
+        assert!(at.join("agents/openai.yaml").is_file() && wt.join(".claude/commands/ship-it.md").is_file());
+        assert_eq!(std::fs::read_to_string(wt.join(".agents/skills/both/SKILL.md")).unwrap(), "skill");
+        let o = std::fs::read_to_string(wt.join(OVERRIDE)).unwrap();
+        assert!(o.contains("- `.claude/rules/all.md`: everything\n- `.claude/rules/go.md`: `**/*.go`, `go.mod`"), "{o}");
+        std::fs::remove_file(c.join("commands/ship-it.md")).unwrap();
+        std::fs::remove_dir_all(c.join("rules")).unwrap();
+        run();
+        assert!(!at.exists() && !std::fs::read_to_string(wt.join(OVERRIDE)).unwrap().contains(".claude/rules"));
         std::fs::remove_dir_all(&t).ok();
     }
 

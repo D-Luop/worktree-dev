@@ -650,8 +650,8 @@ function settingsHtml() {
       + '<div class="acts"><button class="icon" title="Open the folder" data-act="customOpen"'+a+'>'+ico('folder-opened')+'</button></div></div><div class="body">'
       + kindRow('Skills','skill',info.skills,'symbol-event','Folders with a <span class="mono">SKILL.md</span>, for Claude (<span class="mono">.claude/skills</span>) and Codex (<span class="mono">.agents/skills</span>). Call one with <span class="mono">/name</span> in Claude and <span class="mono">$name</span> in Codex. The same name as a built-in skill replaces it.',a)
       + kindRow('Subagents','agent',info.agents,'hubot','<span class="mono">agents/&lt;name&gt;.md</span> go to <span class="mono">.claude/agents</span>.',a)
-      + kindRow('Commands','command',info.commands,'terminal','<span class="mono">commands/&lt;name&gt;.md</span> become slash commands in <span class="mono">.claude/commands</span>.',a)
-      + kindRow('Rules','rule',info.rules,'law','<span class="mono">rules/&lt;name&gt;.md</span> go to <span class="mono">.claude/rules</span> (optionally scoped by <span class="mono">paths</span>).',a)
+      + kindRow('Commands','command',info.commands,'terminal','<span class="mono">commands/&lt;name&gt;.md</span> become slash commands in <span class="mono">.claude/commands</span>, and skills in Codex (<span class="mono">$name</span>).',a)
+      + kindRow('Rules','rule',info.rules,'law','<span class="mono">rules/&lt;name&gt;.md</span> go to <span class="mono">.claude/rules</span> (optionally scoped by <span class="mono">paths</span>). Codex is told to read them.',a)
       + '<div class="row"><label class="k">Tools</label><div class="v">'+chips(info.tools||[],'tools','tool',a)
       + '<div class="help">Files in <span class="mono">tools/</span> are on PATH in the session and its shell, e.g. a build or db script.</div></div></div>'
       + editRow('CLAUDE.md','CLAUDE.md',info.claudeMd,'Add instructions','Appended to each worktree’s CLAUDE.md as its own section, kept in sync.',a)
@@ -915,15 +915,17 @@ function settingsHtml() {
     const s=D.automation;
     if(!s) return '<div class="empty">Unavailable: this needs a newer wtd.</div>';
     const row=(key,label,help)=>'<label class="toggle"><input type="checkbox" data-act="autoSet" data-name="'+key+'"'+(s[key]?' checked':'')+'> '+label+'</label><div class="help">'+help+'</div>';
-    // one tick per Claude account; a single account, or an older wtd, has just the switch
-    const own=s.resumeAfterLimitAccounts, claude=(Array.isArray(D.accounts)?D.accounts:[]).filter(a=>a.provider==='claude');
+    // one tick per account; a single account, or an older wtd, has just the switch
+    const own=s.resumeAfterLimitAccounts, all=Array.isArray(D.accounts)?D.accounts:[];
+    const accts=all.filter(a=>a.provider==='claude').map(a=>({key:a.name,name:a.name,email:a.email,on:s.resumeAfterLimit}))
+      .concat(all.filter(a=>a.provider==='codex'&&a.logged_in).map(a=>({key:'codex:'+a.name,name:'Codex · '+a.name,email:a.email,on:false})));
     const RESUME='Continue sessions after a usage limit resets';
-    const resume=help=>!own||claude.length<2&&!Object.keys(own).length?row('resumeAfterLimit',RESUME,help)
-      : '<div>'+RESUME+', for these accounts:</div>'+claude.map(a=>'<label class="toggle" style="margin-left:18px"><input type="checkbox" data-act="autoSet" data-name="resumeAfterLimit" data-account="'+esc(a.name)+'"'
-        + ((a.name in own?own[a.name]:s.resumeAfterLimit)?' checked':'')+'> '+esc(a.name)+(a.email?' <span class="muted">'+esc(a.email)+'</span>':'')+'</label>').join('')+'<div class="help">'+help+'</div>';
+    const resume=help=>!own||accts.length<2&&!Object.keys(own).length?row('resumeAfterLimit',RESUME,help)
+      : '<div>'+RESUME+', for these accounts:</div>'+accts.map(a=>'<label class="toggle" style="margin-left:18px"><input type="checkbox" data-act="autoSet" data-name="resumeAfterLimit" data-account="'+esc(a.key)+'"'
+        + ((a.key in own?own[a.key]:a.on)?' checked':'')+'> '+esc(a.name)+(a.email?' <span class="muted">'+esc(a.email)+'</span>':'')+'</label>').join('')+'<div class="help">'+help+'</div>';
     return '<div class="card"><div class="body">'
       + row('doneOnMerge','Mark a worktree done when its PR is merged','Checks GitHub every few minutes. Leaves it alone if it is working or on hold, or has uncommitted changes or newer commits. Nothing is archived or deleted.')
-      + resume('A minute or two after the reset, sends “continue where you left off” to each Claude session the limit stopped. <b>This uses your quota while you may be away.</b> Skipped if you typed in the session, or it is waiting for an answer. The row shows when it will happen.')
+      + resume('A minute or two after the reset, sends “continue where you left off” to each session the limit stopped. <b>This uses your quota while you may be away.</b> Skipped if you typed in the session, or it is waiting for an answer. The row shows when it will happen.')
       + row('dailyLog','Keep a daily log','Your commits, PRs, tickets and finished worktrees, per day. Stays on this machine. Open it with <span class="mono">wtd daylog</span> or Daily log in the panel’s … menu.')
       + row('dailyLogSummaries','Have Claude sum up each finished day','Sends that day’s log to Claude (Haiku), which uses your quota. Only for repo owners with their own login under Defaults → Reviews, and only through that login.')
       + '</div></div>';

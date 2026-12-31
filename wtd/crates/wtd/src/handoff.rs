@@ -3,6 +3,7 @@
 //! The brief is built from the previous session's transcript on disk rather than by asking that agent
 //! to summarize, because the usual reason for switching is that its account is out of quota.
 
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -114,7 +115,8 @@ fn same_dir(a: &str, b: &Path) -> bool {
     norm(a) == norm(&b.to_string_lossy())
 }
 
-/// The newest Codex rollout (`<CODEX_HOME>/sessions/**/rollout-*.jsonl`) whose session ran in `cwd`.
+/// The newest Codex rollout (`<CODEX_HOME>/sessions/**/rollout-*.jsonl`) whose session ran in `cwd`. Its
+/// subagents and approval reviews keep logs of their own there: not those.
 pub fn codex_rollout(codex_home: &Path, cwd: &Path) -> Option<PathBuf> {
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -131,8 +133,11 @@ pub fn codex_rollout(codex_home: &Path, cwd: &Path) -> Option<PathBuf> {
     let modified = |p: &PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok();
     all.sort_by_key(|p| std::cmp::Reverse(modified(p)));
     all.into_iter().find(|p| {
-        let first = std::fs::read_to_string(p).ok().and_then(|t| t.lines().next().map(String::from)).unwrap_or_default();
-        serde_json::from_str::<Value>(&first).ok().and_then(|v| v.pointer("/payload/cwd").and_then(Value::as_str).map(|c| same_dir(c, cwd))).unwrap_or(false)
+        let mut first = String::new();
+        let _ = std::fs::File::open(p).and_then(|f| std::io::BufReader::new(f).read_line(&mut first));
+        let Ok(v) = serde_json::from_str::<Value>(&first) else { return false };
+        let m = &v["payload"];
+        m["parent_thread_id"].is_null() && !m["source"].is_object() && m["cwd"].as_str().is_some_and(|c| same_dir(c, cwd))
     })
 }
 
@@ -326,6 +331,8 @@ mod tests {
         );
         std::fs::write(day.join("rollout-1.jsonl"), body).unwrap();
         std::fs::write(day.join("rollout-2.jsonl"), r#"{"type":"session_meta","payload":{"cwd":"D:/dev/wt/b"}}"#).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20)); // newer than the session it belongs to
+        std::fs::write(day.join("rollout-3.jsonl"), r#"{"type":"session_meta","payload":{"cwd":"D:/dev/wt/a","parent_thread_id":"1","source":{"subagent":{"other":"guardian"}}}}"#).unwrap();
         let found = codex_rollout(&home, Path::new(r"D:\dev\wt\A")).unwrap();
         assert!(found.ends_with("rollout-1.jsonl"));
         let d = digest_codex(&found);

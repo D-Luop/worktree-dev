@@ -261,7 +261,8 @@ Each layer can hold:
 
 - **Skills:** `skills/<name>/SKILL.md`, for Claude (`.claude/skills`, called with `/name`) and Codex
   (`.agents/skills`, called with `$name` or picked from `/skills`)
-- **Subagents · commands · rules:** `agents/<name>.md` · `commands/<name>.md` · `rules/<name>.md`
+- **Subagents · commands · rules:** `agents/<name>.md` · `commands/<name>.md` · `rules/<name>.md`. For Codex,
+  a command becomes a skill (`$name`) and its instructions list the rules; subagents are Claude only
 - **Tools on the session's PATH:** `tools/`
 - **CLAUDE.md additions:** `CLAUDE.md`
 - **Codex instructions:** `AGENTS.md`, written to `AGENTS.override.md` with the repo's own AGENTS.md
