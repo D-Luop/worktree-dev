@@ -27,6 +27,7 @@ const wslFiles = require('./wslfiles.js');
 const pvs = require('./previews.js');
 const peers = require('./peers.js');
 const { render } = require('./markdown.js');
+const mddiff = require('./mddiff.js');
 const { makeFileIcon } = require('./fileicons.js');
 
 const WORKING = '~working';
@@ -289,15 +290,19 @@ class ChangesPanel {
   async _sendMdView(t, sel, f) {
     const m = { type: 'mdView', target: { slug: t.slug, name: t.name }, sel, path: f.path };
     const [from, to] = this._revs(sel), gone = f.status === 'deleted';
+    // the version it is compared with; an added or deleted file has only one
+    const old = gone || f.untracked || f.status === 'added' ? null : git(t.wt, ['show', from + ':' + (f.from || f.path)]).catch(() => null);
     let text = null;
     if (sel === WORKING && !gone) {
       const fp = path.join(t.wt, f.path);
       try { text = t.docs ? await wslFiles.read(t.wt, f.path) : fs.lstatSync(fp).isFile() ? fs.readFileSync(fp, 'utf8') : null; } catch {}
     } else text = await git(t.wt, ['show', (gone ? from : to) + ':' + f.path]);
+    const before = await old;
     if (t !== this.target) return;
     if (text == null) m.note = 'Could not read ' + f.path + '.';
     else if (text.length > MAX_MD) m.note = 'Too large to show here. Open the file instead.';
-    else m.html = render(text) || '<p></p>';
+    else if (before == null || before.length > MAX_MD) m.html = render(text) || '<p></p>';
+    else { const d = mddiff.renderDiff(before, text); m.html = d.html || '<p></p>'; m.diff = { changed: d.changed, added: d.added }; }
     this._post(m);
   }
   // live-refresh: a new/removed tab, or the shown document changed

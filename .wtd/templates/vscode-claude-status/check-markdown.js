@@ -42,8 +42,8 @@ const EVIL = ['<script>alert(1)</script>', '<img src=x onerror=alert(1)>', '<svg
   '[x](https://e.org/"onmouseover="alert(1))', "[x](https://e.org/'onmouseover='alert(1))", '[<img src=x onerror=alert(1)>](https://e.org)', 'https://e.org/"onclick="alert(1)', '<https://e.org/"><script>x</script>',
   '`</code><script>`', '```"><script>\n</code></pre><script>\n```', '| <b onclick=x> | b |\n|---|---|\n| <script> | "x" |', '# <script>', '> <script>', '- [ ] <script>x</script>', '- [x](javascript:x)', '<!-- --><script>', '<!--> <script> -->', '\u00000\u0000<b>', '`a` \u00000\u0000 \u00009\u0000',
   '[a](b"onclick="x)', '[a](x.go:1"onclick=")', 'a"onclick="x.go:12', '**<b>**', '<details open ontoggle=x>', '<iframe src=//e.org>', '<style>*{}</style>', '</div></body>', '```mermaid\n<script>\n```', '```diff\n+<script>\n```', '1. <a href=javascript:x>'];
-const TAG = /^<\/?(?:h[1-6]|p|ul|ol|li|strong|em|del|code|pre|br|hr|blockquote|table|thead|tbody|tr|th|td|div|span|input|a|button)((?: [a-z-]+(?:="[^"<>]*")?)*)>$/;
-const ATTRS = new Set(['class', 'href', 'title', 'data-file', 'data-line', 'type', 'checked', 'disabled', 'start']);
+const TAG = /^<\/?(?:h[1-6]|p|ul|ol|li|strong|em|del|code|pre|br|hr|blockquote|table|thead|tbody|tr|th|td|div|span|input|a|button|ins)((?: [a-z-]+(?:="[^"<>]*")?)*)>$/;
+const ATTRS = new Set(['value', 'class', 'href', 'title', 'data-file', 'data-line', 'type', 'checked', 'disabled', 'start']);
 function safe(h, src) {
   for (const t of h.match(/<[^>]*>?/g) || []) {
     const m = TAG.exec(t); assert(m, 'tag ' + t + ' from ' + JSON.stringify(src));
@@ -55,6 +55,45 @@ function safe(h, src) {
   assert(!h.includes('\0') && !/undefined/.test(h), JSON.stringify(src) + ' → ' + h);
 }
 for (const e of EVIL) for (const w of ['', '- ', '> ', '**', 'a `']) safe(render(w + e + (w === '**' ? w : ''), { tasks: true, start: true }), w + e);
+// ---------- what changed between two versions (mddiff.js) ----------
+const { renderDiff } = require('./mddiff.js');
+const diff = (a, b, ...parts) => { const d = renderDiff(a, b); for (const p of parts) assert(d.html.includes(p), JSON.stringify([a, b]) + '\n→ ' + d.html + '\nmissing ' + p); return d; };
+// with the marks taken out again it is exactly the new document, and with the new parts out the old words
+const VOIDS = /^<(?:br|hr|input)/;
+function without(h, drop) {
+  let out = '', skip = 0;
+  for (const t of h.match(/<[^>]*>|[^<]+/g) || []) {
+    if (skip) { if (t[0] === '<' && !VOIDS.test(t)) skip += t[1] === '/' ? -1 : 1; continue; }
+    if (drop.test(t)) { if (!VOIDS.test(t)) skip = 1; continue; }
+    out += t;
+  }
+  return out;
+}
+const text = (h) => h.replace(/<[^>]*>/g, '').replace(/\s+/g, '');
+const sound = (a, b) => {
+  const d = renderDiff(a, b), why = JSON.stringify([a, b]) + '\n→ ' + d.html;
+  assert.strictEqual(text(without(d.html, /^<del class="x"|^<[^>]* class="rem\b/)), text(render(b)), why);
+  assert.strictEqual(text(without(d.html, /^<ins class="x"|^<[^>]* class="new\b/)), text(render(a)), why);
+  safe(d.html, a + b); return d;
+};
+let d = diff('# A\n\none two three\n\nsame\n\nsame\n\n## B\n\n- a b c\n- keep\n\n## C\n\nx', '# A\n\none 2 three\n\nsame\n\nsame\n\n## B\n\n- a b d\n- keep\n- more\n\n## C\n\nx',
+  '<h1 class="ctx">A</h1><p class="mod">one <del class="x">two</del><ins class="x">2</ins> three</p><p class="eq">same</p>', '<div class="gap"></div><h2 class="ctx">B</h2><ul class="mod">',
+  '<li class="eq"><span class="ld">keep</span></li><li class="new"><span class="ld">more</span></li>', '<h2 class="eq">C</h2><p class="eq">x</p>');
+assert(d.changed && d.added);
+diff('1. a\n2. b\n3. c d e', '1. a\n2. c d f', '<li class="rem" value="2">', '<li class="mod" value="2">');   // the numbers stay right with items left out
+diff('|a|b|\n|-|-|\n|1|2|\n|3 x|4|', '|a|b|\n|-|-|\n|1|2|\n|3 y|4|\n|5|6|', '<thead><tr><th>a</th>', '<tr class="eq"><td>1</td>', '<tr class="mod"><td>3 <del class="x">x</del>', '<tr class="new"><td>5</td>');
+diff('|a|b|\n|-|-|\n|1|2|', '|a|b|c|\n|-|-|-|\n|1|2|3|', '<div class="rem md-tw">', '<div class="new md-tw">');   // other columns: not one table
+diff('- [ ] do it', '- [x] do it', '<li class="mod task done"><input type="checkbox" checked disabled>');
+diff('see **bold words** here', 'see **bold thing** here', '<strong>bold </strong><strong><del class="x">words</del></strong>');
+assert.deepStrictEqual([renderDiff('a\n\nb', 'a\n\nb'), renderDiff('a\n\nb', 'a')].map((x) => [x.changed, x.added]), [[false, false], [true, false]]);
+const DOC = ['# T', 'Some text with `code` and a [link](a.md).', '- one two three\n- four **five** six\n  - deep item here\n- seven', '1. x y z\n2. p q r', '|h|k|\n|-|-|\n|a b|c d|\n|e f|g h|', '> quoted words here', '```js\nlet a = 1;\nlet b = 2;\n```', '---', '## U', '- [ ] task words\n- [x] done words', 'line one  \nline two ~~gone~~'];
+let sd = 11; const rn = (n) => (sd = (sd * 1103515245 + 12345) % 2147483648) % n;
+for (let i = 0; i < 1500; i++) {
+  const w = DOC.filter(() => rn(6)).map((x) => (rn(3) ? x : x.replace(/[a-z]{3,}/g, (m) => (rn(4) ? m : ['new', '', 'other words', '<b>'][rn(4)]))));
+  if (!rn(5)) w.splice(rn(w.length + 1), 0, 'Extra ' + i); sound(DOC.join('\n\n'), w.join('\n\n')); sound(w.join('\n\n'), DOC.join('\n\n'));
+}
+for (const e of EVIL) { sound(e, 'x ' + e); sound('- a\n- ' + e, '- a ' + e); }
+{ const big = Array.from({ length: 6000 }, (_, i) => 'para ' + i + ' some words').join('\n\n'), t0 = Date.now(); renderDiff(big, big.replace(/some/g, 'other')); assert(Date.now() - t0 < 8000, 'slow: ' + (Date.now() - t0)); }
 // random soup of the same pieces: always safe, always finishes
 const BITS = [...EVIL, '\n', '\n\n', '  ', '    ', '`', '``', '```\n', '**', '_', '[', '](', ')', '|', '|-|-|\n', '- ', '1. ', '> ', '#', '<!--', '-->', '\\', '~~~', '\t', 'a.go:3', '"', "'", '&lt;'];
 let seed = 7; const rnd = (n) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;
