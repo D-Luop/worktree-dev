@@ -5,7 +5,7 @@ const cm = require('./comments.js').makeCommentFinder();
 
 assert.deepStrictEqual(base.startedFrom('commit: x\nreset: moving to origin/v1\nreset: moving to HEAD~1\nbranch: Created from refs/remotes/origin/qa', 'x'), ['v1', 'qa']);
 assert.deepStrictEqual(base.startedFrom('reset: moving to origin/a\ncheckout: moving from y to x\nreset: moving to origin/b', 'x'), ['a']);
-assert.deepStrictEqual(base.parseFiles('.claude-base:"origin/v1"\n.claude-ticket.md:- OPEN · `feat/x` → `qa` · by @a', 'feat/x'), { own: 'v1', pr: 'qa' });
+assert.deepStrictEqual(base.parseFiles('.claude-base:"origin/v1"\ngithub-issue-spec.md:- OPEN · `feat/x` → `qa` · by @a', 'feat/x'), { own: 'v1', pr: 'qa' });
 
 const rows = (s) => s.split('\n').map((l) => (l[0] === '@' ? { t: 'hunk', text: '' } : { t: { '+': 'add', '-': 'del' }[l[0]] || 'ctx', text: l.slice(1) }));
 const left = (file, s) => cm.strip(file, rows(s)).map((r) => (r.t === 'hunk' ? '@' : r.text.trim()));
@@ -34,8 +34,12 @@ assert.ok(c.files.length === 300 && c.omitted === 10 && c.files.filter((f) => !f
     assert.strictEqual(await find('feat/x', 'qa'), 'origin/qa repo');
     g(wt, 'reset', '-q', '--hard', 'origin/v1');
     assert.strictEqual(await find('feat/x', 'qa'), 'origin/v1 start');
-    put('.claude-ticket.md', '- OPEN · `feat/x` → `main` · by @a\n');
-    assert.strictEqual(await find('feat/x', 'qa'), 'origin/main pr');
+    for (const f of ['.claude-ticket.md', 'github-issue-spec.md']) {
+      put(f, '- OPEN · `feat/x` → `main` · by @a\n');
+      assert.strictEqual(await find('feat/x', 'qa'), 'origin/main pr');
+      fs.rmSync(path.join(wt, f));
+    }
+    put('github-issue-spec.md', '- OPEN · `feat/x` → `main` · by @a\n');
     put('.claude-base', 'qa\n'); put('.gitignore', '.claude*\n');
     assert.strictEqual(await find('feat/x', ''), 'origin/qa file');
 

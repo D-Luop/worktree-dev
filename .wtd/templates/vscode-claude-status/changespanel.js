@@ -36,7 +36,7 @@ const MAX_COMMITS = 200;
 const FALLBACK_COMMITS = 30;
 const PREVIEW_POLL_MS = 1000;   // the plan and previews: VSCode's file watcher misses them on Windows and over \\wsl.localhost
 const MAX_MD = 2 * 1024 * 1024;
-const IGNORE = /(^|[\\/])(\.git|node_modules|target|dist|build|out|\.next|\.turbo|\.cache|__pycache__|\.venv)([\\/]|$)|\.claude-status|\.claude-ticket\.md/i;
+const IGNORE = /(^|[\\/])(\.git|node_modules|target|dist|build|out|\.next|\.turbo|\.cache|__pycache__|\.venv)([\\/]|$)|\.claude-status|\.claude-ticket\.md|github-issue-spec\.md/i;
 
 // The same for a diff, where a failure must not look like "no changes". → { out } or { error }
 async function gitDiff(wt, args) {

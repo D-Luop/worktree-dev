@@ -107,7 +107,7 @@ Worktrees & sessions (also on PATH as plain `agent`, `archive`, … via ~/.local
   wtd preflight [<slug>/<name>]      run the repo's PR guardrails here (agent pr requires a pass)
   wtd identity ls|set|rm|check|detect|strict …
                                      git identities (personal, work) that must not mix
-  wtd ticket link|unlink|sync|show … the linked GitHub issue/PR, written to .claude-ticket.md
+  wtd ticket link|unlink|sync|show … the linked GitHub issue/PR, written to github-issue-spec.md
   wtd ticket link-branch             create this branch on GitHub linked to its issue (before the first push)
   wtd custom ls|effective|new|disable|apply|proposals …
                                      presets: skills/agents/commands/rules/tools/CLAUDE.md/AGENTS.md/hooks

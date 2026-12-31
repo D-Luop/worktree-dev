@@ -615,6 +615,7 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
     let skills = paths::asset_in(dev, "templates/.claude/skills");
     if skills.is_dir() && linked {
         let _ = copy_missing(&skills, &wtp.join(".claude").join("skills"));
+        crate::custom::codex_skills(&skills, &wtp);
     } else if skills.is_dir() {
         let _ = copy_dir(&skills, &wtp.join(".claude").join("skills"));
     }
@@ -631,7 +632,7 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
             eprintln!("warning: zed task: {e:#}");
         }
     }
-    // the linked ticket: link it (New Session passes the picked issue), then refresh .claude-ticket.md
+    // the linked ticket: link it (New Session passes the picked issue), then refresh github-issue-spec.md
     if let (Some(spec), false) = (&ticket, repo_less) {
         match crate::ticket::parse_spec(dev, &slug, spec) {
             Ok((repo, n)) => crate::ticket::link(dev, &id, &repo, n)?,

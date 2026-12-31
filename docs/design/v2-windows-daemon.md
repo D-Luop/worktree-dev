@@ -388,7 +388,7 @@ Since Phase 4 (2026-10-05):
   user's own hook is never overwritten.
 - **Linked ticket** (`ticket.rs`): a link in `.wtd/state/tickets/` (from New Session's `--ticket` or
   `wtd ticket link`). `sync` renders the issue, its comments, the closing PRs and the branch's PR, with
-  reviews and inline review threads, to `.claude-ticket.md`, writing only on a change. The daemon
+  reviews and inline review threads, to `github-issue-spec.md`, writing only on a change. The daemon
   re-syncs live worktrees every 300 s.
 - **Presets** (`custom.rs`): layers built-in → `.wtd/custom/` → `platforms/<os>/` → `repos/<slug>/` →
   `repos/<slug>/platforms/<os>/`. Directory items (skills, agents, commands, rules) merge by name,

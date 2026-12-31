@@ -93,7 +93,7 @@ pub fn worktree_base(dev: &Path, slug: &str, wt: &Path) -> Option<String> {
     };
     let there = |b: &String| *b != branch && !b.is_empty() && ["refs/remotes/origin/", "refs/heads/"].iter().any(|p| git(wt, &["rev-parse", "--verify", "--quiet", &format!("{p}{b}^{{commit}}")]).is_some_and(|s| !s.is_empty()));
     Some(named(&read(BASE_FILE))).filter(&there)
-        .or_else(|| pr_base(&read(crate::ticket::FILE), &branch).filter(&there))
+        .or_else(|| pr_base(&std::fs::read_to_string(crate::ticket::file(wt)).unwrap_or_default(), &branch).filter(&there))
         .or_else(|| {
             // the worktree's own log first: the branch's leaves out a reset that didn't change its commit
             let log = |r: &str| git(wt, &["log", "-g", "--max-count=500", "--format=%gs", r, "--"]).unwrap_or_default();

@@ -17,7 +17,7 @@ A Desktop local session loads the same configuration as the `claude` CLI
 | Customizations (agents, commands, rules, hooks) | `.wtd/custom` layers applied into the worktree | ✓ |
 | Status hooks | `~/.claude/settings.json` → `wtd hook <event>`, which maps the session's `cwd` to its worktree | ✓ roster glyphs update |
 | Fleet tools (`fleet_*`, `preset_*`) | the `wtd` MCP server in `~/.claude.json` | ✓ |
-| Linked ticket | `.claude-ticket.md` in the worktree | ✓ (refreshed by the daemon) |
+| Linked ticket | `github-issue-spec.md` in the worktree | ✓ (refreshed by the daemon) |
 | Repo hooks, commit-msg and guardrail git hooks | the repo's git config | ✓ |
 
 The status hooks act only on folders under `<dev>/worktrees/`. A session anywhere else is ignored.
