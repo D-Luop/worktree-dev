@@ -137,12 +137,19 @@ jobs:
           $tag = '${{ github.ref_name }}'
           $manifest = if ($env:PRERELEASE -eq 'true') { 'latest-beta.json' } else { 'latest.json' }
           $assets = @("dist/WorkTreeDev-Setup-$env:VERSION.exe", "dist/worktree-dev-$env:VERSION-windows-x64.zip", "dist/worktree-dev-$env:VERSION-linux-x64.tar.gz", "dist/$manifest")
-          gh release view $tag *> $null
-          if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag @assets --clobber
-          } else {
-            $flags = @('--verify-tag', '--generate-notes', '--title', "WorkTreeDev $env:VERSION")
-            if ($env:PRERELEASE -eq 'true') { $flags += '--prerelease' }
-            gh release create $tag @assets @flags
+          $flags = @('--verify-tag', '--generate-notes', '--title', "WorkTreeDev $env:VERSION")
+          if ($env:PRERELEASE -eq 'true') { $flags += '--prerelease' }
+          # GitHub sometimes answers the last call with a 500; gh then removes the release it had started
+          foreach ($wait in 15, 45, 120, 0) {
+            gh release view $tag *> $null
+            if ($LASTEXITCODE -eq 0) {
+              gh release upload $tag @assets --clobber
+              if ($LASTEXITCODE -eq 0) { gh release edit $tag --draft=false }   # one left unpublished
+            } else {
+              gh release create $tag @assets @flags
+            }
+            if ($LASTEXITCODE -eq 0) { exit 0 }
+            $code = $LASTEXITCODE
+            if ($wait) { Write-Host "::warning::publishing failed ($code), trying again in ${wait}s"; Start-Sleep $wait }
           }
-          if ($LASTEXITCODE -ne 0) { throw "gh release failed ($LASTEXITCODE)" }
+          throw "gh release failed ($code)"
