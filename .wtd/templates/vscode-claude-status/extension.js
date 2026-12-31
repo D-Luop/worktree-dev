@@ -1391,6 +1391,8 @@ class DevSummaryProvider {
     for (const p of [...this._peerLimits.keys()]) if (!up.includes(p)) this._peerLimits.delete(p);
     this._peerAsked = this._peerAsked || new Map();
     for (const p of up) {
+      const sent = this.daemon.peers.find((x) => x.name === p).accounts;   // pushed since beta.29
+      if (sent) { this._peerLimits.set(p, sent); continue; }
       if (Date.now() - (this._peerAsked.get(p) || 0) < 50000) continue;
       this._peerAsked.set(p, Date.now());
       wtdJson(['peer', 'accounts', p]).then((l) => { if (Array.isArray(l)) { this._peerLimits.set(p, l); this._postLimits(); } }, () => {});
@@ -1854,6 +1856,7 @@ class DevSummaryProvider {
         + (places?(a.places||[]).map(p=>'<span class="badge">'+esc(p)+'</span>').join(''):'')+'</div>';
       if(a.nologin) return '<div class="acctblk">'+head+'<div class="none">not logged in</div></div>';
       const f=a.five_hour||{}, s=a.seven_day||{};
+      if(typeof f.used!=='number' && typeof s.used!=='number') return '<div class="acctblk">'+head+'<div class="none" title="Its last numbers are from a period that is over. They return once a session runs on this login, or you sign in again.">no current usage</div></div>';
       const age = ago(a.ts); const stale = age >= 150;
       const bars = '<div class="'+(stale?'stale':'')+'">'+bar('5h', f.used, f.resets_at)+bar('7d', s.used, s.resets_at)+'</div>';
       const note = stale ? '<div class="staleNote" title="Live fetch failing (token expired / offline / rate-limited, or the daemon is stopped); showing last known.">'+ico('history')+' '+agoTxt(age)+' old</div>' : '';
@@ -2692,7 +2695,7 @@ function activate(context) {
       const kinds = new Set(pending); pending.clear();
       if (kinds.has('daemon')) { dev._postDaemon(); dev._postMonitor(); }
       if (kinds.has('fleet') || kinds.has('daemon')) dev._postRoster();
-      if (kinds.has('accounts')) dev._postLimits();
+      if (kinds.has('accounts') || kinds.has('peers')) dev._postLimits();
       if (kinds.has('metrics')) dev._postMonitor();
       if (kinds.has('update')) dev._postUpdate();
     }, 150);

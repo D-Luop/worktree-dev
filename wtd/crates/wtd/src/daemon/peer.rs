@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use tokio::sync::Notify;
-use wtd_core::model::{peer_id, split_peer, MessageState, PeerInfo, PeerState, Platform, Snapshot, Worktree, DEV_ID};
+use wtd_core::model::{peer_id, split_peer, MessageState, Metrics, PeerInfo, PeerState, PeerUsage, Platform, SessionUsage, Snapshot, Worktree, DEV_ID};
 use wtd_core::protocol::{method, Push, Request};
 
 use super::{now, Daemon, Inner};
@@ -27,6 +27,8 @@ const GRACE: Duration = Duration::from_secs(5);
 const PING_AFTER: Duration = Duration::from_secs(15);
 /// …and give up on it after this long.
 const SILENT_MAX: Duration = Duration::from_secs(35);
+/// Measured every two seconds, less often under load.
+const USAGE_FRESH: Duration = Duration::from_secs(20);
 const BACKOFF_MIN: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(60);
 const CALL_TIMEOUT: Duration = Duration::from_secs(20);
@@ -53,6 +55,7 @@ struct Link {
     current: bool,
     down_since: Option<Instant>,
     marked: bool,
+    usage: Option<(Instant, PeerUsage)>,
     /// A message: try again now. Dropped: finish.
     ctl: Sender<()>,
 }
@@ -88,6 +91,11 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Peers {
     pub fn infos(&self) -> Vec<PeerInfo> {
         lock(&self.links).values().map(|l| l.info.clone()).collect()
+    }
+
+    /// What the sessions of linked WSL installs use, as last heard.
+    pub fn usage(&self) -> Vec<PeerUsage> {
+        lock(&self.links).values().filter_map(|l| l.usage.as_ref()).filter(|(t, _)| t.elapsed() < USAGE_FRESH).map(|(_, u)| u.clone()).collect()
     }
 
     /// What this side calls the install `instance`; `remote` when it isn't one of our peers.
@@ -139,8 +147,10 @@ pub(super) fn for_peer(p: Push) -> Option<Push> {
     match p {
         Push::Snapshot { rev, snapshot } => Some(Push::Snapshot {
             rev,
-            snapshot: Snapshot { rev, dev_root: snapshot.dev_root, worktrees: snapshot.worktrees.into_iter().filter(own).collect(), ..Default::default() },
+            snapshot: Snapshot { rev, dev_root: snapshot.dev_root, worktrees: snapshot.worktrees.into_iter().filter(own).collect(), accounts: snapshot.accounts, ..Default::default() },
         }),
+        Push::Accounts { .. } => Some(p),
+        Push::Metrics { rev, metrics } => Some(Push::Metrics { rev, metrics: Metrics { disk: None, others: vec![], peers: vec![], ..metrics } }),
         Push::Upsert { rev, worktree } => own(&worktree).then_some(Push::Upsert { rev, worktree }),
         Push::Remove { rev, id } => split_peer(&id).is_none().then_some(Push::Remove { rev, id }),
         Push::Release { id } => split_peer(&id).is_none().then_some(Push::Release { id }),
@@ -191,7 +201,7 @@ fn apply_config(d: &Arc<Daemon>, want: Vec<Peer>) {
             let (ctl, rx) = std::sync::mpsc::channel();
             let no = d.peers.next_link.fetch_add(1, Ordering::Relaxed);
             let info = PeerInfo { name: p.name.clone(), command: p.command.clone(), ..Default::default() };
-            links.insert(p.name.clone(), Link { no, peer: p.clone(), info, conn: None, current: false, down_since: Some(Instant::now()), marked: false, ctl });
+            links.insert(p.name.clone(), Link { no, peer: p.clone(), info, conn: None, current: false, down_since: Some(Instant::now()), marked: false, usage: None, ctl });
             started.push((p, no, rx));
         }
         gone
@@ -348,10 +358,16 @@ fn connect_and_follow(d: &Arc<Daemon>, p: &Peer, no: u64, ctl: &Receiver<()>) ->
     let mut synced = false;
     let mut heard = Instant::now();
     let mut pinged = false;
+    // its sessions use this computer too: have it measure them while someone here is looking
+    let (counts, mut watching) = (view.host == Platform::Windows && view.platform.is_wsl(), false);
     loop {
         // ("try again" while connected: nothing to do)
         if removed() {
             return Ok(End::Removed);
+        }
+        if counts && synced && watching != (d.lock().metrics_subs > 0) {
+            watching = !watching;
+            let _ = conn.tx.send(request_line(3, method::METRICS_WATCH, &json!({ "on": watching })));
         }
         let v = match wire.lines.recv_timeout(Duration::from_millis(500)) {
             Ok(Line::Json(v)) => v,
@@ -484,7 +500,21 @@ fn wanted(w: &Worktree) -> bool {
 /// Take over what a push says. Returns how many rows the peer has now; `None`: this link was replaced.
 fn apply(d: &Daemon, v: &View, no: u64, push: Push) -> Option<u32> {
     let (whole, rows) = match push {
-        Push::Snapshot { snapshot, .. } => (true, snapshot.worktrees),
+        Push::Snapshot { snapshot, .. } => {
+            update(d, &v.name, no, |l| l.info.accounts = snapshot.accounts);
+            (true, snapshot.worktrees)
+        }
+        Push::Accounts { accounts, .. } => {
+            update(d, &v.name, no, |l| l.info.accounts = accounts);
+            return Some(count(&d.lock(), &v.name));
+        }
+        Push::Metrics { metrics, .. } => {
+            let ncpu = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
+            if let Some(l) = lock(&d.peers.links).get_mut(&v.name).filter(|l| l.no == no) {
+                l.usage = Some((Instant::now(), peer_usage(&v.name, metrics, ncpu)));
+            }
+            return Some(count(&d.lock(), &v.name));
+        }
         Push::Upsert { worktree, .. } => (false, vec![worktree]),
         Push::Remove { id, .. } => {
             let mut inner = d.lock();
@@ -529,6 +559,13 @@ fn apply(d: &Daemon, v: &View, no: u64, push: Push) -> Option<u32> {
         d.upsert(&mut inner, w);
     }
     Some(count(&inner, &v.name))
+}
+
+/// Its share of this computer: it counts in its own cores, of which WSL may have fewer.
+fn peer_usage(name: &str, m: Metrics, ncpu: u32) -> PeerUsage {
+    let scale = if m.ncpu > 0 { m.ncpu as f64 / ncpu.max(1) as f64 } else { 1.0 };
+    let busiest = m.per_session.first().cloned().map(|s| SessionUsage { cpu_pct: s.cpu_pct * scale, ..s });
+    PeerUsage { name: name.into(), sessions: m.per_session.len() as u32, cpu_pct: m.per_session.iter().map(|s| s.cpu_pct).sum::<f64>() * scale, mem_mb: m.mem_mb, busiest }
 }
 
 fn is_link(d: &Daemon, name: &str, no: u64) -> bool {
@@ -651,8 +688,18 @@ mod tests {
         assert!(for_peer(Push::Upsert { rev: 1, worktree: mirrored }).is_none());
         assert!(for_peer(Push::Remove { rev: 1, id: "app@x/a".into() }).is_none());
         assert!(for_peer(Push::Remove { rev: 1, id: "app/a@b".into() }).is_some());
-        assert!(for_peer(Push::Accounts { rev: 1, accounts: vec![] }).is_none());
+        assert!(for_peer(Push::Accounts { rev: 1, accounts: vec![] }).is_some());
+        assert!(for_peer(Push::Peers { rev: 1, peers: vec![] }).is_none());
+        let theirs = Metrics { peers: vec![PeerUsage::default()], ..Default::default() };
+        assert!(matches!(for_peer(Push::Metrics { rev: 1, metrics: theirs }), Some(Push::Metrics { metrics, .. }) if metrics.peers.is_empty()));
         assert!(wanted(&wt("app/a")) && !wanted(&wt("app@x/a")) && !wanted(&wt(DEV_ID)));
+    }
+
+    #[test]
+    fn usage_is_in_shares_of_this_computer() {
+        let s = |w: &str, cpu_pct| SessionUsage { worktree: w.into(), cpu_pct, ..Default::default() };
+        let u = peer_usage("side", Metrics { ncpu: 8, mem_mb: 900, per_session: vec![s("app/a", 40.0), s("app/b", 10.0)], ..Default::default() }, 16);
+        assert_eq!((u.sessions, u.cpu_pct, u.mem_mb, u.busiest.unwrap().cpu_pct), (2, 25.0, 900, 20.0));
     }
 
     #[test]

@@ -20,7 +20,7 @@ mod store;
 mod stale;
 mod update;
 mod watch;
-mod usage;
+pub(crate) mod usage;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::OpenOptions;
@@ -1115,7 +1115,7 @@ async fn metrics_loop(d: Arc<Daemon>) {
         };
         let mut inner = d.lock();
         inner.sampler = Some(sampler);
-        let m = Metrics { disk: inner.disk.clone(), daemon_mb: d.health.private_mb.load(Ordering::Relaxed), ..m };
+        let m = Metrics { disk: inner.disk.clone(), daemon_mb: d.health.private_mb.load(Ordering::Relaxed), peers: d.peers.usage(), ..m };
         inner.rev += 1;
         inner.metrics = Some(m.clone());
         let _ = d.tx.send(Push::Metrics { rev: inner.rev, metrics: m });

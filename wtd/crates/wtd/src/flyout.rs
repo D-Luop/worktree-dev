@@ -20,12 +20,13 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::Shell::{Shell_NotifyIconGetRect, NOTIFYICONIDENTIFIER};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
-use wtd_core::model::{Account, Metrics, Worktree, WorktreeKind};
+use wtd_core::model::{Metrics, ProcUsage, Worktree, WorktreeKind};
 use wtd_core::status::Status;
 
 use crate::flyout_update::{self as upd, Do, Line};
 use crate::flyout_new::{self as new, Choice, Field, Form, IssueOpt, Kind, PlatformOpt, RepoOpt};
 use crate::frontend::{self, Frontend};
+use crate::daemon::usage::{self, Login};
 use crate::{paths, tray, sys};
 
 mod confirm;
@@ -487,7 +488,7 @@ fn make_fonts(s: f32, text_face: &str, icon_face: &str) -> Vec<(Font, HFONT)> {
 struct Data {
     view: tray::View,
     rows: Vec<(String, Vec<Worktree>)>,
-    accounts: Vec<Account>,
+    logins: Vec<Login>,
 }
 
 fn data() -> Data {
@@ -518,8 +519,9 @@ fn data() -> Data {
             (a.kind != WorktreeKind::Delegate, rank(a.status), !a.live, &a.name).cmp(&(b.kind != WorktreeKind::Delegate, rank(b.status), !b.live, &b.name))
         });
     }
-    let accounts = tray::ACCOUNTS.lock().unwrap().iter().filter(|a| !a.nologin && (a.five_hour.is_some() || a.seven_day.is_some())).take(MAX_ACCOUNTS).cloned().collect();
-    Data { view: tray::view(), rows: groups.into_iter().map(|(g, v)| (g, wtd_core::model::nest_under_parents(v))).collect(), accounts }
+    let logins = usage::logins(&tray::ACCOUNTS.lock().unwrap(), "Windows", &tray::PEERS.lock().unwrap());
+    let logins = logins.into_iter().filter(|l| l.account.five_hour.is_some() || l.account.seven_day.is_some()).take(MAX_ACCOUNTS).collect();
+    Data { view: tray::view(), rows: groups.into_iter().map(|(g, v)| (g, wtd_core::model::nest_under_parents(v))).collect(), logins }
 }
 
 fn text_width(f: &Fly, font: Font, s: &str) -> f32 {
@@ -647,19 +649,23 @@ fn layout_list(f: &mut Fly, t: &Theme) -> (Vec<Op>, Vec<Hit>, f32) {
     let divider = |ops: &mut Vec<Op>, y: f32| ops.push(Op::Round { x0: 0.0, y0: y, x1: WIDTH, y1: y + 1.0, r: 0.0, c: t.divider, clip: false });
 
     // usage
-    if !d.accounts.is_empty() {
+    if !d.logins.is_empty() {
         divider(&mut ops, y);
         y += 1.0 + 4.0;
-        for a in &d.accounts {
-            let (provider, name) = match a.name.strip_prefix("codex:") {
-                Some(n) => ("Codex", n.to_string()),
-                None => (if a.provider == "codex" { "Codex" } else { "Claude" }, a.name.clone()),
-            };
-            let label = format!("{provider} · {name}");
-            let lw = text_width(f, Font::Body, &label);
-            txt(&mut ops, PAD, y, right, y + 16.0, &label, Font::Body, t.text, DT_LEFT);
-            txt(&mut ops, PAD + lw + 6.0, y, right, y + 16.0, &a.email, Font::Small, t.muted, DT_LEFT | DT_END_ELLIPSIS);
+        for Login { account: a, places } in &d.logins {
+            let who = if a.email.is_empty() { a.name.strip_prefix("codex:").unwrap_or(&a.name) } else { &a.email };
+            let label = if a.provider == "codex" { format!("Codex · {who}") } else { who.to_string() };
+            let known = [&a.five_hour, &a.seven_day].into_iter().flatten().any(|l| l.used.is_some());
+            let note = if known { age(crate::daemon::now() - a.ts) } else { Some("no current usage".into()) };
+            let note = [Some(places.join(", ")).filter(|p| !p.is_empty()), note].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+            let nw = if note.is_empty() { 0.0 } else { text_width(f, Font::Small, &note) + 8.0 };
+            txt(&mut ops, PAD, y, right - nw, y + 16.0, &label, Font::Body, t.text, DT_LEFT | DT_END_ELLIPSIS);
+            txt(&mut ops, right - nw, y, right, y + 16.0, &note, Font::Small, t.muted, DT_RIGHT);
             y += 16.0;
+            if !known {
+                y += 6.0;
+                continue;
+            }
             let half = (WIDTH - 2.0 * PAD - 12.0) / 2.0;
             for (i, (tag, lim)) in [("5h", &a.five_hour), ("7d", &a.seven_day)].into_iter().enumerate() {
                 let x0 = PAD + i as f32 * (half + 12.0);
@@ -685,7 +691,7 @@ fn layout_list(f: &mut Fly, t: &Theme) -> (Vec<Op>, Vec<Hit>, f32) {
 
     // resources: one line
     if let Some(line) = d.view.running.then(|| tray::METRICS.lock().unwrap().as_ref().map(resource_line)).flatten() {
-        if d.accounts.is_empty() {
+        if d.logins.is_empty() {
             divider(&mut ops, y);
             y += 1.0 + 4.0;
         }
@@ -775,25 +781,43 @@ fn layout_list(f: &mut Fly, t: &Theme) -> (Vec<Op>, Vec<Hit>, f32) {
     (ops, hits, content)
 }
 
-/// (fleet CPU · RAM · top consumer, system CPU, the fleet is busy)
+/// (fleet CPU · RAM · top consumer, system CPU, the fleet is busy). Linked WSL installs' sessions count too.
 fn resource_line(m: &Metrics) -> (String, String, bool) {
-    let cpu: f64 = m.per_session.iter().map(|s| s.cpu_pct).sum();
+    let theirs: f64 = m.peers.iter().map(|p| p.cpu_pct).sum();
+    let cpu = m.per_session.iter().map(|s| s.cpu_pct).sum::<f64>() + theirs + 0.0; // an empty sum is -0
+    let mem = m.mem_mb + m.peers.iter().map(|p| p.mem_mb).sum::<u64>();
     let gb = |mb: u64| if mb >= 1024 { format!("{:.1} GB", mb as f64 / 1024.0) } else { format!("{mb} MB") };
     let trim = |n: &str| n.strip_suffix(".exe").unwrap_or(n).to_string();
-    let mut s = if m.interval_ms > 0 { format!("Fleet {cpu:.0}% CPU · {}", gb(m.mem_mb)) } else { format!("Fleet {}", gb(m.mem_mb)) };
-    let top = m.per_session.first().filter(|t| t.cpu_pct >= 1.0);
-    let other = m.others.first().filter(|o| o.cpu_pct >= cpu.max(5.0));
-    if let Some(o) = other {
-        s.push_str(&format!(" · top {} {:.0}% (not fleet)", trim(&o.name), o.cpu_pct));
+    let mut parts = vec![];
+    if !m.per_session.is_empty() || m.peers.iter().any(|p| p.sessions > 0) {
+        parts.push(if m.interval_ms > 0 { format!("Fleet {cpu:.0}% CPU · {}", gb(mem)) } else { format!("Fleet {}", gb(mem)) });
+    }
+    let top = m.per_session.first().into_iter().chain(m.peers.iter().filter_map(|p| p.busiest.as_ref()))
+        .filter(|t| t.cpu_pct >= 1.0).max_by(|a, b| a.cpu_pct.total_cmp(&b.cpu_pct));
+    // the WSL VM's CPU includes the sessions in there
+    let rest = |o: &ProcUsage| if o.name.to_lowercase().starts_with("vmmem") { o.cpu_pct - theirs } else { o.cpu_pct };
+    let other = m.others.iter().map(|o| (o, rest(o))).max_by(|a, b| a.1.total_cmp(&b.1)).filter(|(_, c)| *c >= cpu.max(5.0));
+    if let Some((o, c)) = other {
+        parts.push(format!("top {} {c:.0}%{}", trim(&o.name), if parts.is_empty() { "" } else { " (not fleet)" }));
     } else if let Some(t) = top {
         let name = t.worktree.rsplit('/').next().unwrap_or(&t.worktree);
-        match t.top.first() {
-            Some(p) => s.push_str(&format!(" · top {name} ({})", trim(&p.name))),
-            None => s.push_str(&format!(" · top {name}")),
-        }
+        parts.push(match t.top.first() {
+            Some(p) => format!("top {name} ({})", trim(&p.name)),
+            None => format!("top {name}"),
+        });
     }
     let sys = if m.interval_ms > 0 { format!("system {:.0}%", m.sys_cpu_pct) } else { String::new() };
-    (s, sys, cpu >= 50.0)
+    (parts.join(" · "), sys, cpu >= 50.0)
+}
+
+/// How old numbers are, once that's worth knowing.
+fn age(secs: i64) -> Option<String> {
+    match secs {
+        ..600 => None,
+        ..3600 => Some(format!("{}m ago", secs / 60)),
+        ..86_400 => Some(format!("{}h ago", secs / 3600)),
+        _ => Some(format!("{}d ago", secs / 86_400)),
+    }
 }
 
 fn field_label(form: &Form, fld: Field) -> &'static str {
@@ -1739,7 +1763,7 @@ unsafe fn update_items(m: HMENU) {
 
 #[cfg(test)]
 mod tests {
-    use wtd_core::model::{Metrics, ProcUsage, SessionUsage};
+    use wtd_core::model::{Metrics, PeerUsage, ProcUsage, SessionUsage};
 
     #[test]
     fn resource_line_names_the_top_consumer() {
@@ -1757,5 +1781,14 @@ mod tests {
         assert_eq!(super::resource_line(&m).0, "Fleet 38% CPU · 4.2 GB · top VmmemWSL 45% (not fleet)");
         m.interval_ms = 0;
         assert_eq!(super::resource_line(&m).1, "");
+
+        // sessions in WSL: part of the fleet, and no longer blamed on the VM
+        let s = SessionUsage { worktree: "r/feat/there".into(), cpu_pct: 40.0, ..Default::default() };
+        m = Metrics { interval_ms: 2000, others: vec![p("VmmemWSL", 45.0), p("chrome.exe", 4.0)], ..Default::default() };
+        assert_eq!(super::resource_line(&m).0, "top VmmemWSL 45%");
+        m.peers = vec![PeerUsage { sessions: 1, cpu_pct: 40.0, mem_mb: 800, busiest: Some(s), ..Default::default() }];
+        assert_eq!(super::resource_line(&m).0, "Fleet 40% CPU · 800 MB · top there");
+        m = Metrics { interval_ms: 2000, per_session: vec![SessionUsage::default()], ..Default::default() };
+        assert_eq!(super::resource_line(&m).0, "Fleet 0% CPU · 0 MB");
     }
 }

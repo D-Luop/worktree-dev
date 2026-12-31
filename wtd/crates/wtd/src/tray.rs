@@ -18,7 +18,7 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Shell::{Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
-use wtd_core::model::{Account, Metrics, Worktree};
+use wtd_core::model::{Account, Metrics, PeerInfo, Worktree};
 use wtd_core::protocol::{method, Push, ServerLine};
 use wtd_core::status::Status;
 
@@ -73,6 +73,8 @@ pub(crate) static ACCOUNTS: Mutex<Vec<Account>> = Mutex::new(Vec::new());
 pub(crate) static UPDATE: Mutex<Option<serde_json::Value>> = Mutex::new(None);
 /// resource usage, sampled only while the flyout is open
 pub(crate) static METRICS: Mutex<Option<Metrics>> = Mutex::new(None);
+/// the installs linked to this one, for their logins
+pub(crate) static PEERS: Mutex<Vec<PeerInfo>> = Mutex::new(Vec::new());
 static METRICS_GEN: AtomicU64 = AtomicU64::new(0);
 /// the staged version a "ready to update" balloon was last shown for
 static UPDATE_BALLOON: Mutex<String> = Mutex::new(String::new());
@@ -231,6 +233,7 @@ fn watch_daemon(hwnd: isize) {
                             match p {
                                 Push::Snapshot { snapshot, .. } => {
                                     *ACCOUNTS.lock().unwrap() = snapshot.accounts;
+                                    *PEERS.lock().unwrap() = snapshot.peers;
                                     approvals = snapshot.messages.iter().filter(|m| m.state == wtd_core::model::MessageState::Pending).count() as u32;
                                     wts = snapshot.worktrees.into_iter().map(|w| (w.id.clone(), w)).collect();
                                 }
@@ -239,6 +242,7 @@ fn watch_daemon(hwnd: isize) {
                                 }
                                 Push::Upsert { worktree, .. } => { wts.insert(worktree.id.clone(), worktree); }
                                 Push::Remove { id, .. } => { wts.remove(&id); }
+                                Push::Peers { peers, .. } => { *PEERS.lock().unwrap() = peers; }
                                 Push::Accounts { accounts, .. } => { *ACCOUNTS.lock().unwrap() = accounts; }
                                 Push::Update { update } => {
                                     set_update(Some(update));
@@ -258,6 +262,7 @@ fn watch_daemon(hwnd: isize) {
         }
         FLEET.lock().unwrap().clear();
         ACCOUNTS.lock().unwrap().clear();
+        PEERS.lock().unwrap().clear();
         set_update(None);
         post(View::default());
         std::thread::sleep(Duration::from_secs(2));

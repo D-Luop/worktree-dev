@@ -90,7 +90,56 @@ pub fn fetch_all(home: &Path, last: &mut HashMap<String, Account>, now: i64) -> 
             last.get(&key).cloned().filter(|_| logged_in)
                 .unwrap_or(Account { name: key, nologin: !logged_in, provider: "codex".into(), ..Default::default() })
     }));
+    for a in &mut all {
+        drop_ended(a, now);
+    }
     all
+}
+
+/// Numbers we couldn't refresh say nothing once their window is over. `resets_at` stays, for `limit_reset`.
+fn drop_ended(a: &mut Account, now: i64) {
+    if a.ts == now {
+        return;
+    }
+    for l in [&mut a.five_hour, &mut a.seven_day].into_iter().flatten() {
+        if l.resets_at <= now {
+            l.used = None;
+        }
+    }
+}
+
+/// A login, however many accounts here and on linked installs are signed in to it.
+#[cfg(any(windows, test))]
+#[derive(Debug, PartialEq)]
+pub struct Login {
+    /// The newest numbers of them all.
+    pub account: Account,
+    /// Where it is signed in; empty when nothing is linked.
+    pub places: Vec<String>,
+}
+
+/// The same as the sidebar's list (`mergeAccounts` in peers.js). Signed-out accounts are left out.
+#[cfg(any(windows, test))]
+pub fn logins(own: &[Account], here: &str, peers: &[wtd_core::model::PeerInfo]) -> Vec<Login> {
+    use wtd_core::model::PeerState;
+    let peers: Vec<_> = peers.iter().filter(|p| p.state == PeerState::Connected).collect();
+    let place = |p: &wtd_core::model::PeerInfo| if p.platform.starts_with("wsl:") { "WSL".to_string() } else { p.name.clone() };
+    let all = own.iter().map(|a| (a, here.to_string())).chain(peers.iter().flat_map(|p| p.accounts.iter().map(move |a| (a, place(p)))));
+    let mut out: Vec<Login> = vec![];
+    for (a, place) in all.filter(|(a, _)| !a.nologin) {
+        let same = |l: &&mut Login| !a.email.is_empty() && l.account.email == a.email && (l.account.provider == "codex") == (a.provider == "codex");
+        let Some(l) = out.iter_mut().find(same) else {
+            out.push(Login { account: a.clone(), places: if peers.is_empty() { vec![] } else { vec![place] } });
+            continue;
+        };
+        if a.ts > l.account.ts {
+            l.account = a.clone();
+        }
+        if !peers.is_empty() && !l.places.contains(&place) {
+            l.places.push(place);
+        }
+    }
+    out
 }
 
 /// The default Codex login (`~/.codex`, when it has one) plus every `~/.codex-accounts/<name>`.
@@ -232,8 +281,33 @@ pub fn parse_rfc3339(s: &str) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{codex_limits, limit_reset, parse_rfc3339};
-    use wtd_core::model::{Account, Limit};
+    use super::{codex_limits, drop_ended, limit_reset, logins, parse_rfc3339};
+    use wtd_core::model::{Account, Limit, PeerInfo, PeerState};
+
+    #[test]
+    fn old_numbers_go_when_their_window_ends() {
+        let lim = |resets_at| Some(Limit { used: Some(4.0), resets_at });
+        let used = |ts, now| {
+            let mut a = Account { five_hour: lim(100), seven_day: lim(900), ts, ..Default::default() };
+            drop_ended(&mut a, now);
+            (a.five_hour.unwrap().used, a.seven_day.unwrap().used)
+        };
+        assert_eq!(used(50, 60), (Some(4.0), Some(4.0)));
+        assert_eq!(used(50, 100), (None, Some(4.0)));
+        assert_eq!(used(50, 5000), (None, None));
+        assert_eq!(used(100, 100), (Some(4.0), Some(4.0)), "just fetched");
+    }
+
+    #[test]
+    fn each_login_is_listed_once() {
+        let a = |name: &str, email: &str, used: f64, ts| Account { name: name.into(), email: email.into(), five_hour: Some(Limit { used: Some(used), resets_at: 9 }), ts, provider: "claude".into(), ..Default::default() };
+        let own = [a("default", "w@x", 90.0, 20), a("work", "w@x", 1.0, 3), Account { name: "out".into(), nologin: true, ..Default::default() }];
+        let mut wsl = PeerInfo { name: "u".into(), platform: "wsl:Ubuntu".into(), state: PeerState::Connected, accounts: vec![a("default", "me@y", 8.0, 21), a("work", "w@x", 91.0, 21)], ..Default::default() };
+        let show = |l: Vec<super::Login>| l.into_iter().map(|l| (l.account.email, l.account.five_hour.unwrap().used.unwrap(), l.places.join(", "))).collect::<Vec<_>>();
+        assert_eq!(show(logins(&own, "Windows", &[wsl.clone()])), [("w@x".into(), 91.0, "Windows, WSL".into()), ("me@y".into(), 8.0, "WSL".into())]);
+        wsl.state = PeerState::Offline;
+        assert_eq!(show(logins(&own, "Windows", &[wsl])), [("w@x".to_string(), 90.0, String::new())]);
+    }
 
     #[test]
     fn limit_reset_prefers_the_exhausted_window() {

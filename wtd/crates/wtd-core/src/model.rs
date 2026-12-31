@@ -228,6 +228,9 @@ pub struct PeerInfo {
     #[serde(default)]
     pub worktrees: u32,
     pub command: Vec<String>,
+    /// The logins there and their limits.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accounts: Vec<Account>,
 }
 
 /// A user-defined roster group (replaces grouping by repo). Order = position in the list.
@@ -340,6 +343,19 @@ pub struct Metrics {
     /// The daemon's own committed memory.
     #[serde(default)]
     pub daemon_mb: u64,
+    /// Sessions run by linked installs in WSL on this computer (not counted above).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub peers: Vec<PeerUsage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PeerUsage {
+    pub name: String,
+    pub sessions: u32,
+    /// Percent of all of this computer's cores.
+    pub cpu_pct: f64,
+    pub mem_mb: u64,
+    pub busiest: Option<SessionUsage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
