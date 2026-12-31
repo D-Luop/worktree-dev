@@ -8,6 +8,8 @@ const wslpath = require('./wslpath.js');
 const identities = require('./identities');
 const { Logins } = require('./login.js');
 const codex = require('./codexinstall.js');
+const accountSides = require('./accountsides.js');
+const peersUi = require('./peers.js');
 
 // a customization layer from a webview message: { repo?, platform? }
 const layerArgs = (m) => (m.repo ? ['--repo', m.repo] : []).concat(m.platform ? ['--platform', m.platform] : []);
@@ -49,7 +51,7 @@ function wtdStream(exe, args, onLine) {
 class SettingsPanel {
   // deps: { vscode, wtdExe(), media (Uri), daemon (DaemonClient|null), daemonInstalled(), toggleDaemon(want), restartToUpdate(), restartAll(), log(msg) }
   constructor(deps) { this.d = deps; this.panel = null; this._logins = new Map();
-    this.signIns = new Logins({ exe: () => this.d.wtdExe(), post: (m) => this.post(m), done: () => this.reload(),
+    this.signIns = new Logins({ command: (provider, name, peer) => this._loginCommand(provider, name, peer), post: (m) => this.post(m), done: () => this.reload(),
       copy: (t) => this.d.vscode.env.clipboard.writeText(t),
       openDefault: (u) => this.d.vscode.env.openExternal(u) });   // a string: a Uri would re-encode the link's query
   }
@@ -82,8 +84,28 @@ class SettingsPanel {
   // run `wtd <args>` → parsed JSON. onLine streams stdout lines (clone progress).
   wtd(args, onLine) { return wtdStream(this.d.wtdExe(), args, onLine); }
 
+  _peers() { return (this.d.daemon && this.d.daemon.peers) || []; }
+  _sides() { return accountSides.sides(this._peers(), (p) => peersUi.badge({ peer: p.name, platform: p.platform }).text.replace('🐧 ', '')); }
+  _sideText(peer) { const s = this._sides().find((x) => x.peer === peer); return s ? s.text : peer || (process.platform === 'win32' ? 'Windows' : 'This computer'); }
+  // `wtd <args>` on that side ('' = here)
+  _on(peer, args) { return peer ? ['peer', 'run', peer, '--'].concat(args) : args; }
+
+  _loginCommand(provider, name, peer) {
+    const p = peer && this._peers().find((x) => x.name === peer);
+    return (p && accountSides.login(p.command, provider, name)) || [this.d.wtdExe(), ['account', 'login', provider, name, '--paste']];
+  }
+
+  // the account folder on that side, with the settings of its default login; fine if it's there
+  async _addAccount(provider, name, peer) {
+    if (name === 'default') return;
+    try { await this.wtd(this._on(peer, ['account', 'add', provider, name])); }
+    catch (e) { if (!/already exists/.test(e.message)) throw e; }
+  }
+
   async reload(refreshPlatforms) {
     if (!this.panel) return;
+    const linked = Promise.all(this._sides().map((s) => this.wtd(this._on(s.peer, ['account', 'ls']))
+      .then((accounts) => Object.assign(s, { accounts: Array.isArray(accounts) ? accounts : [] }), (e) => Object.assign(s, { accounts: [], error: e.message }))));
     const [repos, accounts, env, config, custom, update, platforms, platformConfig, installs, automation] = await Promise.all([
       this.wtd(['repo', 'ls']).catch((e) => ({ error: e.message })),
       this.wtd(['account', 'ls']).catch((e) => ({ error: e.message })),
@@ -96,9 +118,12 @@ class SettingsPanel {
       this.wtd(['migrate', 'scan']).catch((e) => ({ error: e.message })),
       this.wtd(['automation', 'ls']).catch(() => null),
     ]);
+    const there = (await linked).map((s) => Object.assign(s, { codex: !codex.missing(null, platforms, '').some((x) => x.id === (this._peers().find((p) => p.name === s.peer) || {}).platform) }));
+    const own = Array.isArray(accounts) ? accounts : [];
+    const accountCards = accountSides.cards(own, { text: this._sideText(''), codex: !!env.codex }, there.filter((s) => !s.error));
     this._codexMissing = codex.missing(env, platforms, process.platform);
     identities.load(this._ids());
-    this.post({ type: 'data', codexMissing: this._codexMissing.map((p) => p.text), codexBusy: !!this._codexBusy, editor: this._editor(), repos, accounts, env, config, custom, update, platforms, platformConfig, installs, automation, peers: (this.d.daemon && this.d.daemon.peers) || [], os: process.platform, daemon: this._daemonState(), usage: this._usage() });
+    this.post({ type: 'data', accountCards, sides: there, here: this._sideText(''), codexMissing: this._codexMissing.map((p) => p.text), codexBusy: !!this._codexBusy, editor: this._editor(), repos, accounts, env, config, custom, update, platforms, platformConfig, installs, automation, peers: (this.d.daemon && this.d.daemon.peers) || [], os: process.platform, daemon: this._daemonState(), usage: this._usage() });
   }
 
   // the panel's own VS Code settings
@@ -178,22 +203,28 @@ class SettingsPanel {
       case 'projectFields': return run(['repo', 'project-fields', m.owner, String(m.number)], null, false);
 
       // --- accounts ---
-      case 'accountAdd': {
-        const r = await run(['account', 'add', m.provider, m.name]);
-        if (r && r.dir) this.signIns.start(m.provider, m.name);
-        return;
+      case 'accountAdd': {   // on every side picked; one that has it already is only signed in to
+        const failed = [];
+        for (const peer of m.peers) {
+          try { await this._addAccount(m.provider, m.name, peer); this.signIns.start(m.provider, m.name, peer); }
+          catch (e) { failed.push(this._sideText(peer) + ': ' + e.message); }
+        }
+        done(!failed.length, failed.length ? { error: failed.join(' ') } : {});
+        return this.reload();
       }
-      case 'accountLogin': return this.signIns.start(m.provider, m.name);
+      case 'accountLogin':
+        if (m.peer) try { await this._addAccount(m.provider, m.name, m.peer); } catch (e) { return vscode.window.showErrorMessage(this._sideText(m.peer) + ': ' + e.message); }
+        return this.signIns.start(m.provider, m.name, m.peer);
       case 'loginOpen': return this.signIns.open(m.key, m.place);
       case 'loginCode': return this.signIns.code(m.key, m.code);
       case 'loginCancel': return this.signIns.cancel(m.key);
       case 'accountRm': {
-        const ch = await vscode.window.showWarningMessage('Remove the ' + m.provider + ' account "' + m.name + '"?',
-          { modal: true, detail: 'Deletes ' + m.dir + ' — its login and local history. Roles that used it fall back to the default login.' }, 'Remove account');
+        const ch = await vscode.window.showWarningMessage('Remove the ' + m.provider + ' account "' + m.name + '"' + (m.peer ? ' from ' + this._sideText(m.peer) : '') + '?',
+          { modal: true, detail: 'Deletes ' + m.dir + (m.peer ? ' in ' + this._sideText(m.peer) : '') + ' — its login and local history. Roles that used it fall back to the default login.' }, 'Remove account');
         if (ch !== 'Remove account') return done(false, { cancelled: true });
-        return run(['account', 'rm', m.provider, m.name]);
+        return run(this._on(m.peer, ['account', 'rm', m.provider, m.name]));
       }
-      case 'roleSet': return run(['account', 'use', m.role, m.target]);
+      case 'roleSet': return run(this._on(m.peer, ['account', 'use', m.role, m.target]));
       case 'installCodex':
         if (!this._codexBusy && (this._codexMissing || []).length) {
           this._codexBusy = true;
@@ -351,6 +382,7 @@ function settingsHtml() {
   .card .hd{display:flex;align-items:center;gap:10px;padding:10px 12px;}
   .card .hd .main{flex:1;min-width:0;}
   .card .name{font-weight:600;display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
+  .card .hd.side{border-top:1px solid var(--vscode-panel-border,rgba(127,127,127,.2));padding-left:24px;}
   .card .sub{color:var(--vscode-descriptionForeground);font-size:12px;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
   .card .body{border-top:1px solid var(--vscode-panel-border,rgba(127,127,127,.2));padding:12px;}
   .ico{width:30px;height:30px;border-radius:6px;display:flex;align-items:center;justify-content:center;flex:none;
@@ -656,26 +688,37 @@ function settingsHtml() {
   }
 
   // ---------- Accounts ----------
-  function usageFor(a){ const k=a.provider==='codex'?'codex:'+a.name:a.name; return (D.usage||[]).find(u=>u.name===k)||null; }
+  function usageFor(a,peer){ const k=a.provider==='codex'?'codex:'+a.name:a.name;
+    const from=peer?((D.peers||[]).find(p=>p.name===peer)||{}).accounts:D.usage; return (from||[]).find(u=>u.name===k)||null; }
+  const loginKey=(p,n,peer)=>(peer?peer+'/':'')+p+':'+n;
+  const sideIco=t=>ico(t==='WSL'?'terminal-linux':t==='Windows'?'window':'device-desktop');
   function bar(l,v){ const p=typeof v==='number'?Math.round(v):null; return '<span class="bar">'+l+'<span class="track"><span class="fill" style="display:block;width:'+(p||0)+'%;background:'+col(p||0)+'"></span></span>'+(p==null?'--':p+'%')+'</span>'; }
   const ROLE_LABEL={dev:'Sessions',review:'Reviews',assistant:'Assistant'};
-  function accountCard(a){
-    const u=usageFor(a);
-    const roles=(a.roles||[]).map(r=>'<span class="chip role" title="Default for '+ROLE_LABEL[r].toLowerCase()+'">'+ROLE_LABEL[r]+'</span>').join('');
-    const status=a.logged_in?'<span class="chip ok">'+ico('pass')+'logged in</span>':'<span class="chip warn">'+ico('circle-slash')+'not logged in</span>';
-    return '<div class="card"><div class="hd">'
-      + '<div class="ico">'+esc((a.name==='default'?(a.email||'d'):a.name).slice(0,1).toUpperCase())+'</div>'
-      + '<div class="main"><div class="name"><span>'+esc(a.name)+'</span>'+status+(a.plan?'<span class="chip">'+esc(a.plan)+'</span>':'')+roles+'</div>'
-      + '<div class="sub">'+esc(a.email||(a.logged_in?'':'Log in to use this account'))+' <span class="mono muted">· '+esc(a.dir)+'</span></div>'
-      + (u&&a.logged_in?'<div class="bars">'+bar('5h',u.five_hour&&u.five_hour.used)+bar('7d',u.seven_day&&u.seven_day.used)+'</div>':'')
-      + '</div><div class="acts">'
-      + '<button class="secondary" data-act="accountLogin" data-p="'+a.provider+'" data-n="'+esc(a.name)+'" data-dir="'+esc(a.dir)+'"'+(a.provider==='codex'&&!D.env.codex?' disabled title="Install the Codex CLI first"':'')+'>'+ico('sign-in')+(a.logged_in?'Re-login':'Log in')+'</button>'
-      + (a.name!=='default'?'<button class="icon danger" title="Remove account" data-act="accountRm" data-p="'+a.provider+'" data-n="'+esc(a.name)+'" data-dir="'+esc(a.dir)+'">'+ico('trash')+'</button>':'')
-      + '</div></div>'+signInBox(a)+'</div>';
+  // one account name; a line per side when others are linked
+  function accountCard(c){
+    const many=c.sides.length>1, mails=[...new Set(c.sides.map(s=>s.account&&s.account.logged_in&&s.account.email).filter(Boolean))];
+    const line=s=>{
+      const a=s.account||{provider:c.provider,name:c.name}, u=usageFor(a,s.peer), data=' data-p="'+c.provider+'" data-n="'+esc(c.name)+'" data-peer="'+esc(s.peer)+'" data-dir="'+esc(a.dir||'')+'"';
+      const roles=(a.roles||[]).map(r=>'<span class="chip role" title="Default for '+ROLE_LABEL[r].toLowerCase()+(many?' on '+esc(s.text):'')+'">'+ROLE_LABEL[r]+'</span>').join('');
+      const status=a.logged_in?'<span class="chip ok">'+ico('pass')+'logged in</span>':'<span class="chip warn">'+ico('circle-slash')+'not logged in</span>';
+      const chips=status+(a.plan?'<span class="chip">'+esc(a.plan)+'</span>':'')+roles;
+      return '<div class="hd'+(many?' side':'')+'">'
+        + '<div class="ico"'+(many?' title="'+esc(s.text)+'"':'')+'>'+(many?sideIco(s.text):esc((c.name==='default'?(a.email||'d'):c.name).slice(0,1).toUpperCase()))+'</div>'
+        + '<div class="main"><div class="name"><span>'+esc(many?s.text:c.name)+'</span>'+chips+'</div>'
+        + '<div class="sub">'+esc(a.email||(a.logged_in?'':many&&mails.length?'Sign in to use it for sessions on '+s.text:'Log in to use this account'))+(a.dir?' <span class="mono muted">· '+esc(a.dir)+'</span>':'')+'</div>'
+        + (u&&a.logged_in?'<div class="bars">'+bar('5h',u.five_hour&&u.five_hour.used)+bar('7d',u.seven_day&&u.seven_day.used)+'</div>':'')
+        + '</div><div class="acts">'
+        + '<button class="'+(many&&!a.logged_in&&mails.length?'primary':'secondary')+'" data-act="accountLogin"'+data+(c.provider==='codex'&&!s.codex?' disabled title="Install the Codex CLI'+(many?' on '+esc(s.text):'')+' first"':'')+'>'+ico('sign-in')+(a.logged_in?'Re-login':many?'Sign in on '+esc(s.text):'Log in')+'</button>'
+        + (c.name!=='default'&&s.account?'<button class="icon danger" title="Remove account'+(many?' from '+esc(s.text):'')+'" data-act="accountRm"'+data+'>'+ico('trash')+'</button>':'')
+        + '</div></div>'+signInBox(a,s,mails);
+    };
+    return '<div class="card">'+(many?'<div class="hd"><div class="ico">'+esc((c.name==='default'?(mails[0]||'d'):c.name).slice(0,1).toUpperCase())+'</div><div class="main"><div class="name"><span>'+esc(c.name)+'</span></div>'
+      + (mails.length>1?'<div class="sub">A different login on each side. Sessions use the one of the side they run on.</div>':'')+'</div></div>':'')
+      + c.sides.map(line).join('')+'</div>';
   }
   // signing in: the link to open anywhere, then the code it gives back
-  function signInBox(a){
-    const k=a.provider+':'+a.name, s=ui.logins[k]; if(!s) return '';
+  function signInBox(a,side,mails){
+    const k=loginKey(a.provider,a.name,side.peer), other=mails.filter(m=>m!==a.email), s=ui.logins[k]; if(!s) return '';
     const btn=(act,icon,text,cls,dis)=>'<button class="'+cls+'" data-act="'+act+'" data-k="'+esc(k)+'"'+(dis?' disabled':'')+'>'+ico(icon,icon==='loading'?'spin':'')+text+'</button>';
     const cancel=btn('loginCancel','close','Cancel','secondary');
     if(s.state==='done') return '<div class="body"><div class="note ok">'+ico('pass')+'<div>Signed in.</div></div></div>';
@@ -686,7 +729,7 @@ function settingsHtml() {
     let h='<div class="body"><div class="row"><label class="k">1. Open the link</label><div class="v">'
       +'<div style="display:flex;gap:6px;flex-wrap:wrap"><select data-act="loginPlace" style="width:auto;flex:1;min-width:180px">'+places.map(p=>'<option value="'+esc(p.id)+'"'+(p.id===where?' selected':'')+'>'+esc(p.label)+'</option>').join('')+'</select>'
       +btn('loginOpen','link-external','Open','primary')+btn('loginCopy',s.copied?'check':'copy',s.copied?'Copied':'Copy link','secondary')+'</div>'
-      +'<div class="help">Sign in there as the account you want for “'+esc(a.name)+'”. The link works in any browser, on any device.</div></div></div>';
+      +'<div class="help">'+(!a.logged_in&&other.length===1?'Sign in there as <b>'+esc(other[0])+'</b> to have the same account on both sides':'Sign in there as the account you want for “'+esc(a.name)+'”'+(D.sides&&D.sides.length?' on '+esc(side.text):''))+'. The link works in any browser, on any device.</div></div></div>';
     if(a.provider==='codex') h+='<div class="row"><label class="k">2. Enter this code there</label><div class="v"><span class="mono" style="font-size:18px;user-select:all">'+esc(s.code)+'</span>'
       +'<div class="help">'+ico('loading','spin')+' Codex works the other way round: type this code into the page. This finishes by itself.</div></div></div>'+cancel;
     else h+='<div class="row"><label class="k">2. Paste the code</label><div class="v"><input type="text" id="loginCode:'+esc(k)+'" data-login="'+esc(k)+'" value="'+esc(s.input||'')+'" placeholder="The code shown after you sign in" autocomplete="off" spellcheck="false"'+(checking?' disabled':'')+'>'
@@ -702,35 +745,39 @@ function settingsHtml() {
       + (at.length?'<div class="note warn">'+ico('info')+'<div>The Codex CLI isn’t installed on '+esc(names)+'. <a data-act="installCodex">'+(failed.length?'Try again':at.length>1?'Install it on '+(at.length>2?'all of them':'both'):'Install it')+'</a> (npm i -g @openai/codex)'+(D.env.codex?'.':', then log in below. Then pick a Codex account in New Session.')+'</div></div>':'');
   }
   function accountsSection(){
-    const accts=Array.isArray(D.accounts)?D.accounts:[];
-    const claude=accts.filter(a=>a.provider==='claude'), codex=accts.filter(a=>a.provider==='codex');
+    const cards=D.accountCards||[], claude=cards.filter(a=>a.provider==='claude'), codex=cards.filter(a=>a.provider==='codex'), linked=D.sides||[];
     const f=ui.forms['acct:+']||(ui.forms['acct:+']={provider:'claude'});
     let h='<h3>'+ico('sparkle')+' Claude</h3>'+claude.map(accountCard).join('');
     h+='<h3>'+ico('symbol-misc')+' Codex</h3>';
     h+=codexNote();
     h+=codex.map(accountCard).join('');
+    h+=linked.filter(s=>s.error).map(s=>'<div class="note err">'+ico('error')+'<div>Couldn’t read the accounts on '+esc(s.text)+': '+esc(s.error)+'</div></div>').join('');
+    const at=f.at||'all', on=(v,t)=>'<button data-act="acctAt" data-v="'+esc(v)+'" class="'+(at===v?'on':'')+'">'+esc(t)+'</button>';
     h+='<div class="card"><div class="hd"><div class="ico">'+ico('person-add')+'</div><div class="main"><div class="name">Add an account</div>'
       +'<div class="sub">Each account is its own login with separate usage and billing.</div></div></div><div class="body">'
       +'<div class="row"><label class="k">Provider</label><div class="v"><div class="seg">'
       +'<button data-act="acctProv" data-v="claude" class="'+(f.provider==='claude'?'on':'')+'">Claude</button><button data-act="acctProv" data-v="codex" class="'+(f.provider==='codex'?'on':'')+'">Codex</button></div></div></div>'
       +'<div class="row"><label class="k">Name</label><div class="v"><input type="text" id="acctName" value="'+esc(f.name||'')+'" placeholder="e.g. work"><div class="help">A label for this login. You’ll sign in right after it’s created.</div></div></div>'
+      +(linked.length?'<div class="row"><label class="k">Where</label><div class="v"><div class="seg">'+on('all',linked.length>1?'Everywhere':'Both')+on('',D.here)+linked.map(s=>on(s.peer,s.text)).join('')+'</div><div class="help">Each side has its own sign-in, so “'+(linked.length>1?'Everywhere':'Both')+'” asks you once per side.</div></div></div>':'')
       +(ui.results['acct:+']?'<div class="note '+(ui.results['acct:+'].ok?'ok':'err')+'">'+ico(ui.results['acct:+'].ok?'pass':'error')+'<div>'+ui.results['acct:+'].html+'</div></div>':'')
-      +'<button class="primary" data-act="accountAdd"'+(f.provider==='codex'&&!D.env.codex?' disabled':'')+'>'+ico('add')+'Add &amp; log in</button></div></div>';
+      +'<button class="primary" data-act="accountAdd"'+(f.provider==='codex'&&(D.codexMissing||[]).length?' disabled title="Install the Codex CLI first"':'')+'>'+ico('add')+'Add &amp; log in</button></div></div>';
     return h;
   }
 
   // ---------- Defaults ----------
   function defaultsSection(){
-    const accts=(Array.isArray(D.accounts)?D.accounts:[]);
+    const own=(Array.isArray(D.accounts)?D.accounts:[]), linked=(D.sides||[]).filter(s=>!s.error);
+    return (linked.length?'<h3>'+sideIco(D.here)+' '+esc(D.here)+'</h3>':'')+roleRows(own,'')+linked.map(s=>'<h3>'+sideIco(s.text)+' '+esc(s.text)+'</h3>'+roleRows(s.accounts,s.peer)).join('')+reviewOwners(own);
+  }
+  function roleRows(accts,peer){
     const cur=r=>{ const a=accts.find(x=>(x.roles||[]).includes(r)); return a?a.provider+':'+a.name:'claude:default'; };
-    const sel=(role,label,help,allowCodex)=>'<div class="row"><label class="k">'+label+'</label><div class="v"><select data-act="role" data-role="'+role+'">'
+    const sel=(role,label,help,allowCodex)=>'<div class="row"><label class="k">'+label+'</label><div class="v"><select data-act="role" data-peer="'+esc(peer)+'" data-role="'+role+'">'
       + accts.map(a=>{ const v=a.provider+':'+a.name; const dis=(a.provider==='codex'&&!allowCodex)||(!a.logged_in&&v!==cur(role));
           return '<option value="'+esc(v)+'"'+(v===cur(role)?' selected':'')+(dis?' disabled':'')+'>'+(a.provider==='codex'?'Codex':'Claude')+' · '+esc(a.name)+(a.email?' ('+esc(a.email)+')':'')+(a.logged_in?'':' — not logged in')+'</option>'; }).join('')
       + '</select><div class="help">'+help+'</div></div></div>';
     return sel('dev','New sessions','The login new agent sessions run under — Claude or Codex (you can still pick another per session).',true)
       + sel('review','Reviews','The reviewer and skeptic bill here.',false)
-      + sel('assistant','Assistant','The fleet assistant session.',false)
-      + reviewOwners(accts);
+      + sel('assistant','Assistant','The fleet assistant session.',false);
   }
   function repoOwner(url){ const m=String(url||'').match(/^(?:[a-z+]+:\\/\\/[^\\/]+\\/|[^\\/:]+:)([^\\/]+)\\/./); return m?m[1]:''; }
   // whose code goes to which login: a repo's reviews follow the owner in its remote URL
@@ -981,7 +1028,7 @@ function settingsHtml() {
   document.addEventListener('change', e=>{
     const t=e.target;
     if(t.dataset.act==='loginPlace'){ ui.loginPlace=t.value; vsc.setState({loginPlace:t.value}); }
-    else if(t.dataset.act==='role') send({op:'roleSet', role:t.dataset.role, target:t.value});
+    else if(t.dataset.act==='role') send({op:'roleSet', peer:t.dataset.peer, role:t.dataset.role, target:t.value});
     else if(t.dataset.act==='platformSet') send({op:'platformSet', repo:t.dataset.repo||null, value:t.value});
     else if(t.dataset.act==='boardSet'||t.dataset.act==='baseSet'){ delete ui.results['set:'+t.dataset.slug]; send({op:t.dataset.act, key:'set:'+t.dataset.slug, slug:t.dataset.slug, value:t.value.trim()}); }
     else if(t.dataset.act==='reviewFor') send({op:'reviewFor', owner:t.dataset.owner, value:t.value});
@@ -1031,16 +1078,17 @@ function settingsHtml() {
     else if(a==='repoAdd'){ const f=ui.forms['repo:+']; const local=ui.addMode==='local';
       if(!f.slug||(!local&&!f.url)){ ui.results['repo:+']={ok:false,html:local?'Give it a short name.':'Enter a Git URL and a short name.'}; return render(); }
       ui.busy['repo:+']=true; ui.logs['repo:+']=[]; delete ui.results['repo:+']; render(); send({op:'repoAdd', key:'repo:+', slug:f.slug, url:f.url, local}); }
+    else if(a==='acctAt'){ ui.forms['acct:+'].at=b.dataset.v; render(); }
     else if(a==='acctProv'){ ui.forms['acct:+'].provider=b.dataset.v; render(); }
     else if(a==='accountAdd'){ const f=ui.forms['acct:+']; if(!f.name){ ui.results['acct:+']={ok:false,html:'Give the account a name.'}; return render(); }
-      delete ui.results['acct:+']; send({op:'accountAdd', key:'acct:+', provider:f.provider, name:f.name}); }
-    else if(a==='accountLogin') send({op:'accountLogin', provider:b.dataset.p, name:b.dataset.n});
-    else if(a==='loginRetry') send({op:'accountLogin', provider:k.split(':')[0], name:k.slice(k.indexOf(':')+1)});
+      delete ui.results['acct:+']; const at=f.at==null?'all':f.at; send({op:'accountAdd', key:'acct:+', provider:f.provider, name:f.name, peers:at==='all'?[''].concat((D.sides||[]).map(s=>s.peer)):[at]}); }
+    else if(a==='accountLogin') send({op:'accountLogin', provider:b.dataset.p, name:b.dataset.n, peer:b.dataset.peer});
+    else if(a==='loginRetry') { const i=k.indexOf('/'), r=k.slice(i+1); send({op:'accountLogin', peer:i<0?'':k.slice(0,i), provider:r.split(':')[0], name:r.slice(r.indexOf(':')+1)}); }
     else if(a==='loginCancel'){ delete ui.logins[k]; render(); send({op:'loginCancel', key:k}); }
     else if(a==='loginOpen') send({op:'loginOpen', key:k, place:ui.loginPlace||'default'});
     else if(a==='loginCopy'){ const s=ui.logins[k]; s.copied=true; render(); setTimeout(()=>{ s.copied=false; render(); }, 1500); send({op:'loginOpen', key:k, place:'copy'}); }
     else if(a==='loginSend') sendCode(k);
-    else if(a==='accountRm') send({op:'accountRm', provider:b.dataset.p, name:b.dataset.n, dir:b.dataset.dir});
+    else if(a==='accountRm') send({op:'accountRm', provider:b.dataset.p, name:b.dataset.n, peer:b.dataset.peer, dir:b.dataset.dir});
     else if(a==='installCodex') send({op:'installCodex'});
     else if(a==='ghLogin') send({op:'ghLogin'});
     else if(a==='ghScopes') send({op:'ghScopes'});
