@@ -102,6 +102,8 @@
   #meta .tog { background: none; border: 0; padding: 0; color: var(--link); cursor: pointer; font: inherit; flex: none; }
   #meta .tog:hover { text-decoration: underline; }
   #meta .info .tog { font-size: inherit; }
+  #meta .kind { background: var(--vscode-badge-background); border: 0; border-radius: 3px; padding: 0 5px; color: var(--vscode-badge-foreground, inherit); cursor: pointer; font: inherit; }
+  #meta .kind.off { background: none; box-shadow: inset 0 0 0 1px var(--vscode-widget-border, #8886); color: var(--dim); text-decoration: line-through; }
   .sec .tog { background: none; border: 0; padding: 0; color: var(--link); cursor: pointer; font: inherit; text-transform: none; letter-spacing: 0; }
   .sec .tog:hover { text-decoration: underline; }
   #meta .more { margin-top: 4px; }
@@ -517,11 +519,14 @@
     if (!diff || diff.sel !== sel) { metaEl.innerHTML = ''; return; }
     const files = visibleFiles(), m = diff.meta;
     const A = files.reduce((s, f) => s + f.adds, 0), D = files.reduce((s, f) => s + f.dels, 0);
-    const gen = st.hideGen ? diff.files.filter((f) => f.gen).length : 0, hidden = diff.files.length - files.length - gen;
+    // what's left out, and a switch for each kind that is there
+    const gen = diff.files.filter((f) => f.gen).length, tests = diff.files.filter((f) => f.test && !(st.hideGen && f.gen)).length;
+    const hidden = filterText ? diff.files.filter((f) => !(st.hideGen && f.gen) && !(hideTests && f.test)).length - files.length : 0;
+    const kind = (id, n, off, what) => (n ? '<button class="kind' + (off ? ' off' : '') + '" id="' + id + '" aria-pressed="' + !off + '" title="' + (off ? n + ' hidden. Click to show ' : 'Click to hide ') + what + '">' + (id === 'genTog' ? 'generated' : 'tests') + ' ' + n + '</button>' : '');
     const info = (m ? '<span>· ' + esc(m.author) + '</span>' : '') + '<span>· ' + files.length + ' file' + (files.length === 1 ? '' : 's') + '</span>'
       + '<span class="plus">+' + A + '</span><span class="minus">−' + D + '</span>'
-      + (gen ? '<span>· ' + gen + ' generated hidden</span><button class="tog" id="genTog">show</button>' : '')
-      + (hidden ? '<span title="' + (hideTests ? 'test files' + (filterText ? ' and the filter' : '') : 'the filter') + '">· ' + hidden + ' hidden</span>' : '')
+      + kind('genTog', gen, st.hideGen, 'generated files') + kind('testTog', tests, hideTests, 'test files')
+      + (hidden ? '<span>· ' + hidden + ' filtered out</span>' : '')
       + (diff.omitted ? '<span>· ' + diff.omitted + ' more not listed</span>' : '');
     let h = '<div class="line"><span class="s" title="' + esc(m ? m.subject : '') + '">' + esc(m ? m.subject : sel === BRANCH ? 'Whole branch vs ' + diff.base : 'Uncommitted changes') + '</span>'
       + '<span class="info">' + info + '</span>'
@@ -534,6 +539,7 @@
   metaEl.addEventListener('click', (e) => {
     const cp = e.target.closest('[data-copy]'); if (cp) { vs.postMessage({ cmd: 'copy', text: cp.dataset.copy }); return; }
     if (e.target.closest('#genTog')) { flip('hideGen'); return; }
+    if (e.target.closest('#testTog')) { vs.postMessage({ cmd: 'toggleTests' }); return; }
     if (e.target.closest('#msgTog')) { msgOpen = !msgOpen; renderMeta(); }
   });
 
