@@ -15,7 +15,7 @@ assert.match(c.reason('npm error code EACCES\nnpm error syscall mkdir\nnpm error
 if (process.platform !== 'win32') (async () => {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'codexinstall-'));
   fs.writeFileSync(path.join(d, 'npm'), '#!/bin/sh\n[ "$1" = root ] && { echo "$ROOT"; exit; }\necho "$@" > ' + d + '/ran\n', { mode: 0o755 });
-  const PATH = (first, root) => ({ PATH: first && first + ':/usr/bin:/bin', HOME: d, ROOT: root || d + '/lib/node_modules' });
+  const PATH = (first, root) => ({ PATH: first + ':/usr/bin:/bin', HOME: d, ROOT: root || d + '/lib/node_modules' });
   // the distro's own script, with and without an npm there
   const fake = (env) => (exe, args, o) => cp.spawn('/bin/bash', ['--noprofile', '-c', args[args.length - 1]], Object.assign({}, o, { env }));
   const u = [{ text: 'WSL', distro: 'U' }];
@@ -23,7 +23,7 @@ if (process.platform !== 'win32') (async () => {
   assert.strictEqual(fs.readFileSync(d + '/ran', 'utf8').trim(), 'install -g @openai/codex');
   await c.install(u, 'win32', fake(PATH(d, '/proc/no/node_modules')));
   assert.strictEqual(fs.readFileSync(d + '/ran', 'utf8').trim(), 'install -g --prefix ' + d + '/.local @openai/codex', 'root owns the usual place');
-  assert.match((await c.install(u, 'win32', fake(PATH(''))))[0].error, /npm isn't installed there/);
+  assert.match((await c.install(u, 'win32', fake({ PATH: '/nonexistent', HOME: d })))[0].error, /npm isn't installed there/);
   assert.match((await c.install([{ text: 'x' }], 'win32', () => cp.spawn(d + '/nope')))[0].error, /ENOENT/);
   fs.rmSync(d, { recursive: true, force: true });
   console.log('codex install: ok');
