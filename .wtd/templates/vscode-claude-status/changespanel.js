@@ -18,6 +18,7 @@ const gp = require('./gitparse.js');
 const { revUri } = require('./gitview.js');
 const bases = require('./base.js');
 const generated = require('./generated.js');
+const { fileUri } = require('./wslfs.js');
 const { git, many, exec } = require('./gitrun.js');
 const { makeCommentFinder } = require('./comments.js');
 const { makeSyntax } = require('./syntax.js');
@@ -54,12 +55,6 @@ function previewDoc(raw, nonce) {
   const html = String(raw).replace(/<script\b(?![^>]*\b(?:nonce|src)\s*=)/gi, '<script nonce=' + nonce);
   const bridge = '<script nonce=' + nonce + '>' + BRIDGE + '</script>';
   return /<\/body>/i.test(html) ? html.replace(/<\/body>(?![\s\S]*<\/body>)/i, bridge + '</body>') : html + bridge;
-}
-
-// a WSL worktree's file opens through Remote-WSL when it's installed, else through \\wsl.localhost
-function fileUri(fp) {
-  const r = vscode.extensions.getExtension('ms-vscode-remote.remote-wsl') && wsl.remoteUri(fp);
-  return r ? vscode.Uri.parse(r) : vscode.Uri.file(fp);
 }
 
 const WIDENED = 'claudeStatus.changesWidened';
@@ -463,11 +458,11 @@ class ChangesPanel {
         break;
       }
       case 'hideDoc': await this._hidePreview(m.id); break;
-      case 'openDoc': { const d = this._doc(m.id); if (d && wsl.there(d.file)) await this._open(fileUri(d.file), d.rel, d.file); break; }
+      case 'openDoc': { const d = this._doc(m.id); if (d && wsl.there(d.file)) await this._open(fileUri(d.file), d.rel); break; }
       case 'openRef': {
         const d = this._doc(m.id); if (!d || !m.file) break;
         const fp = pvs.resolveFile(t.wt, d.file, String(m.file));
-        if (fp) await this._open(fileUri(fp), String(m.file), fp, +m.line || 0);
+        if (fp) await this._open(fileUri(fp), String(m.file), +m.line || 0);
         else vscode.window.setStatusBarMessage('$(info) ' + m.file + ' is not in this worktree', 4000);
         break;
       }
@@ -497,7 +492,7 @@ class ChangesPanel {
       case 'openAll': {
         if (!t || !Array.isArray(m.files) || !m.files.length) return;   // the files on show, so what's hidden stays hidden
         const title = t.name + ' — ' + (m.sel === WORKING ? 'uncommitted changes' : m.sel === BRANCH ? 'whole branch' : m.sel.slice(0, 7));
-        await vscode.commands.executeCommand('vscode.changes', title, m.files.map((f) => { const s = this._sides(m.sel, f); return [vscode.Uri.file(path.join(t.wt, f.path)), s.left, s.right]; }));
+        await vscode.commands.executeCommand('vscode.changes', title, m.files.map((f) => { const s = this._sides(m.sel, f); return [fileUri(path.join(t.wt, f.path)), s.left, s.right]; }));
         break;
       }
     }
@@ -511,14 +506,13 @@ class ChangesPanel {
     else if (f.status === 'deleted') uri = revUri(wt, f.path, this._revs(sel)[0]);
     else if (sel !== WORKING) uri = revUri(wt, f.path, this._revs(sel)[1]);
     if (!uri) { vscode.window.setStatusBarMessage('$(info) ' + f.path + ' is no longer on disk', 4000); return; }
-    await this._open(uri, f.path, fp);
+    await this._open(uri, f.path);
   }
-  async _open(uri, label, fp, line) {
+  async _open(uri, label, line) {
     const opts = { viewColumn: this._col(), preview: true };
     if (line) opts.selection = new vscode.Range(line - 1, 0, line - 1, 0);
     try { await vscode.commands.executeCommand('vscode.open', uri, opts); }
     catch {
-      if (uri.scheme === 'vscode-remote') { try { return await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(fp), opts); } catch {} }
       if (uri.scheme === 'file') await vscode.commands.executeCommand('revealInExplorer', uri).then(undefined, () => {});
       vscode.window.setStatusBarMessage('$(warning) Could not open ' + label, 4000);
     }
@@ -529,7 +523,7 @@ class ChangesPanel {
     const wt = this.target.wt, oldPath = f.from || f.path, base = path.posix.basename(f.path);
     if (sel === WORKING) {
       const left = f.untracked || f.status === 'added' ? revUri(wt, oldPath, '') : revUri(wt, oldPath, 'HEAD');
-      const right = f.status === 'deleted' ? revUri(wt, f.path, '') : vscode.Uri.file(path.join(wt, f.path));
+      const right = f.status === 'deleted' ? revUri(wt, f.path, '') : fileUri(path.join(wt, f.path));
       return { left, right, title: base + ' (Working Tree)' };
     }
     const [from, to] = this._revs(sel);

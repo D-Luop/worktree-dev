@@ -1,6 +1,6 @@
 // Build gate: the WSL command lines and path translation (run by build-vsix.py; exits non-zero on failure).
 const assert = require('assert');
-const { fromUnc, windowsWorktree, gitCommand, wslShell, remoteUri } = require('./wslpath.js');
+const { fromUnc, windowsWorktree, gitCommand, wslShell } = require('./wslpath.js');
 
 assert.deepStrictEqual(fromUnc('\\\\wsl.localhost\\Ubuntu\\home\\u\\w'), { distro: 'Ubuntu', linux: '/home/u/w' });
 assert.deepStrictEqual(fromUnc('//wsl$/Debian/home/u/'), { distro: 'Debian', linux: '/home/u' });
@@ -16,8 +16,6 @@ assert.deepStrictEqual(wslShell({ platform: 'wsl:Ubuntu', wsl_path: '/home/u/w' 
 assert.strictEqual(wslShell({ platform: 'windows', path: 'D:\\x' }), null);
 assert.strictEqual(wslShell(null), null);
 
-assert.strictEqual(remoteUri('\\\\wsl.localhost\\Ubuntu\\home\\u\\a b.rs'), 'vscode-remote://wsl+Ubuntu/home/u/a%20b.rs');
-assert.strictEqual(remoteUri('D:\\x'), null);
 assert.strictEqual(windowsWorktree('/home/u/w'), null);
 assert.strictEqual(windowsWorktree('/mnt/c/no/such/worktree'), null);
 const { home } = require('./wslpath.js');

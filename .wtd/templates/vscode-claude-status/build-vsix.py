@@ -55,6 +55,8 @@ if subprocess.call(["node", os.path.join(HERE, "check-pickicons.js")]) != 0:
     sys.exit("ABORT: New Session icon checks failed — not building the vsix")
 if subprocess.call(["node", os.path.join(HERE, "check-gitrun.js")]) != 0:
     sys.exit("ABORT: git runner checks failed — not building the vsix")
+if subprocess.call(["node", os.path.join(HERE, "check-wslfs.js")]) != 0:
+    sys.exit("ABORT: WSL file checks failed — not building the vsix")
 if subprocess.call(["node", os.path.join(HERE, "check-update.js")]) != 0:
     sys.exit("ABORT: update checks failed — not building the vsix")
 if subprocess.call(["node", os.path.join(HERE, "check-syntax.js")]) != 0:
@@ -144,7 +146,7 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
     z.writestr("[Content_Types].xml", CONTENT_TYPES)
     z.writestr("extension.vsixmanifest", MANIFEST)
     z.writestr("extension/package.json", renamed(json.dumps(pkg, indent=2, ensure_ascii=False)) + "\n")
-    for f in ("extension.js", "gitview.js", "gitparse.js", "changespanel.js", "changes.html", "markdown.js", "previews.js", "wslfiles.js", "fileicons.js", "settings.js", "identities.js", "resources.js", "wslpath.js", "peers.js", "boards.js", "termlog.js", "sharedshell.js", "costs.js", "newsession.js", "pickicons.js", "login.js", "base.js", "gitrun.js", "generated.js", "comments.js", "syntax.js", "README.md", "LICENSE"):
+    for f in ("extension.js", "gitview.js", "gitparse.js", "changespanel.js", "changes.html", "markdown.js", "previews.js", "wslfiles.js", "fileicons.js", "settings.js", "identities.js", "resources.js", "wslpath.js", "peers.js", "boards.js", "termlog.js", "sharedshell.js", "costs.js", "newsession.js", "pickicons.js", "login.js", "base.js", "gitrun.js", "wslfs.js", "generated.js", "comments.js", "syntax.js", "README.md", "LICENSE"):
         z.writestr(f"extension/{f}", renamed(open(os.path.join(HERE, f), encoding="utf-8").read()))
     # bundled codicons (toolbar / row icons) + their licenses
     for f in sorted(os.listdir(os.path.join(HERE, "media"))):

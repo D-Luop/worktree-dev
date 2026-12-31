@@ -14,6 +14,8 @@ const cp = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const base_ = require('./base.js');
+const { fileUri } = require('./wslfs.js');
+const { there } = require('./wslpath.js');
 
 const SCHEME = 'wtd-git';          // read-only file content at a git revision
 const DECO = 'wtd-change';         // tree-item resource uris: carry the status letter for decorations
@@ -297,7 +299,7 @@ class GitView {
     const oldPath = n.from || n.path;
     if (!n.ref) {   // working tree: HEAD ↔ live file
       const left = n.status === 'U' || n.status === 'A' ? revUri(wt, oldPath, '') : revUri(wt, oldPath, 'HEAD');
-      const right = n.status === 'D' ? revUri(wt, n.path, '') : vscode.Uri.file(path.join(wt, n.path));
+      const right = n.status === 'D' ? revUri(wt, n.path, '') : fileUri(path.join(wt, n.path));
       return { left, right, title: path.posix.basename(n.path) + ' (Working Tree)' };
     }
     const parent = n.ref + '^';
@@ -313,8 +315,8 @@ class GitView {
   async openFile(n) {
     if (!n || !this.target) return;
     const fp = path.join(this.target.wt, n.path);
-    if (!fs.existsSync(fp)) { vscode.window.showInformationMessage('That file no longer exists in the worktree.'); return; }
-    await vscode.window.showTextDocument(vscode.Uri.file(fp), { preview: false });
+    if (!there(fp)) { vscode.window.showInformationMessage('That file no longer exists in the worktree.'); return; }
+    await vscode.window.showTextDocument(fileUri(fp), { preview: false });
   }
   // every file of a commit (or of the working tree) in VSCode's multi-file diff editor
   async openAll(n) {
@@ -323,7 +325,7 @@ class GitView {
     if (!files.length) return;
     const nodes = files.map((f) => (f instanceof Node ? f : new Node('file', Object.assign({ ref: null }, f))));
     const title = n.kind === 'changes' ? this.target.name + ' — Uncommitted Changes' : n.short + ' — ' + n.subject;
-    const resources = nodes.map((f) => { const s = this._sides(f); return [vscode.Uri.file(path.join(this.target.wt, f.path)), s.left, s.right]; });
+    const resources = nodes.map((f) => { const s = this._sides(f); return [fileUri(path.join(this.target.wt, f.path)), s.left, s.right]; });
     try { await vscode.commands.executeCommand('vscode.changes', title, resources); }
     catch { await this.openDiff(nodes[0]); }   // VSCode older than the multi-diff editor
   }

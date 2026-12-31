@@ -13,6 +13,7 @@ const { ResourcesPanel } = require('./resources.js'); // per-session CPU / memor
 const { Boards } = require('./boards.js');   // roster sections from GitHub projects
 const peers = require('./peers.js');
 const { SharedShells } = require('./sharedshell.js');
+const wslfs = require('./wslfs.js');                  // files of a WSL worktree in the editor
 const { Costs } = require('./costs.js');            // token cost per worktree
 const termlog = require('./termlog.js');   // the session shell, recorded for `wtd term`
 const wsl = require('./wslpath.js');   // WSL worktrees: git and shells through wsl.exe
@@ -756,7 +757,7 @@ class DevSummaryProvider {
     if (!it) return;
     const row0 = this._row(slug, name);
     const file = info && info.path && (row0 && row0.peer ? row0.path && path.join(row0.path, '.claude-ticket.md') : info.path);   // the peer names it its own way
-    const openIt = () => file && fs.existsSync(file) && vscode.window.showTextDocument(vscode.Uri.file(file), { viewColumn: vscode.ViewColumn.Two, preview: true });
+    const openIt = () => file && wsl.there(file) && vscode.window.showTextDocument(wslfs.fileUri(file), { viewColumn: vscode.ViewColumn.Two, preview: true });
     if (it.act === 'open') return openIt();
     if (it.act === 'pr') return vscode.env.openExternal(vscode.Uri.parse(row.pr.url));
     if (it.act === 'itemOff') { this.boards.setItem(row.path, null); await wtdJson(['ticket', 'unlink', id]).catch(() => {}); return this._postRoster(); }
@@ -2755,6 +2756,7 @@ function activate(context) {
   context.subscriptions.push(dev.msgBar);
   dev._msgCue();
   context.subscriptions.push(vscode.window.registerWebviewViewProvider('claudeStatus.limit', dev));
+  wslfs.register(context);
   dev.gitView = new GitView(context, dev, TESTS_FLAG);
   dev.changes = new ChangesPanel(context, dev, TESTS_FLAG);
   // terminal SHA links select the commit in the docked panel (the tree's multi-diff when it's off)
