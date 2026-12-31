@@ -271,6 +271,11 @@ impl Pty {
         is_menu(&self.term.lock().unwrap_or_else(|p| p.into_inner()).screen().contents())
     }
 
+    /// It asked for mouse reports in the numbered form.
+    pub fn numbered_mouse(&self) -> bool {
+        self.term.lock().unwrap_or_else(|p| p.into_inner()).screen().mouse_protocol_encoding() == vt100::MouseProtocolEncoding::Sgr
+    }
+
     pub fn size(&self) -> (u16, u16) {
         *self.size.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -304,12 +309,12 @@ mod tests {
         for i in 0..20 {
             a.process(format!("line {i}\r\n").as_bytes());
         }
-        a.process(b"\x1b[31mred\x1b[0m\x1b[?2004h\x1b[?1004h\x1b[>1u\x1b[>4;2m");
+        a.process(b"\x1b[31mred\x1b[0m\x1b[?2004h\x1b[?1004h\x1b[>1u\x1b[>4;2m\x1b[?1003h\x1b[?1006h");
         let bytes = replay(&mut a);
         let mut b = new_term(40, 6);
         b.process(&bytes);
         assert_eq!(text(&a), text(&b));
-        assert!(b.screen().bracketed_paste());
+        assert!(b.screen().bracketed_paste() && b.screen().mouse_protocol_encoding() == vt100::MouseProtocolEncoding::Sgr);
         assert_eq!((b.callbacks().modes.get(&1004), &b.callbacks().keys[..], b.callbacks().modify_other_keys), (Some(&true), &[1u16][..], Some(2)));
         b.screen_mut().set_scrollback(usize::MAX);
         assert!(text(&b).starts_with("line 0\n"), "{}", text(&b));

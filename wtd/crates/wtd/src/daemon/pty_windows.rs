@@ -254,6 +254,11 @@ impl Pty {
         false
     }
 
+    /// The console reads reports itself, and hands on what the agent asked for.
+    pub fn numbered_mouse(&self) -> bool {
+        false
+    }
+
     pub fn size(&self) -> (u16, u16) {
         *self.size.lock().unwrap()
     }
