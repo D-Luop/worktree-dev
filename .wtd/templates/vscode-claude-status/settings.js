@@ -7,6 +7,7 @@ const cp = require('child_process');
 const wslpath = require('./wslpath.js');
 const identities = require('./identities');
 const { Logins } = require('./login.js');
+const codex = require('./codexinstall.js');
 
 // a customization layer from a webview message: { repo?, platform? }
 const layerArgs = (m) => (m.repo ? ['--repo', m.repo] : []).concat(m.platform ? ['--platform', m.platform] : []);
@@ -95,8 +96,9 @@ class SettingsPanel {
       this.wtd(['migrate', 'scan']).catch((e) => ({ error: e.message })),
       this.wtd(['automation', 'ls']).catch(() => null),
     ]);
+    this._codexMissing = codex.missing(env, platforms, process.platform);
     identities.load(this._ids());
-    this.post({ type: 'data', editor: this._editor(), repos, accounts, env, config, custom, update, platforms, platformConfig, installs, automation, peers: (this.d.daemon && this.d.daemon.peers) || [], os: process.platform, daemon: this._daemonState(), usage: this._usage() });
+    this.post({ type: 'data', codexMissing: this._codexMissing.map((p) => p.text), codexBusy: !!this._codexBusy, editor: this._editor(), repos, accounts, env, config, custom, update, platforms, platformConfig, installs, automation, peers: (this.d.daemon && this.d.daemon.peers) || [], os: process.platform, daemon: this._daemonState(), usage: this._usage() });
   }
 
   // the panel's own VS Code settings
@@ -193,7 +195,15 @@ class SettingsPanel {
       }
       case 'roleSet': return run(['account', 'use', m.role, m.target]);
       case 'installCodex':
-        return this.terminal('Install Codex CLI', {}, 'npm install -g @openai/codex', 'Installing the Codex CLI — Settings refreshes when you close the terminal.');
+        if (!this._codexBusy && (this._codexMissing || []).length) {
+          this._codexBusy = true;
+          this.post({ type: 'codex', busy: true });
+          const r = await codex.install(this._codexMissing, process.platform);
+          this._codexBusy = false;
+          await this.reload(true);
+          this.post({ type: 'codex', results: r });
+        }
+        return;
 
       // --- GitHub ---
       case 'ghLogin':
@@ -685,13 +695,19 @@ function settingsHtml() {
     return h+'</div>';
   }
   function sendCode(k){ const s=ui.logins[k]; if(s&&(s.input||'').trim()&&s.state==='ready') send({op:'loginCode', key:k, code:s.input}); }
+  function codexNote(){
+    const at=D.codexMissing||[], names=at.join(' and '), failed=(ui.codex||[]).filter(r=>r.error);
+    if(D.codexBusy) return '<div class="note">'+ico('loading','spin')+'<div>Installing the Codex CLI on '+esc(names)+'… This can take a minute.</div></div>';
+    return failed.map(r=>'<div class="note err">'+ico('error')+'<div>Couldn’t install Codex on '+esc(r.text)+': '+esc(r.error)+'</div></div>').join('')
+      + (at.length?'<div class="note warn">'+ico('info')+'<div>The Codex CLI isn’t installed on '+esc(names)+'. <a data-act="installCodex">'+(failed.length?'Try again':at.length>1?'Install it on '+(at.length>2?'all of them':'both'):'Install it')+'</a> (npm i -g @openai/codex)'+(D.env.codex?'.':', then log in below. Then pick a Codex account in New Session.')+'</div></div>':'');
+  }
   function accountsSection(){
     const accts=Array.isArray(D.accounts)?D.accounts:[];
     const claude=accts.filter(a=>a.provider==='claude'), codex=accts.filter(a=>a.provider==='codex');
     const f=ui.forms['acct:+']||(ui.forms['acct:+']={provider:'claude'});
     let h='<h3>'+ico('sparkle')+' Claude</h3>'+claude.map(accountCard).join('');
     h+='<h3>'+ico('symbol-misc')+' Codex</h3>';
-    if(!D.env.codex) h+='<div class="note warn">'+ico('info')+'<div>The Codex CLI isn’t installed. <a data-act="installCodex">Install it</a> (npm i -g @openai/codex), then log in below. Then pick a Codex account in New Session.</div></div>';
+    h+=codexNote();
     h+=codex.map(accountCard).join('');
     h+='<div class="card"><div class="hd"><div class="ico">'+ico('person-add')+'</div><div class="main"><div class="name">Add an account</div>'
       +'<div class="sub">Each account is its own login with separate usage and billing.</div></div></div><div class="body">'
@@ -1076,6 +1092,7 @@ function settingsHtml() {
       if(first||m.error){ const i=document.getElementById('loginCode:'+m.key); if(i) i.focus(); }
     }
     else if(m.type==='editor'){ if(D){ D.editor=m.editor; render(); } }
+    else if(m.type==='codex'){ if(D){ D.codexBusy=!!m.busy; ui.codex=m.results||[]; render(); } }
     else if(m.type==='setup'){ ui.setupPct=m.text; render(); }
     else if(m.type==='log'){ (ui.logs[m.key]=ui.logs[m.key]||[]).push(m.line); if(ui.logs[m.key].length>200) ui.logs[m.key].shift();
       render(); }
