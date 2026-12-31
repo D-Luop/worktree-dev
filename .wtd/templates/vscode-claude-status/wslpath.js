@@ -48,15 +48,9 @@ function wslShell(row) {
   return { shellPath: 'wsl.exe', shellArgs: ['-d', m[1], '--cd', row.wsl_path] };
 }
 
-// a file of a WSL worktree as a Remote-WSL URI string (the caller falls back to the UNC file URI)
-function remoteUri(fp) {
-  const w = fromUnc(fp);
-  return w ? 'vscode-remote://wsl+' + encodeURIComponent(w.distro) + w.linux.split('/').map(encodeURIComponent).join('/') : null;
-}
-
 // a distro user's home as Windows sees it, to open a folder dialog in
 function home(distro, user) {
   return '\\\\wsl.localhost\\' + distro + (user === 'root' ? '\\root' : '\\home' + (user ? '\\' + user : ''));
 }
 
-module.exports = { there, blocked, home, fromUnc, windowsWorktree, gitCommand, wslShell, remoteUri };
+module.exports = { there, blocked, home, fromUnc, windowsWorktree, gitCommand, wslShell };
