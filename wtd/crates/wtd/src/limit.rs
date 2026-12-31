@@ -1,19 +1,21 @@
-//! The `limited` status's reset time: read from Claude Code's limit message, shown as a short label.
+//! The `limited` status's reset time: read from Claude Code's or Codex's limit message, shown as a short label.
 
 use crate::daemon::usage_parse_date;
 
 const MONTHS: [&str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 
 /// "You've hit your session limit · resets 10:20pm" (or "… resets Oct 25, 3pm") → unix seconds of the
-/// next such local time. `offset` = seconds local is ahead of UTC.
+/// next such local time. `offset` = seconds local is ahead of UTC. Codex: "… try again at 3:08 PM." (or
+/// "… at Jan 5th, 2027 3:08 PM.").
 pub fn parse_reset(text: &str, now: i64, offset: i64) -> Option<i64> {
     let lower = text.to_ascii_lowercase();
-    let rest = lower.split("resets ").nth(1)?;
-    let mut words = rest.split_whitespace();
+    let rest = lower.split("resets ").nth(1).or_else(|| lower.split("try again at ").nth(1))?.replace(" am", "am").replace(" pm", "pm");
+    let year = |w: &str| w.len() == 4 && w.bytes().all(|b| b.is_ascii_digit());
+    let mut words = rest.split_whitespace().filter(|w| *w != "at" && !year(w.trim_end_matches(',')));
     let first = words.next()?;
     let (date, clock) = match MONTHS.iter().position(|m| first.starts_with(m)) {
         Some(mo) => {
-            let day: u32 = words.next()?.trim_end_matches(',').parse().ok()?;
+            let day: u32 = words.next()?.trim_end_matches(|c: char| !c.is_ascii_digit()).parse().ok()?;
             (Some((mo as u32 + 1, day)), words.next()?)
         }
         None => (None, first),
@@ -103,6 +105,16 @@ mod tests {
     fn parses_dated_reset() {
         assert_eq!(parse_reset("You've hit your weekly limit · resets Oct 25, 3pm", NOW, OFF), Some(NOW + 42 * 3600));
         assert_eq!(parse_reset("resets Jan 2, 9am", NOW, OFF), usage_parse_date("2027-01-02").map(|t| t + 9 * 3600 - OFF));
+    }
+
+    #[test]
+    fn parses_codex_messages() {
+        let at = |t: &str| parse_reset(&format!("You’ve hit your usage limit. Upgrade to Pro (https://x.y/z), or try again at {t}."), NOW, OFF);
+        assert_eq!(at("10:20 PM"), Some(NOW + 3600 + 20 * 60));
+        for t in ["Oct 25th, 2026 3:00 PM", "Oct 25, 2026 at 3:00 PM", "Oct 25 at 3:00 PM"] {
+            assert_eq!(at(t), Some(NOW + 42 * 3600), "{t}");
+        }
+        assert_eq!(parse_reset("You’ve hit your usage limit. Try again later.", NOW, OFF), None);
     }
 
     #[test]

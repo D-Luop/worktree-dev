@@ -859,9 +859,10 @@ pub fn account_main(args: &[String]) -> Result<i32> {
                 write_roles(&home, &roles)?; // its roles fall back to the default login
             }
             remove_tree(&dir).with_context(|| format!("removing {}", dir.display()))?;
-            if *provider == "claude" {
+            if matches!(*provider, "claude" | "codex") {
                 if let Ok(dev) = paths::dev_root() {
-                    let _ = crate::automation::set_resume(&dev, name, None); // a new account by this name starts afresh
+                    let key = if *provider == "codex" { format!("codex:{name}") } else { name.to_string() };
+                    let _ = crate::automation::set_resume(&dev, &key, None); // a new account by this name starts afresh
                 }
             }
             out(json!({ "ok": true }))

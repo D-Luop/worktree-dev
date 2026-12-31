@@ -4,6 +4,7 @@
 //! A session is noted when its turn dies on the limit. A little after the reset it gets one short prompt,
 //! if nothing has happened since: same session, still `limited`, nothing typed (nor a half-written prompt
 //! left in it), no permission question open, and usage fetched after the reset is below the limit.
+//! Codex accounts take part only when ticked themselves.
 //! Claude Code can also wait and continue by itself; it goes first, and then the session isn't idle.
 
 use std::collections::{HashMap, HashSet};
@@ -133,7 +134,7 @@ pub(super) fn on_hook(inner: &mut Inner, id: &str, h: &HookParams) {
         inner.auto.armed.remove(id);
     } else if h.event == "limited" {
         let found = inner.sessions.iter().find_map(|(n, s)| {
-            let agent = s.wt == id && !matches!(s.kind.as_str(), "review" | "ask") && s.program.as_deref() != Some("codex");
+            let agent = s.wt == id && !matches!(s.kind.as_str(), "review" | "ask");
             Some((*n, s.hosted.as_ref().filter(|_| agent)?.typing.count()))
         });
         match found {

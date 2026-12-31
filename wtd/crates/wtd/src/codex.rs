@@ -41,6 +41,19 @@ pub fn prepare_for(codex_home: &Path, project: &str, exe: &Path) -> Result<()> {
     Ok(())
 }
 
+/// A `--mode` (Claude's permission modes) as Codex's own options. `auto`, the usual one, adds nothing: Codex
+/// then follows the user's config, and by default works freely inside the worktree and asks to go beyond it.
+pub fn mode_args(mode: &str) -> Vec<String> {
+    let set = |sandbox: &str, ask: &str| ["--sandbox", sandbox, "--ask-for-approval", ask].map(String::from).to_vec();
+    match mode {
+        "plan" | "default" => set("read-only", "on-request"),
+        "acceptEdits" => set("workspace-write", "on-request"),
+        "dontAsk" => set("workspace-write", "never"),
+        "bypassPermissions" => vec!["--dangerously-bypass-approvals-and-sandbox".into()],
+        _ => vec![],
+    }
+}
+
 const MCP_HEADER: &str = "[mcp_servers.wtd]";
 
 /// The `[mcp_servers.wtd]` table, rewritten if it points at another exe.
@@ -178,6 +191,7 @@ pub(crate) fn ensure_hooks(codex_home: &Path, exe: &Path) -> Result<()> {
         ("PreToolUse", vec![ours("tool", Some("*")), ours("edit", Some("apply_patch|Edit|Write")), ours("plan-nudge", Some("apply_patch|Edit|Write"))]),
         ("PermissionRequest", vec![ours("stop", None)]), // waiting on the user, like Claude's Notification
         ("Stop", vec![ours("stop", None)]),
+        ("PostModelRequest", vec![ours("model-request", None)]), // a turn ended by a usage limit runs no Stop
         ("SessionStart", vec![ours("session-start", None)]),
         ("SessionEnd", vec![ours("sessionend", None)]),
     ];
@@ -322,6 +336,13 @@ mod tests {
         assert!(stop[0]["hooks"][0]["command"] == "notify-send done");
         assert_eq!(hooks["hooks"]["PreToolUse"].as_array().unwrap().len(), 3);
         std::fs::remove_dir_all(&t).ok();
+    }
+
+    #[test]
+    fn modes_become_sandbox_and_approval_options() {
+        assert!(mode_args("auto").is_empty());
+        assert_eq!(mode_args("plan"), ["--sandbox", "read-only", "--ask-for-approval", "on-request"]);
+        assert_eq!(mode_args("bypassPermissions").len(), 1);
     }
 
     #[test]

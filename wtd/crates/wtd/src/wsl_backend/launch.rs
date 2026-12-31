@@ -136,6 +136,7 @@ pub fn launch(dev: &Path, distro: &str, o: Opts) -> Result<i32> {
                 }
             }
             let mut v = vec!["codex".to_string()];
+            v.extend(crate::codex::mode_args(&o.pmode));
             if resume && !fresh {
                 v.extend(["resume".into(), "--last".into()]);
             }

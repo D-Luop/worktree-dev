@@ -734,6 +734,7 @@ fn launch(dev: &Path, args: &[String]) -> Result<i32> {
         let resume = wt::read_state(dev, "session-ids", &mark).is_some() || wt::state(dev, "session-ids").join(&mark).exists();
         wt::write_state(dev, "session-ids", &mark, "codex")?;
         let mut v = vec!["codex".to_string()];
+        v.extend(crate::codex::mode_args(&pmode));
         if resume && !fresh {
             v.extend(["resume".into(), "--last".into()]);
         }

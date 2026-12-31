@@ -113,11 +113,11 @@ fn replay(term: &mut vt100::Parser<Extra>) -> Vec<u8> {
     out
 }
 
-/// `❯ 1. Yes`: a pointer at a numbered choice (a prompt being written has no number after the pointer).
+/// `❯ 1. Yes` (Codex: `› 1. Yes`): a pointer at a numbered choice (a prompt being written has no number after the pointer).
 fn is_menu(screen: &str) -> bool {
     screen.lines().any(|l| {
         let l = l.trim_start_matches([' ', '│']);
-        l.strip_prefix('❯').map(str::trim_start).and_then(|r| r.split_once('.')).is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        l.strip_prefix(['❯', '›']).map(str::trim_start).and_then(|r| r.split_once('.')).is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
     })
 }
 
@@ -294,6 +294,7 @@ mod tests {
     #[test]
     fn knows_a_menu_from_a_prompt() {
         assert!(is_menu("Allow?\n│ ❯ 1. Yes\n│   2. No"));
+        assert!(is_menu("› 1. Yes, proceed (y)\n  2. No"));
         assert!(!is_menu("❯ \n  ? for shortcuts") && !is_menu("❯ fix 1. and 2.") && !is_menu("1. a\n2. b"));
     }
 

@@ -34,6 +34,11 @@ struct HookInput {
     /// SessionStart: `startup` | `resume` | `clear` | `compact`.
     #[serde(default)]
     source: Option<String>,
+    /// Codex's PostModelRequest: `completed` | `failed` | `cancelled`, and why it failed.
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    error: Option<serde_json::Value>,
     /// SessionEnd: `clear` | `logout` | `prompt_input_exit` | …
     #[serde(default)]
     reason: Option<String>,
@@ -56,7 +61,7 @@ pub fn main(args: &[String]) -> i32 {
 }
 
 fn run(args: &[String]) -> anyhow::Result<()> {
-    let word = args.first().map(String::as_str).unwrap_or("");
+    let mut word = args.first().map(String::as_str).unwrap_or("");
     let mut input = HookInput::default();
     if !std::io::stdin().is_terminal() {
         let mut buf = String::new();
@@ -64,6 +69,10 @@ fn run(args: &[String]) -> anyhow::Result<()> {
         if !buf.trim().is_empty() {
             input = serde_json::from_str(&buf).unwrap_or_default();
         }
+    }
+    if word == "model-request" {
+        let Some(e) = codex_limit(&input) else { return Ok(()) };
+        (word, input.last_assistant_message) = ("limited", Some(e));
     }
     if word == "session-start" {
         let path_step = crate::isolated::session_start(&paths::dev_root()?);
@@ -143,6 +152,13 @@ fn run(args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The message of a Codex request refused for a usage limit. Other failures are retried, or shown by Codex.
+fn codex_limit(i: &HookInput) -> Option<String> {
+    let e = i.error.as_ref().filter(|_| i.status.as_deref() == Some("failed"))?;
+    let text = e.as_str().or_else(|| e.get("message")?.as_str())?;
+    text.to_ascii_lowercase().contains("usage limit").then(|| text.to_string())
+}
+
 /// Claude's "waiting for your input" notification on a session that hasn't been prompted yet (new, or
 /// just `/clear`ed): no turn ended, so it stays unstarted. A permission question still counts.
 fn nothing_ended(word: &str, notification: Option<&str>, old: StatusState) -> bool {
@@ -161,6 +177,15 @@ mod tests {
         assert!(!nothing_ended("stop", Some("permission_prompt"), new));
         assert!(!nothing_ended("stop", None, new), "a Stop hook: a turn did end");
         assert!(!nothing_ended("stop", Some("idle_prompt"), StatusState { status: Status::Working, ..new }));
+    }
+
+    #[test]
+    fn knows_a_codex_usage_limit_from_other_failures() {
+        let of = |t: &str| codex_limit(&serde_json::from_str(t).unwrap());
+        assert!(of(r#"{"status":"failed","error":"You’ve hit your usage limit. Upgrade to Pro or try again at 3:08 PM."}"#).is_some());
+        assert!(of(r#"{"status":"failed","error":"stream disconnected before completion"}"#).is_none());
+        assert!(of(r#"{"status":"completed","error":null}"#).is_none());
+        assert!(of("{}").is_none());
     }
 
     #[test]

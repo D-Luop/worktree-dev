@@ -2,7 +2,7 @@
 //!
 //!   wtd automation [ls]                 the switches, as JSON for scripts
 //!   wtd automation set <name> on|off
-//!   wtd automation set resume-after-limit on|off --account <name>    for one Claude account
+//!   wtd automation set resume-after-limit on|off --account <name>    for one account (`codex:<name>` for Codex)
 //!
 //! The daemon reads the switches when they are set here, and every minute for edits made by hand.
 
@@ -59,7 +59,8 @@ impl Switches {
 
     /// Continue this account's sessions after its usage limit resets.
     pub fn resumes(&self, account: &str) -> bool {
-        self.resume_accounts.get(account).copied().unwrap_or(self.resume_after_limit)
+        // the main switch was offered for Claude sessions: a Codex account is switched on by itself
+        self.resume_accounts.get(account).copied().unwrap_or(self.resume_after_limit && !account.starts_with("codex:"))
     }
 
     fn values(&self) -> [bool; 4] {
@@ -136,8 +137,8 @@ pub fn main(args: &[String]) -> Result<i32> {
             if *name != RESUME.name && *name != RESUME.key {
                 bail!("only {} is set per account", RESUME.name);
             }
-            if !settings::account_list(&paths::home_dir()?).iter().any(|a| a.provider == "claude" && a.name == *account) {
-                bail!("no claude account '{account}'");
+            if !settings::account_list(&paths::home_dir()?).iter().any(|a| (if a.provider == "codex" { format!("codex:{}", a.name) } else { a.name.clone() }) == *account) {
+                bail!("no account '{account}'");
             }
             set_resume(&dev, account, Some(*v == "on"))?;
             refresh_daemon();
