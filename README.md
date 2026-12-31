@@ -125,7 +125,8 @@ extension's:
   group…*.
 - **Account usage:** 5-hour and 7-day limit bars for every Claude account, plus a pinned
   **assistant** row (a durable session in the dev root that helps manage the fleet).
-- **Start/Stop daemon** toggle. A tray icon does the same and can open the VS Code window.
+- **Start/Stop daemon** toggle. A tray icon does the same and can open the VS Code window. It also shows when a new
+  version is out, with *What's new* and *Update* buttons.
 
 **New Session** is in the Command Palette (`Ctrl+Shift+P`, or `Ctrl+P` then `>`), as
 *WorkTreeDev: New Session*:
